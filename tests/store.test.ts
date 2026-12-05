@@ -1,0 +1,117 @@
+import { DatabaseSync } from "node:sqlite";
+import { describe, expect, it } from "vitest";
+import { migrate } from "../src/lib/db";
+import type { Article } from "../src/lib/content/load";
+import { QueueStore } from "../src/lib/store/queue";
+import { StateStore, ftsMatchQuery, normalizeForFts } from "../src/lib/store/state";
+
+function stores() {
+  const db = new DatabaseSync(":memory:");
+  migrate(db);
+  return { state: new StateStore(db), queue: new QueueStore(db) };
+}
+
+const article = (slug: string, text: string): Article => ({
+  slug, title: slug, summary: "", topics: ["agents"], tags: [], language: "zh", publishedAt: "2026-01-01", recommended: false,
+  related: [], updatedAt: null, html: "", markdown: text, plainText: text,
+});
+
+describe("StateStore", () => {
+  it("stores stars, notes, replies and topics", () => {
+    const { state } = stores();
+    state.setStarred("a", true);
+    expect(state.isStarred("a")).toBe(true);
+    const note = state.createNote({ slug: "a", kind: "question", body: "为什么？", blockId: "b-x-0" });
+    state.addReply({ noteId: note.id, author: "assistant", body: "因为。" });
+    expect(state.listReplies([note.id])).toHaveLength(1);
+    const topic = state.createTopic({ title: "T", prompt: "P", profileId: "deep-research-default", repos: ["https://github.com/a/b"] });
+    state.updateTopic(topic.id, { status: "done", resultSlug: "a" });
+    expect(state.getTopic(topic.id)?.resultSlug).toBe("a");
+  });
+
+  it("rebuilds FTS index and retrieves article hits through CJK-separated matching", () => {
+    const { state } = stores();
+    state.createNote({ slug: "note-article", kind: "note", body: "这句笔记讨论发布流水线" });
+    state.syncSearchIndex([article("alpha", "知识库 深度研究"), article("note-article", "普通正文")]);
+    expect(normalizeForFts("深度研究")).toBe("深 度 研 究");
+    expect(ftsMatchQuery("深度研究")).toBe('"深 度 研 究"');
+    expect(state.ftsLookup("知识库").some((h) => h.entityId === "alpha")).toBe(true);
+    expect(state.ftsLookup("流水线").some((h) => h.entityType === "note")).toBe(true);
+  });
+
+  it("avoids rebuilding FTS when articles are unchanged and updates notes incrementally", () => {
+    const { state } = stores();
+    const list = [article("alpha", "知识库 深度研究")];
+    expect(state.ensureSearchIndex(list)).toBe(true);
+    expect(state.ensureSearchIndex(list)).toBe(false);
+    const note = state.createNote({ slug: "alpha", kind: "question", body: "增量索引验证" });
+    expect(state.ftsLookup("增量索引").some((h) => h.entityId === note.id)).toBe(true);
+    state.addReply({ noteId: note.id, author: "assistant", body: "回答包含独特关键词星海" });
+    expect(state.ftsLookup("星海").some((h) => h.entityId === note.id)).toBe(true);
+    state.deleteNote(note.id);
+    expect(state.ftsLookup("星海")).toHaveLength(0);
+  });
+});
+
+describe("QueueStore", () => {
+  it("deduplicates active idempotency keys but allows a fresh key after completion", () => {
+    const { queue } = stores();
+    const first = queue.enqueueJob({ type: "x", payload: {}, profileId: "p", idempotencyKey: "k" });
+    expect(queue.enqueueJob({ type: "x", payload: {}, profileId: "p", idempotencyKey: "k" }).deduplicated).toBe(true);
+    const claimed = queue.claimNext("w")!;
+    expect(claimed.id).toBe(first.job.id);
+    expect(queue.completeJob(claimed.id, "w", { ok: true })).toBe(true);
+    expect(queue.enqueueJob({ type: "x", payload: {}, profileId: "p", idempotencyKey: "k" }).deduplicated).toBe(false);
+  });
+
+  it("claims by priority, heartbeats, cancels running jobs and retries terminal jobs", () => {
+    const { queue } = stores();
+    queue.enqueueJob({ type: "low", payload: {}, profileId: "p", priority: 0 });
+    queue.enqueueJob({ type: "high", payload: {}, profileId: "p", priority: 10 });
+    const job = queue.claimNext("w")!;
+    expect(job.type).toBe("high");
+    expect(job.attempts).toBe(1);
+    expect(queue.heartbeat(job.id, "w")?.leaseOwner).toBe("w");
+    queue.cancelJob(job.id);
+    expect(queue.getJob(job.id)?.cancelRequested).toBe(true);
+    expect(queue.finishCancelled(job.id, "w")).toBe(true);
+    expect(queue.retryJob(job.id)?.status).toBe("queued");
+  });
+
+  it("can retry a terminal job with a changed profile and payload", () => {
+    const { queue } = stores();
+    const { job } = queue.enqueueJob({ type: "generate_article", payload: { prompt: "旧提示词" }, profileId: "old-profile" });
+    const claimed = queue.claimNext("w")!;
+    queue.finishFailed(claimed.id, "w", "失败");
+    const retried = queue.retryJob(job.id, { profileId: "new-profile", payloadJson: JSON.stringify({ prompt: "新提示词" }) })!;
+    expect(retried.status).toBe("queued");
+    expect(retried.profileId).toBe("new-profile");
+    expect(JSON.parse(retried.payloadJson).prompt).toBe("新提示词");
+    expect(retried.attempts).toBe(0);
+  });
+
+  it("recovers stale running jobs into retry or failed state", () => {
+    const { queue } = stores();
+    const { job } = queue.enqueueJob({ type: "x", payload: {}, profileId: "p", maxAttempts: 1 });
+    const claimed = queue.claimNext("w", 1)!;
+    expect(claimed.status).toBe("running");
+    expect(queue.recoverStaleJobs(Date.now() + 1000)).toBe(1);
+    const recovered = queue.getJob(job.id)!;
+    expect(recovered.status).toBe("failed");
+    expect(recovered.error).toContain("租约过期");
+  });
+
+  it("returns null from heartbeat when lease is lost and lists only active job ids", () => {
+    const { queue } = stores();
+    const first = queue.enqueueJob({ type: "x", payload: {}, profileId: "p" }).job;
+    const second = queue.enqueueJob({ type: "y", payload: {}, profileId: "p" }).job;
+    const claimed = queue.claimNext("worker-a")!;
+    expect(claimed.id).toBe(first.id);
+    expect(queue.activeJobIds()).toEqual(new Set([first.id, second.id]));
+    expect(queue.heartbeat(claimed.id, "worker-b")).toBeNull();
+    expect(queue.heartbeat(claimed.id, "worker-a")?.leaseOwner).toBe("worker-a");
+    queue.completeJob(claimed.id, "worker-a", { ok: true });
+    expect(queue.heartbeat(claimed.id, "worker-a")).toBeNull();
+    expect(queue.activeJobIds()).toEqual(new Set([second.id]));
+  });
+});

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { extname, resolve, sep } from "node:path";
-import rehypeSanitize from "rehype-sanitize";
+import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
 import rehypeStringify from "rehype-stringify";
 import remarkGfm from "remark-gfm";
 import remarkParse from "remark-parse";
@@ -9,6 +9,7 @@ import remarkRehype from "remark-rehype";
 import { unified } from "unified";
 import { visit } from "unist-util-visit";
 import type { Root } from "mdast";
+import { makeBlockId, normalizeBlockText } from "./blocks";
 
 export type Asset = { src: string; name: string };
 
@@ -19,6 +20,53 @@ export type RenderContext = {
   articleSlugs: Set<string>;
   errors: string[];
   assets: Asset[];
+};
+
+
+
+type HastNode = {
+  type: string;
+  tagName?: string;
+  value?: string;
+  properties?: Record<string, unknown>;
+  children?: HastNode[];
+};
+
+const ANCHOR_TAGS = new Set(["p", "h2", "h3", "h4", "pre", "blockquote", "li"]);
+
+function hastText(node: HastNode): string {
+  return `${node.value ?? ""}${(node.children ?? []).map(hastText).join("")}`;
+}
+
+/** 给可锚定的最外层内容块写入确定性 ID；嵌套块只保留外层锚点，避免重复定位。 */
+function rehypeBlockIds() {
+  return (tree: HastNode) => {
+    const counts = new Map<string, number>();
+    const walk = (node: HastNode, insideAnnotated: boolean) => {
+      const tag = node.tagName ?? "";
+      const isAnchor = node.type === "element" && ANCHOR_TAGS.has(tag);
+      let childInside = insideAnnotated;
+      if (!insideAnnotated && isAnchor) {
+        const text = normalizeBlockText(hastText(node));
+        if (text) {
+          const occurrence = counts.get(text) ?? 0;
+          counts.set(text, occurrence + 1);
+          node.properties = { ...(node.properties ?? {}), dataBlockId: makeBlockId(text, occurrence) };
+        }
+        childInside = true;
+      }
+      for (const child of node.children ?? []) walk(child, childInside);
+    };
+    walk(tree, false);
+  };
+}
+
+const sanitizeSchema = {
+  ...defaultSchema,
+  attributes: {
+    ...defaultSchema.attributes,
+    "*": [...(defaultSchema.attributes?.["*"] ?? []), "dataBlockId"],
+  },
 };
 
 const IMAGE_TYPES = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg"]);
@@ -116,7 +164,8 @@ export async function renderMarkdown(body: string, ctx: RenderContext): Promise<
     .use(remarkGfm)
     .use(() => transform(ctx))
     .use(remarkRehype)
-    .use(rehypeSanitize)
+    .use(rehypeBlockIds)
+    .use(rehypeSanitize, sanitizeSchema)
     .use(rehypeStringify)
     .process(body);
   return String(file);

@@ -79,6 +79,20 @@ describe("loadContent", () => {
     expect(errors).toContain("重复");
   });
 
+  it("accepts generated source metadata and rejects malformed source fields", async () => {
+    article("generated", `source:
+  origin: generated
+  profile: deep-research-default
+  repos: [https://github.com/a/b]
+  references: [https://example.com]
+  generated_at: 2026-09-16T00:00:00Z`);
+    article("bad-source", `source:
+  origin: robot`);
+    const c = await loadContent(root);
+    expect(c.articles.find((a) => a.slug === "generated")?.source?.profile).toBe("deep-research-default");
+    expect(c.errors.join("\n")).toContain("bad-source");
+  });
+
   it("rejects invalid dates and unknown fields", async () => {
     article("a", "preview: standard", "x", { published_at: "2026-02-30" });
     const errors = await errorsOf();

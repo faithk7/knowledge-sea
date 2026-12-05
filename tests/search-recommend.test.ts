@@ -41,6 +41,12 @@ describe("search", () => {
     expect(r.items.map((x) => x.slug)).toEqual(["c", "a", "b"]);
   });
 
+  it("filters stars and searches body text when present", () => {
+    const withBody = index.map((x) => ({ ...x, starred: x.slug === "kimi", plainText: x.slug === "codex" ? "正文包含 token-budget" : "普通正文" }));
+    expect(searchArticles(withBody, q("starred=1")).items.map((x) => x.slug)).toEqual(["kimi"]);
+    expect(searchArticles(withBody, q("q=token-budget")).items.map((x) => x.slug)).toEqual(["codex"]);
+  });
+
   it("limits query length and term count, and clamps pages", () => {
     const parsed = q(`q=${"x".repeat(200)}&tag=1&tag=2&tag=3&tag=4&tag=5&tag=6&page=abc`);
     expect(parsed.q).toHaveLength(LIMITS.q);

@@ -7,9 +7,9 @@ import { getSite, labelMap } from "../lib/site";
 
 const LATEST_LIMIT = 10;
 
-export default async function HomePage() {
+export async function HomePageImpl({ starredSlugs }: { starredSlugs?: Set<string> } = {}) {
   const { articles, taxonomy } = await getSite();
-  const index = articles.map(toMeta);
+  const index = articles.map((a) => ({ ...toMeta(a), starred: starredSlugs?.has(a.slug) ?? false }));
   const labels = labelMap([taxonomy.topics, taxonomy.tags]);
   const picks = featured(index);
   const picked = new Set(picks.map((a) => a.slug));

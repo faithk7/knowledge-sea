@@ -6,17 +6,18 @@ import { formatDate } from "../../../lib/format";
 import { toMeta } from "../../../lib/meta";
 import { relatedTo } from "../../../lib/recommend";
 import { getSite, labelMap } from "../../../lib/site";
+import { ArticleWorkbench } from "../../../components/ArticleWorkbench";
+import { StarButton } from "../../../components/StarButton";
 
-export const dynamicParams = false;
 
-type Props = { params: Promise<{ slug: string }> };
+export type ArticleParams = { params: Promise<{ slug: string }> };
 
-export async function generateStaticParams() {
+export async function articleStaticParams() {
   const { articles, redirects } = await getSite();
   return [...articles.map((a) => a.slug), ...Object.keys(redirects)].map((slug) => ({ slug }));
 }
 
-export async function generateMetadata({ params }: Props): Promise<Metadata> {
+export async function articleMetadata({ params }: ArticleParams): Promise<Metadata> {
   const { slug } = await params;
   const { articles, redirects } = await getSite();
   if (slug in redirects) return { title: "页面已移动", robots: { index: false } };
@@ -24,7 +25,7 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
   return article ? { title: article.title, description: article.summary } : {};
 }
 
-export default async function ArticlePage({ params }: Props) {
+export async function ArticlePageImpl({ params, starredSlugs }: ArticleParams & { starredSlugs?: Set<string> }) {
   const { slug } = await params;
   const { articles, redirects, taxonomy } = await getSite();
 
@@ -63,6 +64,12 @@ export default async function ArticlePage({ params }: Props) {
               </>
             )}
           </p>
+          <p className="meta">
+            来源：{article.source?.origin === "generated" ? `AI 生成（${article.source.profile ?? "未知 Profile"}）` : "手动编写"}
+            {article.source?.repos?.length ? <> · 仓库：{article.source.repos.map((repo) => <a key={repo} href={repo}>{repo.replace(/^https?:\/\//, "")}</a>)}</> : null}
+            {article.source?.references?.length ? <> · 参考来源 {article.source.references.length} 个</> : null}
+            {" · "}<StarButton slug={article.slug} initial={starredSlugs?.has(article.slug) ?? false} />
+          </p>
           <ul className="chips" aria-label="主题与标签">
             {[
               ...article.topics.map((id) => ["topic", id] as const),
@@ -74,7 +81,7 @@ export default async function ArticlePage({ params }: Props) {
             ))}
           </ul>
         </header>
-        <div className="prose" dangerouslySetInnerHTML={{ __html: article.html }} />
+        <ArticleWorkbench slug={article.slug} html={article.html} />
       </article>
 
       {related.length > 0 && (
@@ -82,7 +89,7 @@ export default async function ArticlePage({ params }: Props) {
           <h2 id="related">相关阅读</h2>
           <div className="list">
             {related.map((a) => (
-              <ArticleCard key={a.slug} article={a} labels={labels} />
+              <ArticleCard key={a.slug} article={{ ...a, starred: starredSlugs?.has(a.slug) ?? false }} labels={labels} />
             ))}
           </div>
         </section>

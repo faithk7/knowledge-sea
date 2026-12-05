@@ -1,0 +1,100 @@
+import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, copyFileSync } from "node:fs";
+import { join } from "node:path";
+import { parse as parseYaml } from "yaml";
+import { renderMarkdown, type Asset } from "../content/markdown";
+import { formatIssues, frontMatterSchema, taxonomySchema } from "../content/schema";
+import { loadContent } from "../content/load";
+
+const FRONT_MATTER = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n([\s\S]*))?$/;
+
+function assertNoSymlinks(dir: string): void {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const path = join(dir, entry.name);
+    if (lstatSync(path).isSymbolicLink()) throw new Error(`暂存产物含符号链接：${path}`);
+    if (entry.isDirectory()) assertNoSymlinks(path);
+    else if (!entry.isFile()) throw new Error(`暂存产物含非常规文件：${path}`);
+  }
+}
+
+
+const IMAGE_FILE = /\.(png|jpe?g|gif|webp|svg)$/i;
+
+function assertStagingLayout(dir: string): void {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name === "index.md" && entry.isFile()) continue;
+    if (entry.name === "assets" && entry.isDirectory()) continue;
+    throw new Error(`暂存产物只允许 index.md 与 assets/：${entry.name}`);
+  }
+  const assetsDir = join(dir, "assets");
+  if (!existsSync(assetsDir)) return;
+  const walk = (current: string) => {
+    for (const entry of readdirSync(current, { withFileTypes: true })) {
+      const path = join(current, entry.name);
+      if (entry.isDirectory()) walk(path);
+      else if (!entry.isFile() || !IMAGE_FILE.test(entry.name)) throw new Error(`assets/ 只允许图片文件：${path}`);
+    }
+  };
+  walk(assetsDir);
+}
+
+/** 校验暂存 Markdown 后原子移入 content/articles；失败时正式文章库不变。 */
+export async function publishStagedArticle(stagingDir: string, root = process.cwd()): Promise<{ slug: string; assets: Asset[] }> {
+  const indexFile = join(stagingDir, "index.md");
+  if (!existsSync(indexFile)) throw new Error("暂存目录缺少 index.md");
+  assertNoSymlinks(stagingDir);
+  assertStagingLayout(stagingDir);
+  const rawFile = readFileSync(indexFile, "utf8").replace(/^﻿/, "");
+  const match = FRONT_MATTER.exec(rawFile);
+  if (!match) throw new Error("生成结果缺少 --- 包围的 frontmatter");
+  let raw: unknown;
+  try {
+    raw = parseYaml(match[1]!);
+  } catch (error) {
+    throw new Error(`frontmatter YAML 无效：${(error as Error).message}`);
+  }
+  const parsed = frontMatterSchema.safeParse(raw);
+  if (!parsed.success) throw new Error(`frontmatter 校验失败：${formatIssues(parsed.error).join("；")}`);
+  const fm = parsed.data;
+  if (fm.status !== "published" || fm.access !== "free" || !fm.published_at) {
+    throw new Error("生成文章必须是 status: published、access: free 且含 published_at");
+  }
+
+  const content = await loadContent(root);
+  if (content.errors.length > 0) throw new Error(`现有内容库校验失败，拒绝发布：${content.errors.join("；")}`);
+  if (content.articles.some((a) => a.slug === fm.slug) || existsSync(join(root, "content", "articles", fm.slug))) {
+    throw new Error(`slug「${fm.slug}」已存在`);
+  }
+  const topics = new Set(content.taxonomy.topics.map((t) => t.id));
+  const tags = new Set(content.taxonomy.tags.map((t) => t.id));
+  for (const topic of fm.topics) if (!topics.has(topic)) throw new Error(`主题「${topic}」不在 taxonomy.yml 中`);
+  for (const tag of fm.tags) if (!tags.has(tag)) throw new Error(`标签「${tag}」不在 taxonomy.yml 中`);
+
+  const errors: string[] = [];
+  const assets: Asset[] = [];
+  await renderMarkdown(match[2] ?? "", {
+    articleDir: stagingDir,
+    lineOffset: match[1]!.split("\n").length + 2,
+    articleSlugs: new Set([...content.articles.map((a) => a.slug), ...Object.keys(content.redirects)]),
+    errors,
+    assets,
+  });
+  if (errors.length > 0) throw new Error(`Markdown 安全校验失败：${errors.join("；")}`);
+
+  const articlesDir = join(root, "content", "articles");
+  const tempTarget = join(articlesDir, `.publish-${fm.slug}-${Date.now()}`);
+  const finalTarget = join(articlesDir, fm.slug);
+  mkdirSync(articlesDir, { recursive: true });
+  // 先复制内容寻址媒体；同名文件内容相同可安全覆盖。rename 仍是最后的发布动作。
+  const mediaDir = join(root, "public", "media");
+  mkdirSync(mediaDir, { recursive: true });
+  for (const asset of assets) copyFileSync(asset.src, join(mediaDir, asset.name));
+  cpSync(stagingDir, tempTarget, { recursive: true });
+  renameSync(tempTarget, finalTarget);
+  rmSync(stagingDir, { recursive: true, force: true });
+  return { slug: fm.slug, assets };
+}
+
+export function taxonomySummary(root = process.cwd()) {
+  const text = readFileSync(join(root, "content", "taxonomy.yml"), "utf8");
+  return taxonomySchema.parse(parseYaml(text));
+}

@@ -30,6 +30,16 @@ const idList = (max: number) =>
     .max(max)
     .refine((a) => new Set(a).size === a.length, "不能包含重复项");
 
+const sourceSchema = z
+  .object({
+    origin: z.enum(["manual", "generated"]),
+    profile: z.string().trim().min(1).max(80).optional(),
+    repos: z.array(z.string().trim().url()).max(20).default([]),
+    references: z.array(z.string().trim().url()).max(50).default([]),
+    generated_at: isoDate.optional(),
+  })
+  .strict();
+
 export const frontMatterSchema = z
   .object({
     slug: id.max(80),
@@ -44,6 +54,7 @@ export const frontMatterSchema = z
     updated_at: isoDate.nullable().optional(),
     recommended: z.boolean().default(false),
     related: idList(20).default([]),
+    source: sourceSchema.optional(),
   })
   .strict();
 

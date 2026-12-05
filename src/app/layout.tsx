@@ -20,6 +20,8 @@ export default function RootLayout({ children }: { children: ReactNode }) {
           <nav aria-label="主导航">
             <Link href="/">首页</Link>
             <Link href="/search/">文章库</Link>
+            <Link href="/explore/">探索</Link>
+            <Link href="/queue/">队列</Link>
           </nav>
         </header>
         <main id="main">{children}</main>

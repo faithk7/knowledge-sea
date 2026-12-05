@@ -1,0 +1,40 @@
+profiles:
+  deep-research-default:
+    adapter: deepseek-harness
+    model: deepseek-flash
+    timeout_sec: 600
+    thinking: true
+    tools:
+      web_search:
+        enabled: true
+        provider: deepseek
+      read_url:
+        enabled: true
+      mcp_servers:
+        - name: deepwiki
+          enabled: true
+          url: https://mcp.deepwiki.com/mcp
+    defaults:
+      language: zh
+      output_format: knowledge-sea-article-v1
+    context_budget_chars: 60000
+
+  repo-qa-default:
+    adapter: deepseek-harness
+    model: deepseek-flash
+    timeout_sec: 120
+    thinking: false
+    tools:
+      web_search:
+        enabled: false
+        provider: deepseek
+      read_url:
+        enabled: true
+      mcp_servers:
+        - name: deepwiki
+          enabled: true
+          url: https://mcp.deepwiki.com/mcp
+    defaults:
+      language: zh
+      output_format: knowledge-sea-answer-v1
+    context_budget_chars: 48000

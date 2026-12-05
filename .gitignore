@@ -18,6 +18,9 @@ public/media/
 next-env.d.ts
 *.tsbuildinfo
 
+# Local runtime data
+.data/
+
 # Local editor and tooling files
 .vscode/
 .idea/

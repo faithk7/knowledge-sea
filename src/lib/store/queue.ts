@@ -1,0 +1,271 @@
+import { randomUUID } from "node:crypto";
+import type { DatabaseSync } from "node:sqlite";
+import { getDb } from "../db";
+import type { Job, JobLog, JobStatus } from "./types";
+
+type Row = Record<string, unknown>;
+const now = () => new Date().toISOString();
+
+function jobRow(row: Row): Job {
+  return {
+    id: String(row.id),
+    type: String(row.type),
+    idempotencyKey: row.idempotency_key == null ? null : String(row.idempotency_key),
+    profileId: String(row.profile_id),
+    payloadJson: String(row.payload_json),
+    resultJson: row.result_json == null ? null : String(row.result_json),
+    status: row.status as JobStatus,
+    priority: Number(row.priority),
+    attempts: Number(row.attempts),
+    maxAttempts: Number(row.max_attempts),
+    runAfter: String(row.run_after),
+    leaseOwner: row.lease_owner == null ? null : String(row.lease_owner),
+    leaseExpiresAt: row.lease_expires_at == null ? null : String(row.lease_expires_at),
+    cancelRequested: Number(row.cancel_requested) === 1,
+    error: row.error == null ? null : String(row.error),
+    createdAt: String(row.created_at),
+    startedAt: row.started_at == null ? null : String(row.started_at),
+    finishedAt: row.finished_at == null ? null : String(row.finished_at),
+  };
+}
+
+function logRow(row: Row): JobLog {
+  return {
+    id: Number(row.id),
+    jobId: String(row.job_id),
+    level: String(row.level),
+    message: String(row.message),
+    createdAt: String(row.created_at),
+  };
+}
+
+export function backoffMs(attempts: number): number {
+  return [30_000, 120_000, 600_000][Math.min(Math.max(attempts, 1), 3) - 1]!;
+}
+
+export class QueueStore {
+  constructor(readonly db: DatabaseSync = getDb()) {}
+
+  enqueueJob(input: {
+    type: string;
+    payload: unknown;
+    profileId: string;
+    idempotencyKey?: string;
+    priority?: number;
+    maxAttempts?: number;
+    runAfter?: string;
+  }): { job: Job; deduplicated: boolean } {
+    if (input.idempotencyKey) {
+      const active = this.db
+        .prepare("SELECT * FROM jobs WHERE idempotency_key = ? AND status IN ('queued', 'running') LIMIT 1")
+        .get(input.idempotencyKey) as Row | undefined;
+      if (active) return { job: jobRow(active), deduplicated: true };
+    }
+
+    const id = randomUUID();
+    const ts = now();
+    try {
+      this.db
+        .prepare(
+          `INSERT INTO jobs (id, type, idempotency_key, profile_id, payload_json, status, priority, max_attempts, run_after, created_at)
+           VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?)`,
+        )
+        .run(
+          id,
+          input.type,
+          input.idempotencyKey ?? null,
+          input.profileId,
+          JSON.stringify(input.payload),
+          input.priority ?? 0,
+          input.maxAttempts ?? 3,
+          input.runAfter ?? ts,
+          ts,
+        );
+      return { job: this.getJob(id)!, deduplicated: false };
+    } catch (error) {
+      if (input.idempotencyKey && /UNIQUE/i.test((error as Error).message)) {
+        const active = this.db
+          .prepare("SELECT * FROM jobs WHERE idempotency_key = ? AND status IN ('queued', 'running') LIMIT 1")
+          .get(input.idempotencyKey) as Row | undefined;
+        if (active) return { job: jobRow(active), deduplicated: true };
+      }
+      throw error;
+    }
+  }
+
+  findActiveByIdempotency(key: string): Job | null {
+    const row = this.db
+      .prepare("SELECT * FROM jobs WHERE idempotency_key = ? AND status IN ('queued', 'running') LIMIT 1")
+      .get(key) as Row | undefined;
+    return row ? jobRow(row) : null;
+  }
+
+  getJob(id: string): Job | null {
+    const row = this.db.prepare("SELECT * FROM jobs WHERE id = ?").get(id) as Row | undefined;
+    return row ? jobRow(row) : null;
+  }
+
+  listJobs(limit = 100): Job[] {
+    return this.db
+      .prepare("SELECT * FROM jobs ORDER BY created_at DESC LIMIT ?")
+      .all(limit)
+      .map((r) => jobRow(r as Row));
+  }
+
+  activeJobIds(): Set<string> {
+    return new Set(
+      this.db
+        .prepare("SELECT id FROM jobs WHERE status IN ('queued', 'running')")
+        .all()
+        .map((r) => String((r as Row).id)),
+    );
+  }
+
+  appendLog(jobId: string, level: JobLog["level"], message: string): void {
+    this.db
+      .prepare("INSERT INTO job_logs (job_id, level, message, created_at) VALUES (?, ?, ?, ?)")
+      .run(jobId, level, message.slice(0, 8000), now());
+  }
+
+  listLogs(jobId: string): JobLog[] {
+    return this.db
+      .prepare("SELECT * FROM job_logs WHERE job_id = ? ORDER BY id ASC")
+      .all(jobId)
+      .map((r) => logRow(r as Row));
+  }
+
+  claimNext(owner: string, leaseMs = 60_000): Job | null {
+    const ts = new Date();
+    const leaseEnd = new Date(ts.getTime() + leaseMs).toISOString();
+    const row = this.db
+      .prepare(
+        `UPDATE jobs
+         SET status = 'running', lease_owner = ?, lease_expires_at = ?, attempts = attempts + 1,
+             started_at = COALESCE(started_at, ?), error = NULL
+         WHERE id = (
+           SELECT id FROM jobs
+           WHERE status = 'queued' AND run_after <= ?
+           ORDER BY priority DESC, created_at ASC
+           LIMIT 1
+         ) AND status = 'queued'
+         RETURNING *`,
+      )
+      .get(owner, leaseEnd, ts.toISOString(), ts.toISOString()) as Row | undefined;
+    return row ? jobRow(row) : null;
+  }
+
+  heartbeat(jobId: string, owner: string, leaseMs = 60_000): Job | null {
+    const leaseEnd = new Date(Date.now() + leaseMs).toISOString();
+    const result = this.db
+      .prepare("UPDATE jobs SET lease_expires_at = ? WHERE id = ? AND lease_owner = ? AND status = 'running'")
+      .run(leaseEnd, jobId, owner);
+    if (Number(result.changes) === 0) return null;
+    return this.getJob(jobId);
+  }
+
+  completeJob(jobId: string, owner: string, result: unknown): boolean {
+    return Number(
+      this.db
+        .prepare(
+          `UPDATE jobs SET status = 'done', result_json = ?, error = NULL, lease_owner = NULL, lease_expires_at = NULL, finished_at = ?
+           WHERE id = ? AND lease_owner = ? AND status = 'running' AND cancel_requested = 0`,
+        )
+        .run(JSON.stringify(result), now(), jobId, owner).changes,
+    ) > 0;
+  }
+
+  finishFailed(jobId: string, owner: string, error: string): boolean {
+    return Number(
+      this.db
+        .prepare(
+          `UPDATE jobs SET status = 'failed', error = ?, lease_owner = NULL, lease_expires_at = NULL, finished_at = ?
+           WHERE id = ? AND lease_owner = ? AND status = 'running'`,
+        )
+        .run(error.slice(0, 8000), now(), jobId, owner).changes,
+    ) > 0;
+  }
+
+  finishCancelled(jobId: string, owner: string): boolean {
+    return Number(
+      this.db
+        .prepare(
+          `UPDATE jobs SET status = 'cancelled', lease_owner = NULL, lease_expires_at = NULL, finished_at = ?
+           WHERE id = ? AND lease_owner = ? AND status = 'running'`,
+        )
+        .run(now(), jobId, owner).changes,
+    ) > 0;
+  }
+
+  scheduleRetry(job: Job, error: string): void {
+    const ownerClause = job.leaseOwner ? " AND lease_owner = ?" : "";
+    const ownerArgs = job.leaseOwner ? [job.leaseOwner] : [];
+    if (job.attempts >= job.maxAttempts) {
+      this.db
+        .prepare(
+          `UPDATE jobs SET status = 'failed', error = ?, lease_owner = NULL, lease_expires_at = NULL, finished_at = ?
+           WHERE id = ? AND status = 'running'${ownerClause}`,
+        )
+        .run(error.slice(0, 8000), now(), job.id, ...ownerArgs);
+      return;
+    }
+    const runAfter = new Date(Date.now() + backoffMs(job.attempts)).toISOString();
+    this.db
+      .prepare(
+        `UPDATE jobs SET status = 'queued', run_after = ?, error = ?, lease_owner = NULL, lease_expires_at = NULL
+         WHERE id = ? AND status = 'running'${ownerClause}`,
+      )
+      .run(runAfter, error.slice(0, 8000), job.id, ...ownerArgs);
+  }
+
+  cancelJob(id: string): Job | null {
+    const job = this.getJob(id);
+    if (!job) return null;
+    if (job.status === "queued") {
+      this.db
+        .prepare("UPDATE jobs SET status = 'cancelled', finished_at = ? WHERE id = ? AND status = 'queued'")
+        .run(now(), id);
+    } else if (job.status === "running") {
+      this.db.prepare("UPDATE jobs SET cancel_requested = 1 WHERE id = ? AND status = 'running'").run(id);
+    }
+    return this.getJob(id);
+  }
+
+  retryJob(id: string, patch: { profileId?: string; payloadJson?: string } = {}): Job | null {
+    const job = this.getJob(id);
+    if (!job || (job.status !== "failed" && job.status !== "cancelled")) return job;
+    this.db
+      .prepare(
+        `UPDATE jobs SET status = 'queued', attempts = 0, run_after = ?, lease_owner = NULL, lease_expires_at = NULL,
+         cancel_requested = 0, error = NULL, result_json = NULL, started_at = NULL, finished_at = NULL,
+         profile_id = ?, payload_json = ? WHERE id = ?`,
+      )
+      .run(now(), patch.profileId ?? job.profileId, patch.payloadJson ?? job.payloadJson, id);
+    return this.getJob(id);
+  }
+
+  moveJob(id: string, direction: "up" | "down"): Job | null {
+    const delta = direction === "up" ? 1 : -1;
+    this.db.prepare("UPDATE jobs SET priority = priority + ? WHERE id = ? AND status = 'queued'").run(delta, id);
+    return this.getJob(id);
+  }
+
+  recoverStaleJobs(referenceTime = Date.now(), onRecovered?: (job: Job, recovered: Job | null) => void): number {
+    const stale = this.db
+      .prepare("SELECT * FROM jobs WHERE status = 'running' AND lease_expires_at < ?")
+      .all(new Date(referenceTime).toISOString())
+      .map((r) => jobRow(r as Row));
+    for (const job of stale) {
+      const message = `Worker 租约过期，任务被自动回收（第 ${job.attempts} 次尝试）`;
+      if (job.cancelRequested) {
+        this.db
+          .prepare("UPDATE jobs SET status = 'cancelled', lease_owner = NULL, lease_expires_at = NULL, finished_at = ? WHERE id = ?")
+          .run(now(), job.id);
+      } else {
+        this.scheduleRetry(job, message);
+      }
+      this.appendLog(job.id, "warn", message);
+      onRecovered?.(job, this.getJob(job.id));
+    }
+    return stale.length;
+  }
+}

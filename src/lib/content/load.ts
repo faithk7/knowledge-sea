@@ -17,6 +17,8 @@ import {
 export type Article = ArticleMeta & {
   updatedAt: string | null;
   html: string;
+  markdown: string;
+  plainText: string;
 };
 
 export type Content = {
@@ -32,6 +34,18 @@ export type Content = {
 };
 
 const FRONT_MATTER = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n([\s\S]*))?$/;
+
+function htmlToText(html: string): string {
+  return html
+    .replace(/<[^>]*>/g, " ")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"' )
+    .replace(/&#x27;|&#39;/g, "'")
+    .replace(/\s+/g, " ")
+    .trim();
+}
 
 function readYaml(path: string, errors: string[], optional = false): unknown {
   if (!existsSync(path)) {
@@ -180,7 +194,10 @@ export async function loadContent(root = process.cwd()): Promise<Content> {
       updatedAt: fm.updated_at ?? null,
       recommended: fm.recommended,
       related: fm.related,
+      source: fm.source,
       html,
+      markdown: p.body,
+      plainText: htmlToText(html),
     });
   }
   articles.sort(byNewest);

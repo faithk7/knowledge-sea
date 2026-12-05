@@ -4,9 +4,8 @@ import { toMeta } from "../../lib/meta";
 import { getSite } from "../../lib/site";
 import { SearchView } from "./SearchView";
 
-export const metadata: Metadata = { title: "文章库" };
 
-export default async function SearchPage() {
+export async function SearchPageImpl() {
   const { articles, taxonomy } = await getSite();
   const index = articles.map(toMeta);
   const used = (key: "topics" | "tags") => new Set(index.flatMap((a) => a[key]));

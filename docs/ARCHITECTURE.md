@@ -1,109 +1,109 @@
-# Knowledge Sea — System Architecture
+# Knowledge Sea — 系统架构设计
 
-**Status:** Draft (v2 — Local-First Extensible Architecture)  
-**Date:** 2026-12-05  
-**Companion doc:** [PRD](./PRD.md)
-
----
-
-## 1. Design Principles
-
-1. **Local-first, zero external daemons**: Everything runs on Node.js + filesystem + SQLite (WAL mode). No Redis, Postgres, or Docker required.
-2. **Markdown stays source of truth for content**: Generated and hand-written articles both live in `content/articles/<slug>/index.md` and pass the existing schema and safety pipeline (`src/lib/content/`).
-3. **Strict isolation between UI, state, and long-running AI work**: Browser requests only read/write local state and enqueue jobs; an independent worker executes all DeepSeek harness / MCP runs.
-4. **Thin, explicit extension seams**: Swapping the AI harness, adding an MCP server, or introducing a new background job type requires adding a config entry or one handler module — not refactoring core plumbing.
+**状态：** 草案（v2 — 本地优先可扩展架构）  
+**日期：** 2026-12-05  
+**配套文档：** [产品需求文档（PRD）](./PRD.md)
 
 ---
 
-## 2. High-Level Topology
+## 1. 核心设计原则
+
+1. **本地优先、零外部服务依赖**：全链路仅依赖 Node.js、本地文件系统与 SQLite（WAL 模式），无需额外部署 Redis、PostgreSQL 或 Docker。
+2. **Markdown 始终是文章的唯一事实源**：无论是手动编写还是后台生成的文章，都以标准格式存储在 `content/articles/<slug>/index.md`，统一经过现有校验与安全清洗管线（`src/lib/content/`）。
+3. **UI 请求与长耗时 AI 任务彻底解耦**：浏览器请求只负责读写本地状态与入队；所有 DeepSeek Harness 与 MCP 调用均由独立后台 Worker 异步执行，刷新或关闭页面不中断任务。
+4. **清晰克制的扩展边界**：替换 AI Harness、接入新的 MCP 服务或新增后台任务类型时，只需新增一个配置项或单个处理器模块，无需重构核心调度与存储层。
+
+---
+
+## 2. 总体架构拓扑
 
 ```text
 ┌────────────────────────────────────────────────────────────────────┐
-│  Next.js App (Local Server Mode)                                   │
-│  ├── Pages: Library / Search / Article Reader / Explore / Queue    │
-│  └── Route Handlers (/api/articles, /api/stars, /api/notes,        │
-│                      /api/topics, /api/jobs, /api/profiles)        │
+│  Next.js 应用（本地服务模式）                                        │
+│  ├── 页面：文章库 / 搜索 / 阅读页 / 主题探索 / 任务队列              │
+│  └── Route Handlers（/api/articles, /api/stars, /api/notes,        │
+│                      /api/topics, /api/jobs, /api/profiles）       │
 └───────────────────────────────┬────────────────────────────────────┘
-                                │ calls Repository Layer (src/lib/store/)
+                                │ 仅通过仓储层调用（src/lib/store/）
         ┌───────────────────────┴───────────────────────┐
         ▼                                               ▼
 ┌──────────────────────────────┐        ┌────────────────────────────────────┐
-│ ArticleStore (Filesystem)    │        │ StateStore & QueueStore (SQLite)   │
-│ content/articles/<slug>/     │        │ .data/knowledge-sea.db (WAL + FTS) │
-│   ├── index.md               │        │   ├── stars                        │
-│   └── assets/*               │        │   ├── notes & note_answers         │
-│ content/taxonomy.yml         │        │   ├── topics                       │
-│ (validated via schema.ts)    │        │   ├── jobs & job_logs              │
-└──────────────────────────────┘        │   └── search_fts (derived index)   │
+│ ArticleStore（本地文件系统）   │        │ StateStore & QueueStore（SQLite）   │
+│ content/articles/<slug>/     │        │ .data/knowledge-sea.db（WAL + FTS） │
+│   ├── index.md               │        │   ├── stars（收藏）                 │
+│   └── assets/*               │        │   ├── notes & note_replies（笔记问答）│
+│ content/taxonomy.yml         │        │   ├── topics（主题池）               │
+│ （复用 schema.ts 校验管线）    │        │   ├── jobs & job_logs（任务与日志）  │
+└──────────────────────────────┘        │   └── search_fts（派生全文索引）     │
         ▲                               └──────────────────┬─────────────────┘
-        │ atomic staged publish                            │ atomic job claim
-        │                                                  │ + heartbeat lease
+        │ 暂存校验后原子发布                                │ 事务原子领任务
+        │                                                  │ + 心跳租约续期
 ┌───────┴──────────────────────────────────────────────────┴─────────────────┐
-│  Background Worker (scripts/worker.ts)                                     │
-│  ├── Job Dispatcher  ──► Registry: { generate_article, answer_question }   │
-│  ├── Context Builder ──► Article + Anchor + Repo/DeepWiki (token-budgeted) │
+│  后台 Worker（scripts/worker.ts）                                           │
+│  ├── Job Dispatcher  ──► 任务注册表：{ generate_article, answer_question }  │
+│  ├── Context Builder ──► 文章 + 锚点 + 仓库/DeepWiki 上下文（预算可控）       │
 │  └── HarnessAdapter  ──► DeepSeekHarnessAdapter                            │
-│                            └── Profile Loader (config/profiles.yml)        │
-│                                  ├── Web Search provider                   │
-│                                  └── DeepWiki MCP (+ future MCP servers)   │
+│                            └── Profile 加载器（config/profiles.yml）        │
+│                                  ├── Web Search 配置                        │
+│                                  └── DeepWiki MCP（及后续扩展 MCP）          │
 └────────────────────────────────────────────────────────────────────────────┘
 ```
 
 ---
 
-## 3. Runtime Modes (Local Server + Optional Static Export)
+## 3. 运行模式（本地服务 + 可选静态导出）
 
-Current `next.config.mjs` hardcodes `output: "export"`, which disables Route Handlers.
+当前 `next.config.mjs` 固定配置了 `output: "export"`，该模式下无法使用 Next.js Route Handlers。
 
-- **Default (Local Workstation Mode)**: Standard Next.js server (`next dev` / `next start`) enabling `/api/*` Route Handlers, live filesystem reads (no restart needed when the worker writes a new article), and SQLite access.
-- **Optional Static Export Mode** (if public static hosting is retained): Controlled via env flag (`STATIC_EXPORT=1`), exporting only `content/articles/` where `status: published` and `access: free`, excluding `/api/*` and `.data/`.
+- **默认模式（本地工作台）**：以标准 Next.js 服务（`next dev` / `next start`）运行，启用 `/api/*` 接口、SQLite 读写以及文件系统热读取（Worker 发布新文章后前端立即可见，无需重启）。
+- **可选静态导出模式**（若仍需部署公开静态站）：通过环境变量开关（如 `STATIC_EXPORT=1`）启用 `output: "export"`，仅导出满足 `status: published` 且 `access: free` 的 `content/articles/` 内容，完全隔离 `/api/*` 与 `.data/`。
 
 ---
 
-## 4. Storage Architecture
+## 4. 存储架构
 
-### 4.1 Content Store (`content/articles/`)
-- Retains existing folder convention: `content/articles/<slug>/index.md` + relative `assets/`.
-- Extends `frontMatterSchema` in `src/lib/content/schema.ts` with optional provenance fields (backward compatible with all existing articles):
+### 4.1 内容存储（`content/articles/`）
+- 保持现有目录规范：`content/articles/<slug>/index.md` + 相对路径 `assets/`。
+- 在 `src/lib/content/schema.ts` 的 `frontMatterSchema` 中增加**可选**的来源元数据（向后兼容全部现有文章）：
   ```yaml
   source:
     origin: manual | generated
-    profile: deep-research-default      # optional
-    repos: ["https://github.com/..."]   # optional, used by Q&A context builder
-    references: ["https://..."]         # optional citations
+    profile: deep-research-default      # 可选，记录生成所用的 Profile
+    repos: ["https://github.com/..."]   # 可选，供后续 Q&A 上下文与 DeepWiki MCP 使用
+    references: ["https://..."]         # 可选，参考链接
     generated_at: "2026-12-05T07:00:00Z"
   ```
-- **Atomic Publish Pipeline**:
-  1. Worker writes generated `index.md` and downloaded/generated assets into `.data/staging/<job-id>/`.
-  2. Runs existing validation (`frontMatterSchema`, slug uniqueness/collision check, `renderMarkdown` sanitization, asset path safety).
-  3. On pass: atomically moves staged directory into `content/articles/<slug>/`, copies referenced assets to `public/media/`, and updates `search_fts`.
-  4. On fail: deletes or retains staging for inspection and marks job `failed` with exact validation errors — `content/articles/` is untouched.
+- **原子发布门禁（Atomic Publish Gate）**：
+  1. Worker 将生成的 `index.md` 与资源文件先写入 `.data/staging/<job-id>/`。
+  2. 复用现有校验逻辑（`frontMatterSchema`、slug 唯一性检查、`renderMarkdown` 安全过滤、资源路径与符号链接越界校验）。
+  3. 校验通过后：将暂存目录原子移动至 `content/articles/<slug>/`，同步引用资源到 `public/media/`，并增量更新 `search_fts`。
+  4. 校验失败时：保留或清理暂存文件，将任务标记为 `failed` 并记录完整错误信息，`content/articles/` 保持原样不受污染。
 
-### 4.2 Local State & Queue DB (`.data/knowledge-sea.db`)
-- **Engine**: SQLite via Node's built-in `node:sqlite` (Node >= 22; workspace runs Node 26) or `better-sqlite3`, configured on open with:
-  - `PRAGMA journal_mode = WAL;` (concurrent reads from Next.js + writes from Worker)
+### 4.2 本地状态与队列库（`.data/knowledge-sea.db`）
+- **引擎选型**：使用 Node 内置 `node:sqlite`（Node >= 22，当前工作区为 Node 26）或 `better-sqlite3`，打开连接时统一启用：
+  - `PRAGMA journal_mode = WAL;`（支持 Next.js 读与 Worker 写安全并发）
   - `PRAGMA busy_timeout = 5000;`
   - `PRAGMA foreign_keys = ON;`
-- **Git hygiene**: Add `.data/` to `.gitignore` so personal notes, stars, and runtime job history never pollute git commits.
-- **Migrations**: Versioned SQL files (`src/lib/db/migrations/0001_init.sql`, ...) tracked in `schema_migrations`, executed inside a transaction on startup.
+- **Git 隔离**：将 `.data/` 加入 `.gitignore`，确保个人笔记、收藏与运行期队列日志不会混入代码提交。
+- **版本化迁移**：迁移脚本存放于 `src/lib/db/migrations/0001_init.sql` 等文件，通过 `schema_migrations` 表记录已执行版本，应用与 Worker 启动时在事务内自动升级。
 
-#### Core Tables (Conceptual Schema)
+#### 核心表结构（概念 DDL）
 
 ```sql
--- 1. User stars
+-- 1. 文章收藏
 CREATE TABLE stars (
   slug        TEXT PRIMARY KEY,
   starred_at  TEXT NOT NULL
 );
 
--- 2. Local notes & questions anchored to article content
+-- 2. 本地笔记与提问（双锚点）
 CREATE TABLE notes (
   id           TEXT PRIMARY KEY,
   slug         TEXT NOT NULL,
   kind         TEXT NOT NULL CHECK (kind IN ('note', 'question')),
   status       TEXT NOT NULL CHECK (status IN ('open', 'queued', 'answered', 'resolved')),
-  block_id     TEXT,              -- deterministic heading/paragraph hash
-  quote_exact  TEXT,              -- W3C-style text quote anchor
+  block_id     TEXT,              -- 确定性内容块哈希 ID
+  quote_exact  TEXT,              -- W3C 风格引文锚点
   quote_prefix TEXT,
   quote_suffix TEXT,
   body         TEXT NOT NULL,
@@ -111,23 +111,23 @@ CREATE TABLE notes (
   updated_at   TEXT NOT NULL
 );
 
--- 3. AI (or user follow-up) replies in a note thread
+-- 3. 评论线程回复（AI 回答与用户追问）
 CREATE TABLE note_replies (
   id           TEXT PRIMARY KEY,
   note_id      TEXT NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
   author       TEXT NOT NULL CHECK (author IN ('user', 'assistant')),
   body         TEXT NOT NULL,
-  sources_json TEXT,              -- cited files / DeepWiki pages / URLs
+  sources_json TEXT,              -- 引用文件 / DeepWiki 页面 / 网页链接
   job_id       TEXT,
   created_at   TEXT NOT NULL
 );
 
--- 4. Topic exploration backlog
+-- 4. 主题探索池
 CREATE TABLE topics (
   id              TEXT PRIMARY KEY,
   title           TEXT NOT NULL,
   prompt          TEXT NOT NULL,
-  repos_json      TEXT,           -- target GitHub repos for DeepWiki MCP
+  repos_json      TEXT,           -- 关联 GitHub 仓库列表（供 DeepWiki MCP 使用）
   profile_id      TEXT NOT NULL,
   status          TEXT NOT NULL CHECK (status IN ('backlog', 'queued', 'running', 'done', 'failed')),
   result_slug     TEXT,
@@ -136,7 +136,7 @@ CREATE TABLE topics (
   updated_at      TEXT NOT NULL
 );
 
--- 5. Generic crash-safe job queue
+-- 5. 通用抗崩溃任务队列
 CREATE TABLE jobs (
   id               TEXT PRIMARY KEY,
   type             TEXT NOT NULL, -- 'generate_article' | 'answer_question' | ...
@@ -148,7 +148,7 @@ CREATE TABLE jobs (
   priority         INTEGER NOT NULL DEFAULT 0,
   attempts         INTEGER NOT NULL DEFAULT 0,
   max_attempts     INTEGER NOT NULL DEFAULT 3,
-  run_after        TEXT NOT NULL, -- supports backoff scheduling
+  run_after        TEXT NOT NULL, -- 支持指数退避调度
   lease_owner      TEXT,
   lease_expires_at TEXT,
   error            TEXT,
@@ -157,7 +157,7 @@ CREATE TABLE jobs (
   finished_at      TEXT
 );
 
--- 6. Bounded execution logs for debugging failed/running jobs
+-- 6. 任务执行日志
 CREATE TABLE job_logs (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
   job_id     TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
@@ -166,10 +166,10 @@ CREATE TABLE job_logs (
   created_at TEXT NOT NULL
 );
 
--- 7. Derived full-text search index (rebuildable from Markdown + notes)
+-- 7. 派生全文搜索索引（可随时由 Markdown + notes 全量重建）
 CREATE VIRTUAL TABLE search_fts USING fts5(
   entity_type,  -- 'article' | 'note'
-  entity_id,    -- slug or note_id
+  entity_id,    -- slug 或 note_id
   title,
   body,
   tags,
@@ -179,39 +179,39 @@ CREATE VIRTUAL TABLE search_fts USING fts5(
 
 ---
 
-## 5. Background Worker & Job Queue Robustness
+## 5. 后台 Worker 与任务队列健壮性设计
 
-### 5.1 Job Lifecycle State Machine
+### 5.1 任务状态机
 
 ```text
-           enqueue
-              │
-              ▼
-          [queued] ◄─────────────── stale lease recovery / backoff retry
-           │    │                       (attempts < max_attempts)
-  cancel   │    │ atomic claim (lease_expires_at = now + 60s)
-           │    ▼
-           │ [running] ── heartbeat every 15s extends lease
-           │   │  │  │
-     cancel│   │  │  └──► error (attempts >= max_attempts) / schema fail
-           ▼   │  │                     │
-     [cancelled]  │                     ▼
-                  │                 [failed] ──► manual retry ──► [queued]
-                  ▼
-               [done]
+            入队
+             │
+             ▼
+         [queued] ◄─────────────── 租约过期回收 / 退避重试
+          │    │                     （attempts < max_attempts）
+   取消   │    │ 事务原子领取（lease_expires_at = now + 60s）
+          │    ▼
+          │ [running] ── 每 15s 心跳续约
+          │   │  │  │
+   取消   │   │  │  └──► 失败（attempts >= max_attempts）或校验未通过
+          ▼   │  │                     │
+     [cancelled] │                     ▼
+                 │                 [failed] ──► 手动重试 ──► [queued]
+                 ▼
+              [done]
 ```
 
-### 5.2 Robustness Mechanisms
-- **Atomic Claim**: Worker claims at most `N` concurrent jobs (default `1` to respect API/MCP rate limits) using a single SQLite transaction (`UPDATE jobs SET status='running', lease_owner=?, lease_expires_at=?, attempts=attempts+1 WHERE id = (SELECT id FROM jobs WHERE status='queued' AND run_after <= ? ORDER BY priority DESC, created_at ASC LIMIT 1) RETURNING *`).
-- **Stale Lease Sweeper**: Runs on worker startup and periodically (every 30s). Any `running` job whose `lease_expires_at < now` is returned to `queued` with exponential backoff (`30s`, `2m`, `10m`) or transitioned to `failed` if `attempts >= max_attempts`.
-- **Per-Job Timeout & Process-Group Cleanup**: Each job runs under an `AbortController` with a profile-defined timeout (e.g., 10 min for deep article generation, 2 min for Q&A). Cancellation checks DB status during heartbeats and terminates spawned child process groups (`SIGTERM`, then `SIGKILL` after grace period).
-- **Idempotency**: Submitting an identical `(type, normalized_target)` while a job is already `queued` or `running` returns the existing job instead of duplicating work.
+### 5.2 关键健壮性机制
+- **原子领取与并发控制**：Worker 默认串行消费（并发度 `1`，避免触发模型或 MCP 限流），通过单条 SQLite 事务（`UPDATE ... WHERE id = (SELECT ...) RETURNING *`）原子领任务，防止多实例重复执行。
+- **僵尸任务回收（Stale Lease Sweeper）**：Worker 启动时及每 30 秒扫描一次 `status = 'running' AND lease_expires_at < now` 的任务；未超重试上限则按指数退避（`30s`、`2m`、`10m`）重新放回 `queued`，超限则转入 `failed`。
+- **硬超时与进程组清理**：每个任务绑定 `AbortController` 与 Profile 级超时（如深度文章生成 10 分钟、问答 2 分钟）。心跳阶段同步检查数据库是否被标记为 `cancelled`，触发中止时对子进程组执行 `SIGTERM` -> 宽限期后 `SIGKILL`。
+- **幂等键去重**：同一 `(type, 目标标识)` 在存在 `queued` 或 `running` 任务时直接复用原任务，防止连点造成重复生成。
 
 ---
 
-## 6. Extensibility Seams
+## 6. 可扩展边界设计
 
-### 6.1 Pluggable `HarnessAdapter` Interface (`src/lib/harness/types.ts`)
+### 6.1 可插拔 `HarnessAdapter` 接口（`src/lib/harness/types.ts`）
 
 ```ts
 export interface HarnessRequest {
@@ -238,10 +238,10 @@ export interface HarnessAdapter {
 }
 ```
 
-- **Default implementation**: `DeepSeekHarnessAdapter` — invokes the local DeepSeek harness (CLI subprocess or SDK client) with the resolved profile's Web Search + DeepWiki MCP configuration.
-- **Adding another backend**: Implement `HarnessAdapter` and register it by `id` in `src/lib/harness/registry.ts`.
+- **默认实现**：`DeepSeekHarnessAdapter`，负责以选定的 Web Search + DeepWiki MCP Profile 调用本地 DeepSeek Harness（子进程 CLI 或 SDK）。
+- **扩展方式**：新增模型或 Agent Harness 只需实现 `HarnessAdapter` 并在 `src/lib/harness/registry.ts` 注册即可。
 
-### 6.2 Declarative Profiles (`config/profiles.yml`)
+### 6.2 声明式 Profile 配置（`config/profiles.yml`）
 
 ```yaml
 profiles:
@@ -273,10 +273,10 @@ profiles:
           enabled: true
 ```
 
-- Validated via Zod on startup so misconfigured profiles fail fast with clear error messages.
-- Secrets (API keys, MCP tokens) are referenced via environment variables, never committed into `profiles.yml`.
+- 启动时通过 Zod 校验配置合法性，错误配置快速失败并给出明确提示。
+- API Key、MCP Token 等敏感凭据一律通过环境变量注入，不写入 `profiles.yml`。
 
-### 6.3 Typed Job Handler Registry (`src/lib/worker/handlers/`)
+### 6.3 类型化任务处理器注册表（`src/lib/worker/handlers/`）
 
 ```ts
 export interface JobHandler<TPayload, TResult> {
@@ -286,74 +286,74 @@ export interface JobHandler<TPayload, TResult> {
 }
 ```
 
-- Initial handlers:
-  - `generate_article`: loads `taxonomy.yml` -> invokes harness -> stages Markdown -> runs `content/load` validation -> atomic publish -> reindex FTS5 -> updates `topics`.
-  - `answer_question`: runs Context Preprocessor -> invokes harness -> writes `note_replies` -> updates `notes.status = 'answered'` -> reindex FTS5.
-- Future handlers (`refresh_article`, `summarize_notes`, `batch_discover`) register in one map and automatically inherit queueing, retries, cancellation, logging, and UI visibility.
+- 首批处理器：
+  - `generate_article`：读取 `taxonomy.yml` -> 调用 Harness -> 写入暂存区 -> 执行 `content/load` 校验 -> 原子发布 -> 更新 `search_fts` 与 `topics`。
+  - `answer_question`：执行上下文预处理器 -> 调用 Harness -> 写入 `note_replies` -> 更新 `notes.status = 'answered'` -> 更新 `search_fts`。
+- 后续扩展（如 `refresh_article`、`summarize_notes`、`batch_discover`）只需向注册表新增处理器，自动获得队列调度、重试、取消、日志与 UI 监控能力。
 
 ---
 
-## 7. Resilient Note Anchoring & Q&A Context Pipeline
+## 7. 稳定笔记锚点与问答上下文预处理
 
-### 7.1 Dual Anchoring (Survives Article Edits)
-1. **Render-time Block IDs**: Extend `src/lib/content/markdown.ts` with a lightweight rehype plugin that assigns deterministic `data-block-id` attributes to top-level Markdown blocks (`p`, `h2`–`h4`, `pre`, `blockquote`, `li`) based on normalized text hash + occurrence index.
-2. **Capture on Hover / Select**:
-   - Hovering a block lets the user annotate the whole block (`block_id` + block excerpt).
-   - Selecting text additionally captures `{ quote_exact, quote_prefix (32 chars), quote_suffix (32 chars) }`.
-3. **Re-anchoring on Load**:
-   - Exact match by `block_id` + `quote_exact` -> attach inline.
-   - Fallback fuzzy match via `quote_exact` + `prefix/suffix` in article text -> attach inline.
-   - If removed from article -> render in the article's **Unanchored Notes** tray (never silently dropped).
+### 7.1 双重锚定机制（耐受文章修订）
+1. **渲染期块 ID**：在 `src/lib/content/markdown.ts` 中增加轻量 rehype 插件，为顶层内容块（`p`、`h2`–`h4`、`pre`、`blockquote`、`li`）按归一化文本哈希 + 出现序号生成确定性 `data-block-id`。
+2. **悬停／划词采集**：
+   - 悬停内容块直接记笔记／提问时，记录 `block_id` 与该块摘要引文。
+   - 划词标注时，额外记录 `{ quote_exact, quote_prefix（前32字）, quote_suffix（后32字） }`。
+3. **加载期重挂载**：
+   - 优先按 `block_id` + `quote_exact` 精确匹配；
+   - 若内容块发生位置偏移，降级用 `quote_exact` + 前后文在正文中重定位；
+   - 若原文已被删除，则归入文章级**未定位笔记**抽屉，绝不静默丢失。
 
-### 7.2 Q&A Context Preprocessor (`src/lib/qa/context.ts`)
-When a user queues a question, the preprocessor builds a deterministic, bounded context packet in priority order (never truncating the user's question):
-1. User question + prior thread replies (always kept in full).
-2. Anchored passage + immediate surrounding section (`H2`/`H3` scope).
-3. Article frontmatter (title, summary, topics, `source.repos`).
-4. Remaining article body (truncated cleanly if over budget).
-5. Linked repo / DeepWiki hints passed to the harness so DeepWiki MCP fetches relevant repo context on demand.
+### 7.2 问答上下文预处理器（`src/lib/qa/context.ts`）
+问题入队时，预处理器按优先级在预算上限内组装确定性上下文包（永远不截断用户原问题）：
+1. 用户当前问题及该线程历史回复（始终完整保留）。
+2. 锚定片段及其所属章节（`H2`/`H3` 范围）。
+3. 文章元数据（标题、摘要、主题、`source.repos`）。
+4. 文章其余正文（超出预算时平滑裁剪）。
+5. 关联仓库与 DeepWiki 提示信息，供 DeepSeek Harness 按需通过 DeepWiki MCP 拉取仓库细节。
 
 ---
 
-## 8. Proposed Codebase Layout (Incremental Over Existing Repo)
+## 8. 增量目录规划（基于现有仓库演进）
 
 ```text
 knowledge-sea/
 ├── config/
-│   └── profiles.yml                 # Declarative harness + Web Search + DeepWiki MCP profiles
-├── content/                         # Existing Markdown articles & taxonomy (unchanged contract)
+│   └── profiles.yml                 # 声明式 Harness + Web Search + DeepWiki MCP 配置
+├── content/                         # 既有 Markdown 文章与分类表（保持兼容）
 ├── docs/
 │   ├── PRD.md
 │   └── ARCHITECTURE.md
 ├── scripts/
-│   ├── prepare.ts                   # Existing content validation / media sync
-│   ├── worker.ts                    # New: background job worker daemon
-│   └── reindex.ts                   # New: rebuild SQLite FTS5 index from content/ + notes
+│   ├── prepare.ts                   # 既有内容校验与资源同步脚本
+│   ├── worker.ts                    # 新增：后台任务 Worker 进程
+│   └── reindex.ts                   # 新增：从 content/ 与 notes 重建 FTS5 索引
 └── src/
     ├── app/
-    │   ├── api/                     # Thin Route Handlers (articles, stars, notes, topics, jobs)
-    │   ├── explore/                 # Topic exploration & backlog UI
-    │   ├── queue/                   # Job queue monitor & log viewer UI
-    │   └── articles/[slug]/         # Enhanced reader with hover/selection annotations & Q&A drawer
+    │   ├── api/                     # 轻量 Route Handlers（articles, stars, notes, topics, jobs）
+    │   ├── explore/                 # 主题探索与待生成列表页
+    │   ├── queue/                   # 任务队列监控与日志查看页
+    │   └── articles/[slug]/         # 增强阅读页：悬停／划词笔记与 AI 问答抽屉
     └── lib/
-        ├── content/                 # Existing schema/load/markdown (+ deterministic block IDs)
-        ├── db/                      # SQLite connection, WAL pragmas, migration runner
-        ├── store/                   # ArticleStore, StateStore, QueueStore
-        ├── harness/                 # HarnessAdapter interface, registry, DeepSeekHarnessAdapter
-        ├── qa/                      # Context preprocessor (token/char budgeting)
-        └── worker/                  # Polling loop, lease manager, JobHandler registry
+        ├── content/                 # 既有 schema/load/markdown（增加确定性块 ID）
+        ├── db/                      # SQLite 连接、WAL 配置与迁移执行器
+        ├── store/                   # ArticleStore、StateStore、QueueStore
+        ├── harness/                 # HarnessAdapter 接口、注册表与 DeepSeekHarnessAdapter
+        ├── qa/                      # 问答上下文预处理器（预算控制）
+        └── worker/                  # 轮询主循环、租约管理与 JobHandler 注册表
 ```
 
 ---
 
-## 9. Failure Modes & Mitigations
+## 9. 典型故障模式与兜底策略
 
-| Failure Mode | Mitigation |
+| 故障场景 | 兜底策略 |
 | --- | --- |
-| Worker killed mid-generation | Lease expires -> stale sweeper requeues with backoff; staged files in `.data/staging/` are cleaned up; `content/articles/` stays clean. |
-| DeepSeek / MCP hangs indefinitely | Per-job `AbortController` timeout kills child process group and records timeout error in `job_logs`. |
-| Generated Markdown fails schema or contains unsafe HTML | Caught in staging by existing `schema.ts` + `rehype-sanitize` before atomic move; job marked `failed` with exact validation errors. |
-| User clicks "Generate" or "Ask" twice | `idempotency_key` returns existing active job instead of running twice. |
-| Article edited after notes were taken | Dual anchor (`block_id` + quote context) re-attaches; unresolvable anchors move to "Unanchored Notes" drawer. |
-| SQLite lock contention between UI and Worker | WAL mode + `busy_timeout = 5000` + short transactions (never hold a DB transaction while calling DeepSeek/MCP). |
-| Search index drifts after manual file edits | Filesystem mtime/hash check on load + explicit `scripts/reindex.ts` command. |
+| Worker 在生成中途意外崩溃 | 租约到期后僵尸回收器按指数退避重新入队；清理 `.data/staging/` 残留，不影响 `content/articles/`。 |
+| DeepSeek 或 MCP 调用永久卡死 | 任务级 `AbortController` 超时触发进程组终止，错误详情写入 `job_logs` 并按策略重试或置失败。 |
+| 生成的 Markdown 不合规范或含不安全 HTML | 在暂存阶段被既有 `schema.ts` + `rehype-sanitize` 拦截，任务置 `failed` 并暴露具体校验错误，不写入正式库。 |
+| 用户重复点击“生成”或“提问” | 通过 `idempotency_key` 命中进行中的既有任务，避免重复消耗额度。 |
+| 已有笔记的文章后续被编辑 | 双重锚点（`block_id` + 前后文引文）自动重定位；原文删除时转入“未定位笔记”抽屉。 |
+| Web 与 Worker 同时读写 SQLite | WAL 模式 + `busy_timeout = 5000` + 短事务原则（调用外部模型／MCP 期间绝不持有数据库事务）。 |
+| 手动改写 Markdown 导致搜索索引过期 | 加载时比对文件 mtime／哈希并支持执行 `scripts/reindex.ts` 一键全量重建。 |

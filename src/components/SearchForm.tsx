@@ -24,17 +24,25 @@ export function SearchForm({
       </fieldset>
     );
 
+  const local = process.env.NEXT_PUBLIC_LOCAL_SERVICE === "1";
+
   return (
     <form action="/search/" method="get" role="search" className="search">
-      <label htmlFor="q">按标题搜索</label>
+      <label htmlFor="q">搜索文章与笔记</label>
       <div className="row">
-        <input id="q" name="q" type="search" maxLength={80} defaultValue={query?.q ?? ""} placeholder="标题关键词，支持中英文" />
+        <input id="q" name="q" type="search" maxLength={80} defaultValue={query?.q ?? ""} placeholder="正文、标题、笔记关键词，支持中英文" />
         <button type="submit">搜索</button>
       </div>
+      {local && (
+        <div className="search-flags">
+          <label className="check"><input type="checkbox" name="starred" value="1" defaultChecked={query?.starred ?? false} />只看星标</label>
+          <label className="check"><input type="checkbox" name="notes" value="1" defaultChecked={query?.includeNotes ?? false} />包含笔记与问答</label>
+        </div>
+      )}
       {group("topic", "主题", topics, query?.topics)}
       {group("tag", "标签", tags, query?.tags)}
       {(topics?.length || tags?.length) ? (
-        <p className="hint">标题关键词、主题和标签同时选择时，文章须全部满足（AND）。</p>
+        <p className="hint">关键词、主题、标签和本地筛选同时选择时，文章须全部满足（AND）。</p>
       ) : null}
     </form>
   );

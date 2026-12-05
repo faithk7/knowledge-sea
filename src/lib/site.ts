@@ -2,8 +2,6 @@ import { type Content, loadContent } from "./content/load";
 
 export const INDEXING_ENABLED = process.env.PUBLIC_INDEXING === "true";
 
-let memo: Promise<Content> | undefined;
-
 async function loadOrThrow(): Promise<Content> {
   const content = await loadContent();
   if (content.errors.length > 0) {
@@ -12,10 +10,9 @@ async function loadOrThrow(): Promise<Content> {
   return content;
 }
 
-/** 开发模式下每次重新读取，方便边写边看；构建时只读一次 */
+/** 本地工作台需要看到 Worker 刚发布的文章；内容量较小，每次重新校验读取。 */
 export function getSite(): Promise<Content> {
-  if (process.env.NODE_ENV !== "production") return loadOrThrow();
-  return (memo ??= loadOrThrow());
+  return loadOrThrow();
 }
 
 export type Term = { id: string; label: string };

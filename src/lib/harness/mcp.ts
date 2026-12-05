@@ -1,0 +1,95 @@
+type JsonRpc = { jsonrpc: "2.0"; id?: number; method?: string; params?: unknown; result?: unknown; error?: { message?: string } };
+
+function sseData(text: string): string[] {
+  const out: string[] = [];
+  for (const event of text.split(/\r?\n\r?\n/)) {
+    const data = event
+      .split(/\r?\n/)
+      .filter((line) => line.startsWith("data:"))
+      .map((line) => line.slice(5).trimStart())
+      .join("\n");
+    if (data) out.push(data);
+  }
+  return out;
+}
+
+function parseRpcPayload(text: string, contentType: string, id: number): JsonRpc {
+  const candidates = contentType.includes("text/event-stream") ? sseData(text) : text.trim() ? [text] : [];
+  for (const candidate of candidates) {
+    try {
+      const parsed = JSON.parse(candidate) as JsonRpc;
+      if (parsed.id === id) return parsed;
+    } catch {
+      // SSE 中可能混有服务器日志事件，忽略非 JSON 帧。
+    }
+  }
+  throw new Error(`MCP 响应中没有 id=${id} 的 JSON-RPC 结果`);
+}
+
+async function rpc(
+  url: string,
+  message: JsonRpc,
+  signal: AbortSignal,
+  sessionId?: string,
+): Promise<{ data: JsonRpc | null; sessionId?: string }> {
+  const response = await fetch(url, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+      ...(sessionId ? { "mcp-session-id": sessionId } : {}),
+    },
+    body: JSON.stringify(message),
+    signal,
+  });
+  const text = await response.text();
+  if (!response.ok) throw new Error(`MCP HTTP ${response.status}: ${text.slice(0, 300)}`);
+  const nextSession = response.headers.get("mcp-session-id") ?? sessionId;
+  if (message.id === undefined) return { data: null, sessionId: nextSession };
+  const parsed = parseRpcPayload(text, response.headers.get("content-type") ?? "", message.id);
+  if (parsed.error) throw new Error(parsed.error.message ?? "MCP JSON-RPC 错误");
+  return { data: parsed, sessionId: nextSession };
+}
+
+let nextId = 1;
+
+/** 兼容无会话与带 Mcp-Session-Id 的 Streamable HTTP MCP 服务端。 */
+export async function callMcpTool(
+  url: string,
+  tool: string,
+  args: Record<string, unknown>,
+  signal: AbortSignal,
+): Promise<string> {
+  const initId = nextId++;
+  const init = await rpc(
+    url,
+    {
+      jsonrpc: "2.0",
+      id: initId,
+      method: "initialize",
+      params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "knowledge-sea", version: "0.1" } },
+    },
+    signal,
+  );
+  await rpc(url, { jsonrpc: "2.0", method: "notifications/initialized", params: {} }, signal, init.sessionId);
+  const callId = nextId++;
+  const { data: result } = await rpc(
+    url,
+    { jsonrpc: "2.0", id: callId, method: "tools/call", params: { name: tool, arguments: args } },
+    signal,
+    init.sessionId,
+  );
+  const value = result?.result as
+    | { structuredContent?: { result?: unknown }; content?: Array<{ type?: string; text?: string }>; isError?: boolean }
+    | undefined;
+  const text = typeof value?.structuredContent?.result === "string"
+    ? value.structuredContent.result
+    : (value?.content ?? []).map((c) => c.text ?? "").join("\n");
+  if (value?.isError) throw new Error(text || `MCP 工具 ${tool} 执行失败`);
+  return text;
+}
+
+export function repoNameFromUrl(url: string): string | null {
+  const match = /^https?:\/\/github\.com\/([^/?#]+\/[^/?#]+?)(?:\.git)?(?:[/?#].*)?$/.exec(url.trim());
+  return match?.[1] ?? null;
+}
