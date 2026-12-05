@@ -2,8 +2,11 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync, existsSync, readFileSync
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { parse as parseYaml } from "yaml";
 import type { Article } from "../src/lib/content/load";
+import { DeepSeekHarnessAdapter, buildDshPatchYaml } from "../src/lib/harness/deepseek";
 import { callMcpTool } from "../src/lib/harness/mcp";
+import { getProfile } from "../src/lib/harness/profiles";
 import { buildQuestionContext } from "../src/lib/qa/context";
 import { publishStagedArticle } from "../src/lib/store/publish";
 import type { Note } from "../src/lib/store/types";
@@ -134,5 +137,59 @@ describe("MCP client session propagation", () => {
     const text = await callMcpTool("https://mcp.example.test/mcp", "ask_wiki_question", { repoName: "a/b" }, new AbortController().signal);
     expect(text).toBe("wiki-ok");
     expect(seenHeaders).toEqual([null, "sess-42", "sess-42"]);
+  });
+});
+
+describe("configurable harness backends", () => {
+  afterEach(() => {
+    delete process.env.KNOWLEDGE_SEA_BACKEND;
+    delete process.env.KNOWLEDGE_SEA_MODEL;
+    delete process.env.ONEAPI_COMATE_API_KEY;
+    vi.unstubAllGlobals();
+  });
+
+  it("loads dsh-oneapi backend by default and allows env backend/model overrides", () => {
+    const profile = getProfile("deep-research-default");
+    expect(profile.backend.type).toBe("dsh");
+    expect(profile.backend.id).toBe("dsh-oneapi");
+    expect(profile.model).toBe("DeepSeek-V4.1-Flash-内部");
+
+    const patch = parseYaml(buildDshPatchYaml(profile.backend as Extract<typeof profile.backend, { type: "dsh" }>, profile.model, true)) as Array<{ id: string }>;
+    expect(patch.map((e) => e.id)).toEqual(["credentials", "agent-default-model", "llm-pi-ai"]);
+
+    process.env.KNOWLEDGE_SEA_BACKEND = "oneapi-http";
+    process.env.KNOWLEDGE_SEA_MODEL = "DeepSeek-V4.1-Flash";
+    const overridden = getProfile("deep-research-default");
+    expect(overridden.backend.type).toBe("openai-compatible");
+    expect(overridden.model).toBe("DeepSeek-V4.1-Flash");
+  });
+
+  it("sends clean OpenAI-compatible payload for openai-compatible backends", async () => {
+    process.env.KNOWLEDGE_SEA_BACKEND = "oneapi-http";
+    process.env.ONEAPI_COMATE_API_KEY = "test-key";
+    let sentUrl = "";
+    let sentBody: Record<string, unknown> = {};
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      sentUrl = url;
+      sentBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return new Response(JSON.stringify({ choices: [{ message: { content: "oneapi-ok" } }] }), {
+        headers: { "content-type": "application/json" },
+      });
+    }));
+    const adapter = new DeepSeekHarnessAdapter();
+    const res = await adapter.run({
+      jobId: "j1",
+      jobType: "answer_question",
+      profile: getProfile("repo-qa-default"),
+      systemPrompt: "sys",
+      userPrompt: "usr",
+      signal: new AbortController().signal,
+      onLog: () => {},
+    });
+    expect(res.outputText).toBe("oneapi-ok");
+    expect(sentUrl).toBe("https://oneapi-comate.baidu-int.com/v1/chat/completions");
+    expect(sentBody.model).toBe("DeepSeek-V4.1-Flash-内部");
+    expect(sentBody.thinking).toBeUndefined();
+    expect(sentBody.tools).toBeUndefined();
   });
 });

@@ -1,6 +1,10 @@
 import { spawn } from "node:child_process";
+import { rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { stringify as stringifyYaml } from "yaml";
 import { callMcpTool, repoNameFromUrl } from "./mcp";
-import type { HarnessAdapter, HarnessCitation, HarnessRequest, HarnessResult } from "./types";
+import type { HarnessAdapter, HarnessBackend, HarnessCitation, HarnessRequest, HarnessResult } from "./types";
 
 function collectCitations(value: unknown, out: HarnessCitation[] = []): HarnessCitation[] {
   if (Array.isArray(value)) for (const item of value) collectCitations(item, out);
@@ -28,42 +32,203 @@ function textFromMessage(content: unknown): string {
   return "";
 }
 
-async function runHarnessCommand(command: string, req: HarnessRequest, input: unknown): Promise<HarnessResult> {
-  return await new Promise((resolve, reject) => {
-    const child = spawn(command, { shell: true, detached: process.platform !== "win32", stdio: ["pipe", "pipe", "pipe"] });
+function spawnWithAbort(
+  command: string,
+  args: string[] | null,
+  options: { cwd?: string; signal: AbortSignal; stdinText: string; onStderr?: (chunk: string) => void },
+): Promise<{ stdout: string; stderr: string; code: number | null }> {
+  return new Promise((resolve, reject) => {
+    const detached = process.platform !== "win32";
+    const child = args
+      ? spawn(command, args, { cwd: options.cwd, detached, stdio: ["pipe", "pipe", "pipe"] })
+      : spawn(command, { cwd: options.cwd, shell: true, detached, stdio: ["pipe", "pipe", "pipe"] });
     let stdout = "";
     let stderr = "";
     let forceKill: NodeJS.Timeout | undefined;
     const abort = () => {
       try {
-        if (process.platform !== "win32" && child.pid) process.kill(-child.pid, "SIGTERM");
+        if (detached && child.pid) process.kill(-child.pid, "SIGTERM");
         else child.kill("SIGTERM");
       } catch {}
       forceKill = setTimeout(() => {
         try {
-          if (process.platform !== "win32" && child.pid) process.kill(-child.pid, "SIGKILL");
+          if (detached && child.pid) process.kill(-child.pid, "SIGKILL");
           else child.kill("SIGKILL");
         } catch {}
       }, 5000);
     };
-    req.signal.addEventListener("abort", abort, { once: true });
+    options.signal.addEventListener("abort", abort, { once: true });
     child.stdout.on("data", (d) => (stdout += d));
-    child.stderr.on("data", (d) => (stderr += d));
-    child.on("error", reject);
+    child.stderr.on("data", (d) => {
+      const text = String(d);
+      stderr += text;
+      options.onStderr?.(text);
+    });
+    child.on("error", (err) => {
+      clearTimeout(forceKill);
+      options.signal.removeEventListener("abort", abort);
+      reject(err);
+    });
     child.on("close", (code) => {
       clearTimeout(forceKill);
-      req.signal.removeEventListener("abort", abort);
-      if (req.signal.aborted) return reject(new Error("任务已取消或超时"));
-      if (code !== 0) return reject(new Error(`Harness 命令退出码 ${code}: ${stderr.slice(-1000)}`));
-      try {
-        const parsed = JSON.parse(stdout) as { outputText?: string; output_text?: string; citations?: HarnessCitation[] };
-        resolve({ outputText: parsed.outputText ?? parsed.output_text ?? stdout, citations: parsed.citations ?? [] });
-      } catch {
-        resolve({ outputText: stdout, citations: [] });
-      }
+      options.signal.removeEventListener("abort", abort);
+      if (options.signal.aborted) return reject(new Error("任务已取消或超时"));
+      resolve({ stdout, stderr, code });
     });
-    child.stdin.end(JSON.stringify(input));
+    child.stdin.end(options.stdinText);
   });
+}
+
+async function runHarnessCommand(command: string, req: HarnessRequest, input: unknown): Promise<HarnessResult> {
+  const { stdout, stderr, code } = await spawnWithAbort(command, null, {
+    cwd: req.workingDir,
+    signal: req.signal,
+    stdinText: JSON.stringify(input),
+  });
+  if (code !== 0) throw new Error(`Harness 命令退出码 ${code}: ${stderr.slice(-1000)}`);
+  try {
+    const parsed = JSON.parse(stdout) as { outputText?: string; output_text?: string; citations?: HarnessCitation[] };
+    return { outputText: parsed.outputText ?? parsed.output_text ?? stdout, citations: parsed.citations ?? [] };
+  } catch {
+    return { outputText: stdout, citations: [] };
+  }
+}
+
+export function buildDshPatchYaml(
+  backend: Extract<HarnessBackend, { type: "dsh" }>,
+  model: string,
+  thinking: boolean,
+): string {
+  const reasoning = thinking ? (backend.reasoning ?? "high") : "off";
+  const entries: unknown[] = [];
+  if (backend.useDshCredentials) entries.push({ id: "credentials", disabled: false });
+  entries.push(
+    {
+      id: "agent-default-model",
+      config: { provider: backend.provider, model },
+    },
+    {
+      id: "llm-pi-ai",
+      config: {
+        providers: {
+          [backend.provider]: {
+            displayName: `${backend.provider} (${model})`,
+            apiKeyEnv: backend.apiKeyEnv,
+            api: backend.api,
+            baseURL: backend.baseUrl,
+            ...(reasoning !== "off" ? { reasoning } : {}),
+            models: [
+              {
+                id: model,
+                name: model,
+                contextWindow: 512000,
+                maxTokens: 32768,
+                input: ["text", "image"],
+                reasoningEfforts: { off: null, high: "high", max: "max" },
+              },
+            ],
+          },
+        },
+      },
+    },
+  );
+  return stringifyYaml(entries);
+}
+
+async function runDshBackend(
+  backend: Extract<HarnessBackend, { type: "dsh" }>,
+  req: HarnessRequest,
+  userPrompt: string,
+): Promise<HarnessResult> {
+  const patchFile = join(tmpdir(), `ks-dsh-patch-${req.jobId}-${Date.now()}.yml`);
+  writeFileSync(patchFile, buildDshPatchYaml(backend, req.profile.model, req.profile.thinking), "utf8");
+  const args = ["--profile", backend.dshProfile, "--patch", patchFile];
+  if (backend.patchPath) args.push("--patch", backend.patchPath);
+  if (backend.permissionMode) args.push("--permission-mode", backend.permissionMode);
+  args.push("--approval-policy", backend.approvalPolicy, "-");
+
+  const combinedPrompt = [
+    req.systemPrompt.trim(),
+    "---",
+    userPrompt.trim(),
+    "---",
+    "请直接输出最终结果正文，不要附加过程性寒暄或解释。",
+  ].join("\n\n");
+
+  req.onLog("info", `调用 DeepSeek Harness (${backend.binary} --profile ${backend.dshProfile}, provider=${backend.provider}, model=${req.profile.model})`);
+  try {
+    const { stdout, stderr, code } = await spawnWithAbort(backend.binary, args, {
+      cwd: req.workingDir ?? process.cwd(),
+      signal: req.signal,
+      stdinText: combinedPrompt,
+    });
+    if (code !== 0) {
+      const detail = (stderr || stdout).trim().slice(-1500);
+      const error = new Error(`dsh 退出码 ${code}: ${detail}`) as Error & { retryable?: boolean };
+      if (/401|402|403|insufficient_balance|invalid_api_key|model_not_found/i.test(detail)) error.retryable = false;
+      throw error;
+    }
+    const outputText = stdout.trim();
+    if (!outputText) throw new Error(`dsh 返回了空内容${stderr ? `：${stderr.slice(-500)}` : ""}`);
+    return { outputText, citations: [] };
+  } finally {
+    rmSync(patchFile, { force: true });
+  }
+}
+
+async function runHttpBackend(
+  backend: Extract<HarnessBackend, { type: "deepseek-api" | "openai-compatible" }>,
+  req: HarnessRequest,
+  userPrompt: string,
+): Promise<HarnessResult> {
+  const key = process.env[backend.apiKeyEnv];
+  if (!key) throw new Error(`缺少 ${backend.apiKeyEnv}（backend=${backend.id}）；也可切换到 type: dsh 后端或设置 DEEPSEEK_HARNESS_COMMAND`);
+  const baseUrl = (process.env.DEEPSEEK_BASE_URL ?? backend.baseUrl).replace(/\/+$/, "");
+  const endpoint = baseUrl.endsWith("/chat/completions") ? baseUrl : `${baseUrl}/chat/completions`;
+  const isDeepSeekNative = backend.type === "deepseek-api";
+  const tools = isDeepSeekNative
+    ? [
+        ...(req.profile.tools.webSearch.enabled ? [{ type: "deepseek_web_search" }] : []),
+        ...(req.profile.tools.readUrl.enabled ? [{ type: "deepseek_read_url" }] : []),
+      ]
+    : [];
+  req.onLog("info", `调用 HTTP 后端 ${backend.id} (${req.profile.model} @ ${endpoint})`);
+  const response = await fetch(endpoint, {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: `Bearer ${key}` },
+    body: JSON.stringify({
+      model: req.profile.model,
+      messages: [
+        { role: "system", content: req.systemPrompt },
+        { role: "user", content: userPrompt },
+      ],
+      ...(isDeepSeekNative ? { thinking: { type: req.profile.thinking ? "enabled" : "disabled" } } : {}),
+      ...(tools.length > 0 ? { tools } : {}),
+      stream: false,
+    }),
+    signal: req.signal,
+  });
+  const raw = await response.text();
+  if (!response.ok) {
+    const error = new Error(`后端 ${backend.id} HTTP ${response.status}: ${raw.slice(0, 1000)}`) as Error & { retryable?: boolean };
+    if ([400, 401, 402, 403, 404, 422].includes(response.status)) error.retryable = false;
+    throw error;
+  }
+  const data = JSON.parse(raw) as {
+    choices?: Array<{ message?: { content?: unknown } }>;
+    usage?: { prompt_tokens?: number; completion_tokens?: number; input_tokens?: number; output_tokens?: number };
+  };
+  const outputText = textFromMessage(data.choices?.[0]?.message?.content);
+  if (!outputText.trim()) throw new Error(`后端 ${backend.id} 返回了空内容`);
+  return {
+    outputText,
+    citations: collectCitations(data),
+    usage: {
+      inputTokens: data.usage?.input_tokens ?? data.usage?.prompt_tokens,
+      outputTokens: data.usage?.output_tokens ?? data.usage?.completion_tokens,
+      durationMs: 0,
+    },
+  };
 }
 
 async function deepWikiContext(req: HarnessRequest): Promise<{ text: string; citations: HarnessCitation[] }> {
@@ -96,69 +261,33 @@ export class DeepSeekHarnessAdapter implements HarnessAdapter {
     const started = Date.now();
     const wiki = await deepWikiContext(req);
     const userPrompt = wiki.text ? `${req.userPrompt}\n\n## DeepWiki 仓库上下文\n${wiki.text}` : req.userPrompt;
-    const input = {
-      jobId: req.jobId,
-      jobType: req.jobType,
-      profile: req.profile,
-      systemPrompt: req.systemPrompt,
-      userPrompt,
-    };
     const command = process.env.DEEPSEEK_HARNESS_COMMAND;
+    let result: HarnessResult;
     if (command) {
-      const result = await runHarnessCommand(command, req, input);
-      return { ...result, citations: [...wiki.citations, ...(result.citations ?? [])], usage: { ...result.usage, durationMs: Date.now() - started } };
+      result = await runHarnessCommand(command, req, {
+        jobId: req.jobId,
+        jobType: req.jobType,
+        profile: req.profile,
+        systemPrompt: req.systemPrompt,
+        userPrompt,
+      });
+    } else if (req.profile.backend.type === "dsh") {
+      result = await runDshBackend(req.profile.backend, req, userPrompt);
+    } else {
+      result = await runHttpBackend(req.profile.backend, req, userPrompt);
     }
 
-    const key = process.env.DEEPSEEK_API_KEY;
-    if (!key) throw new Error("缺少 DEEPSEEK_API_KEY；或设置 DEEPSEEK_HARNESS_COMMAND 使用本机 Harness CLI");
-    const tools = [
-      ...(req.profile.tools.webSearch.enabled ? [{ type: "deepseek_web_search" }] : []),
-      ...(req.profile.tools.readUrl.enabled ? [{ type: "deepseek_read_url" }] : []),
-    ];
-    req.onLog("info", `调用 DeepSeek ${req.profile.model}`);
-    const baseUrl = (process.env.DEEPSEEK_BASE_URL ?? "https://api.deepseek.com").replace(/\/+$/, "");
-    const response = await fetch(`${baseUrl}/chat/completions`, {
-      method: "POST",
-      headers: { "content-type": "application/json", authorization: `Bearer ${key}` },
-      body: JSON.stringify({
-        model: req.profile.model,
-        messages: [
-          { role: "system", content: req.systemPrompt },
-          { role: "user", content: userPrompt },
-        ],
-        thinking: { type: req.profile.thinking ? "enabled" : "disabled" },
-        ...(tools.length > 0 ? { tools } : {}),
-        stream: false,
-      }),
-      signal: req.signal,
-    });
-    const raw = await response.text();
-    if (!response.ok) {
-      const error = new Error(`DeepSeek HTTP ${response.status}: ${raw.slice(0, 1000)}`) as Error & { retryable?: boolean };
-      if ([400, 401, 402, 403, 404, 422].includes(response.status)) error.retryable = false;
-      throw error;
-    }
-    const data = JSON.parse(raw) as {
-      choices?: Array<{ message?: { content?: unknown } }>;
-      usage?: { prompt_tokens?: number; completion_tokens?: number; input_tokens?: number; output_tokens?: number };
-    };
-    const outputText = textFromMessage(data.choices?.[0]?.message?.content);
-    if (!outputText.trim()) throw new Error("DeepSeek 返回了空内容");
     const seen = new Set<string>();
-    const citations = [...wiki.citations, ...collectCitations(data)].filter((c) => {
+    const citations = [...wiki.citations, ...(result.citations ?? [])].filter((c) => {
       const key = `${c.source}:${c.url ?? c.label}`;
       if (seen.has(key)) return false;
       seen.add(key);
       return true;
     });
     return {
-      outputText,
+      ...result,
       citations,
-      usage: {
-        inputTokens: data.usage?.input_tokens ?? data.usage?.prompt_tokens,
-        outputTokens: data.usage?.output_tokens ?? data.usage?.completion_tokens,
-        durationMs: Date.now() - started,
-      },
+      usage: { ...result.usage, durationMs: Date.now() - started },
     };
   }
 }

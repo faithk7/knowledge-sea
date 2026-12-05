@@ -1,6 +1,36 @@
+export type HarnessBackend =
+  | {
+      id: string;
+      type: "dsh";
+      binary: string;
+      dshProfile: string;
+      approvalPolicy: "ask" | "never";
+      permissionMode?: string;
+      provider: string;
+      api: "anthropic-messages" | "openai-completions";
+      baseUrl: string;
+      apiKeyEnv: string;
+      useDshCredentials: boolean;
+      reasoning?: "off" | "high" | "max";
+      patchPath?: string;
+    }
+  | {
+      id: string;
+      type: "deepseek-api";
+      baseUrl: string;
+      apiKeyEnv: string;
+    }
+  | {
+      id: string;
+      type: "openai-compatible";
+      baseUrl: string;
+      apiKeyEnv: string;
+    };
+
 export type HarnessProfile = {
   id: string;
   adapter: string;
+  backend: HarnessBackend;
   model: string;
   timeoutSec: number;
   thinking: boolean;

@@ -1,13 +1,39 @@
+# 可配置的后端列表；也可通过环境变量 KNOWLEDGE_SEA_BACKEND / KNOWLEDGE_SEA_MODEL 临时覆盖。
+backends:
+  dsh-oneapi:
+    type: dsh
+    binary: dsh
+    dsh_profile: headless
+    approval_policy: never
+    permission_mode: read-only
+    provider: oneapi-comate
+    api: anthropic-messages
+    base_url: https://oneapi-comate.baidu-int.com
+    api_key_env: ONEAPI_COMATE_API_KEY
+    use_dsh_credentials: true
+    reasoning: max
+
+  oneapi-http:
+    type: openai-compatible
+    base_url: https://oneapi-comate.baidu-int.com/v1
+    api_key_env: ONEAPI_COMATE_API_KEY
+
+  deepseek-official:
+    type: deepseek-api
+    base_url: https://api.deepseek.com
+    api_key_env: DEEPSEEK_API_KEY
+
 profiles:
   deep-research-default:
     adapter: deepseek-harness
-    model: deepseek-flash
+    backend: dsh-oneapi
+    model: DeepSeek-V4.1-Flash-内部
     timeout_sec: 600
     thinking: true
     tools:
       web_search:
         enabled: true
-        provider: deepseek
+        provider: dsh
       read_url:
         enabled: true
       mcp_servers:
@@ -21,13 +47,14 @@ profiles:
 
   repo-qa-default:
     adapter: deepseek-harness
-    model: deepseek-flash
+    backend: dsh-oneapi
+    model: DeepSeek-V4.1-Flash-内部
     timeout_sec: 120
     thinking: false
     tools:
       web_search:
         enabled: false
-        provider: deepseek
+        provider: dsh
       read_url:
         enabled: true
       mcp_servers:
