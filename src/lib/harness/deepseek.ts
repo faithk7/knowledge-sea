@@ -98,6 +98,7 @@ export function buildDshPatchYaml(
   backend: Extract<HarnessBackend, { type: "dsh" }>,
   model: string,
   thinking: boolean,
+  jobType?: HarnessRequest["jobType"],
 ): string {
   const reasoning = thinking ? (backend.reasoning ?? "high") : "off";
   const entries: unknown[] = [];
@@ -132,6 +133,12 @@ export function buildDshPatchYaml(
       },
     },
   );
+  if (jobType === "generate_article") {
+    entries.push({
+      id: "skill-filesystem",
+      config: { includeDefaultRoots: false, customSkillDirs: [join(process.cwd(), "config", "dsh-skills")] },
+    });
+  }
   return stringifyYaml(entries);
 }
 
@@ -141,7 +148,7 @@ async function runDshBackend(
   userPrompt: string,
 ): Promise<HarnessResult> {
   const patchFile = join(tmpdir(), `ks-dsh-patch-${req.jobId}-${Date.now()}.yml`);
-  writeFileSync(patchFile, buildDshPatchYaml(backend, req.profile.model, req.profile.thinking), "utf8");
+  writeFileSync(patchFile, buildDshPatchYaml(backend, req.profile.model, req.profile.thinking, req.jobType), "utf8");
   const args = ["--profile", backend.dshProfile, "--patch", patchFile];
   if (backend.patchPath) args.push("--patch", backend.patchPath);
   if (backend.permissionMode) args.push("--permission-mode", backend.permissionMode);
@@ -241,10 +248,11 @@ async function deepWikiContext(req: HarnessRequest): Promise<{ text: string; cit
     try {
       req.onLog("info", `DeepWiki：读取 ${repo} 仓库上下文`);
       const question =
-        req.jobType === "answer_question"
-          ? req.userPrompt.slice(0, 2000)
-          : "请总结这个仓库的架构、关键概念、使用方式与常见陷阱，用中文要点回答。";
+        req.jobType === "generate_article"
+          ? `为技术文章「${req.articleTitle ?? repo}」梳理这个仓库中最相关的机制。请列出关键模块及其职责、按顺序发生的调用、条件分支或状态变化、系统边界，以及支撑各关系的源码路径、符号或文档链接。标明不确定之处。用中文给出可用于绘制流程图、时序图或状态图的证据要点。`
+          : req.userPrompt.slice(0, 2000);
       const text = await callMcpTool(server.url, "ask_wiki_question", { repoName: repo, question }, req.signal);
+      if (!text.trim()) continue;
       chunks.push(`### ${repo}\n${text}`);
       citations.push({ label: `DeepWiki: ${repo}`, url: `https://deepwiki.com/${repo}`, source: "deepwiki" });
     } catch (error) {

@@ -118,6 +118,8 @@ legend { padding: 0 .35rem; font-weight: 600; }
 .prose pre { overflow-x: auto; padding: 1rem; background: var(--code); border-radius: 6px; line-height: 1.5; font-size: .9rem; }
 .prose code { background: var(--code); padding: .1em .35em; border-radius: 4px; font-size: .9em; }
 .prose pre code { background: none; padding: 0; }
+.prose .article-diagram { display: block; box-sizing: border-box; max-width: max(100%, 620px); margin: auto; padding: .75rem; background: #fff; border-radius: 4px; }
+.diagram-renderer { position: fixed; width: 960px; height: 0; visibility: hidden; pointer-events: none; border: 0; }
 .prose blockquote { margin: 1rem 0; padding: .1rem 1rem; background: var(--code); border-radius: 6px; color: var(--muted); }
 .prose table { display: block; overflow-x: auto; border-collapse: collapse; }
 .prose th, .prose td { padding: .4rem .75rem; border: 1px solid var(--line); }
@@ -128,6 +130,7 @@ legend { padding: 0 .35rem; font-weight: 600; }
 }
 
 .panel { display: grid; gap: .8rem; margin: 1rem 0 2rem; padding: 1rem; border: 1px solid var(--line); border-radius: 8px; }
+.research-options { display: grid; gap: .8rem; margin-top: .8rem; }
 .panel label { display: grid; gap: .25rem; font-weight: 600; }
 .panel input, .panel textarea, .panel select, .note-drawer textarea {
   width: 100%; padding: .55rem .7rem; font: inherit; color: inherit; background: var(--bg);

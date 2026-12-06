@@ -77,6 +77,7 @@ export async function publishStagedArticle(stagingDir: string, root = process.cw
     articleSlugs: new Set([...content.articles.map((a) => a.slug), ...Object.keys(content.redirects)]),
     errors,
     assets,
+    requireMermaid: fm.source?.origin === "generated" && fm.source.repos.length > 0,
   });
   if (errors.length > 0) throw new Error(`Markdown 安全校验失败：${errors.join("；")}`);
 

@@ -54,6 +54,24 @@ source:
 
 ### 一次请求的完整链路
 
+```mermaid
+sequenceDiagram
+    accTitle: 从聊天请求到浏览器渲染的时序
+    actor User as 用户
+    participant Runtime as CopilotKit Runtime
+    participant Agent as FastAPI Agent
+    participant Jev as Jev 呈现路由
+    participant Model as 答案模型
+    User->>Runtime: 提交问题
+    Runtime->>Agent: 转发新用户轮次
+    Agent->>Jev: 发送最近的对话文本
+    Jev-->>Agent: 返回呈现类型
+    Agent->>Model: 提供匹配的渲染契约
+    Model-->>Agent: 生成内容或调用渲染工具
+    Agent-->>Runtime: 流式发送消息或活动
+    Runtime-->>User: 浏览器按类型渲染
+```
+
 1. 用户在 `CopilotChat` 里输入，或点一个 starter suggestion。
 2. 请求进入 Next.js 的 `/api/copilotkit`，CopilotKit runtime 用 `LangGraphHttpAgent` 转发到 FastAPI agent（本地默认 8123）。
 3. agent 由 `create_deep_agent` 构建，带 CopilotKit middleware、Anthropic 兼容 middleware、工具和三个 skill。
@@ -88,6 +106,16 @@ Jev 把这件事变成一次前置分类。输入被刻意收窄，只有最近�
 
 渲染器由选择推导，这意味着“选了图表却返回表格组件”这种矛盾组合在结构上不成立，而不是靠 prompt 祈祷。
 
+```mermaid
+flowchart TD
+    accTitle: Jev 的呈现决策与四个结果
+    Context["最近的对话文本"] --> Route{"Jev 返回什么？"}
+    Route -->|文本| Chat["普通聊天消息"]
+    Route -->|表格| Table["A2UI Table 接收结构化数据"]
+    Route -->|图表、图示、计算器或地图| Sandbox["沙箱接收生成的界面"]
+    Route -->|认证失败、非法选择或超时| Retry["本轮失败，可重试"]
+```
+
 ### 两条 UI 通道：约束与自由的分工
 
 | 维度 | 受约束组件 | 沙箱生成 UI |
@@ -120,6 +148,23 @@ A2UI 的 Table catalog 是“约束通道”的最好例子。它输出语义化
 5. `jsFunctions`：行为函数。
 6. `jsExpressions`：初始表达式或状态。
 
+```mermaid
+stateDiagram-v2
+    accTitle: 有序字段如何推进沙箱渲染
+    state "预留高度" as Height
+    state "显示占位文案" as Placeholder
+    state "样式就绪" as Styles
+    state "预览结构" as Preview
+    state "行为函数就绪" as Functions
+    state "初始化最终 iframe" as Ready
+    [*] --> Height: initialHeight
+    Height --> Placeholder: placeholderMessages
+    Placeholder --> Styles: css
+    Styles --> Preview: html
+    Preview --> Functions: jsFunctions
+    Functions --> Ready: jsExpressions
+```
+
 这不是代码风格，是渲染状态机。CSS 没到就上 HTML，用户会看到一闪而过的裸文本；JS 早于 DOM，绑定会拿到 null；高度最后才到，滚动位置会跳。按这个顺序，renderer 可以先把占位符按住，等 CSS 完整后逐步更新预览 iframe，最后初始化最终的 Websandbox 实例。
 
 预览与最终实例分离，意味着半成品不会直接被当成最终产物；代价是渲染器要在两套 iframe 之间保持视觉连续，初始化逻辑要处理两次一致性。这是实现复杂度的一部分，不是免费的。
@@ -133,6 +178,17 @@ A2UI 的 Table catalog 是“约束通道”的最好例子。它输出语义化
 生成代码默认不可信。这里的边界不是“过滤掉危险的 HTML”，而是“让它即使危险也够不着宿主”。
 
 沙箱没有 same-origin 访问：生成代码读不到父页面的 storage、cookie、DOM，也拿不到宿主的 fetch 凭据。它只剩两个能力：`sendPrompt({ text })` 和 `openLink({ url })`，都经 `Websandbox.connection.remote` 暴露，并且经过校验；链接只允许 HTTPS。resize 消息也会检查和限幅，避免生成页面把 iframe 撑到荒唐的高度。
+
+```mermaid
+flowchart TD
+    accTitle: iframe 与宿主之间的受控能力
+    Frame["隔离 iframe 中的生成代码"] -->|sendPrompt| Bridge{"宿主校验输入"}
+    Frame -->|openLink| Bridge
+    Bridge -->|有效文本| Prompt["提交追问"]
+    Bridge -->|有效 HTTPS URL| Link["打开链接"]
+    Bridge -->|校验失败| Reject["拒绝请求"]
+    Frame -->|resize 消息| Size["校验并限制 iframe 高度"]
+```
 
 这挡住的是代码执行，不是说服。一个生成出来的假登录框、一张看起来像实时数据的图，仍然可以骗人。沙箱解决“代码能不能碰宿主”，不解决“界面会不会撒谎”。
 
@@ -148,6 +204,16 @@ checkpoint 用 `BoundedMemorySaver(max_threads=200)`，存在进程内存，200 
 
 每轮生成是一个独立 artifact，不是可远程 patch 的 DOM。用户拖动滑块只改变本地 UI；要让 agent 知道，就在“追问”按钮里把当前选择显式放进 `sendPrompt`。项目明确说没有跨轮 patch API，任意 iframe 控件状态也不会自动同步给 agent。
 
+```mermaid
+flowchart TD
+    accTitle: 共享状态与界面快照的两条路径
+    React["React 前端"] <-->|useAgent 与 setState| State["Agent 的类型化线程状态"]
+    State --> Checkpoint["进程内 checkpoint"]
+    Frame["本轮界面快照"] --> Edit["控件修改留在 iframe"]
+    Edit -->|显式带值调用 sendPrompt| Turn["Agent 开始新一轮"]
+    Turn --> NewFrame["生成新的界面快照"]
+```
+
 这个设计不讨巧，但诚实。跨轮修改任意生成的 DOM，既要处理状态漂移，又要扩大注入面，收益很低。代价是用户可能期待“我刚才调了参数，助手应该知道”；产品文案和交互必须把这一点说清楚，否则会造成“它怎么忘了”的挫败感。
 
 如果业务确实需要连续场景，正确做法不是 patch DOM，而是在 agent state 里维护一份类型化的场景参数，追问时显式带上。UI 是快照，状态才是记忆。
@@ -155,6 +221,21 @@ checkpoint 用 `BoundedMemorySaver(max_threads=200)`，存在进程内存，200 
 ### BYOK：把密钥成本交还给使用者
 
 OIUI 允许访客在聊天头部填自己的 OpenAI 与 Jev 密钥。密钥只存在浏览器内存，刷新即清；请求时通过 `x-openai-api-key` 和 `x-jev-api-key` 传给 Next.js，runtime 为每个请求创建独立实例；Python 侧 ASGI middleware 剥掉这两个 header，把凭据限制在这次流式请求内，不改进程环境变量；BYOK 会话用独立的 checkpoint ID，托管 LangSmith tracing 关闭。
+
+```mermaid
+sequenceDiagram
+    accTitle: 自带密钥如何进入单次请求
+    participant Browser as 浏览器内存
+    participant Runtime as Next.js Runtime
+    participant Agent as Python ASGI 中间件
+    participant Providers as OpenAI 与 Jev
+    Browser->>Runtime: 在请求头中传递两把密钥
+    Runtime->>Agent: 用独立 Runtime 实例转发请求
+    Agent->>Agent: 剥离请求头，绑定到当前请求
+    Agent->>Providers: 用本次请求的凭据调用服务
+    Providers-->>Agent: 返回结果
+    Agent-->>Browser: 经 Runtime 流式返回
+```
 
 这套路径解决的是 demo 的真实问题：匿名用户会消耗 token，运营方不可能无限补贴。但它不是“零信任”。服务端必然能看到密钥，所以外部必须 HTTPS，前端到 agent 要用可信私有网络或 TLS，基础设施不能记录 credential header。部分密钥对不会回退到服务端密钥——这是对的，静默回退会让用户以为花的是自己的额度，实际花的是运营方的钱。
 
@@ -181,6 +262,15 @@ MCP 是可选件，暴露 skill 资源、prompt 模板和 `assemble_document`。
 生成式 UI 的成本不只是 token。还有渲染失败、可访问性、数值边界、沙箱维护，以及“生成出来的东西不像真的”带来的信任损耗。固定卡片能解决大部分场景，剩下那部分才值得开沙箱。
 
 ### 四步采用路线
+
+```mermaid
+flowchart TD
+    accTitle: 从固定组件到沙箱界面的采用顺序
+    Components["先打通固定组件、流式请求和状态"] --> Routing["加呈现路由并记录失败"]
+    Routing --> Sandbox["加一个沙箱工具，先跑通计算器"]
+    Sandbox --> Standards["补齐出处、可访问性与错误态"]
+    Sandbox -->|渲染失败| Fallback["回退到文本"]
+```
 
 1. **打通链路。** CopilotKit provider、`/api/copilotkit`、`LangGraphHttpAgent`、FastAPI agent、state schema。先用 `useComponent` 做两三个固定卡片，确认流式、状态、工具调用都通。
 2. **加呈现路由。** 先规则后模型：按任务类型或关键词给一个枚举，再换成小型分类器。记录选择、延迟、失败；路由失败要显式报错，不要静默降级。

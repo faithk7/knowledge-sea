@@ -2,8 +2,9 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync, copyFileSync, existsSync
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { migrate } from "../src/lib/db";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { POST as createTopic } from "../src/app/api/topics/route.local";
+import * as database from "../src/lib/db";
 import { registerHarnessAdapter } from "../src/lib/harness/registry";
 import type { HarnessAdapter } from "../src/lib/harness/types";
 import { QueueStore } from "../src/lib/store/queue";
@@ -24,8 +25,11 @@ class MockAdapter implements HarnessAdapter {
     if (req.jobType === "answer_question") {
       return { outputText: "这是基于上下文的回答。\n\n参考来源：文章正文", citations: [{ label: "文章正文", source: "article" }] };
     }
+    expect(req.systemPrompt).toContain("尽量少于 12 个节点");
+    expect(req.articleTitle).toBe("org/repo");
+    expect(req.userPrompt).toContain("核心模块的职责、交互、状态变化");
     return {
-      outputText: `---\nslug: generated-by-worker\ntitle: Worker 生成文章\nsummary: 摘要\ntopics: [ghost-topic]\ntags: [ghost-tag]\nlanguage: zh\nstatus: published\naccess: free\npublished_at: 2026-09-16\n---\n\n## 核心结论\n\n自动生成的正文。\n`,
+      outputText: `---\nslug: generated-by-worker\ntitle: Worker 生成文章\nsummary: 摘要\ntopics: [ghost-topic]\ntags: [ghost-tag]\nlanguage: zh\nstatus: published\naccess: free\npublished_at: 2026-09-16\n---\n\n## 核心结论\n\n自动生成的正文。\n\n\`\`\`mermaid\nflowchart TD\n    accTitle: 请求流程\n    A[请求] --> B[响应]\n\`\`\`\n`,
       citations: [],
     };
   }
@@ -64,8 +68,16 @@ published_at: 2026-09-15
 
 function stores() {
   const db = new DatabaseSync(":memory:");
-  migrate(db);
+  database.migrate(db);
   return { state: new StateStore(db), queue: new QueueStore(db) };
+}
+
+function submitTopic(input: unknown) {
+  return createTopic(new Request("http://127.0.0.1:3000/api/topics/", {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-knowledge-sea-mutation": "1" },
+    body: JSON.stringify(input),
+  }));
 }
 
 beforeEach(() => {
@@ -75,6 +87,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   mockDelayMs = 0;
+  vi.restoreAllMocks();
   process.chdir(originalRoot);
   rmSync(root, { recursive: true, force: true });
 });
@@ -95,14 +108,17 @@ describe("worker handlers", () => {
     expect(replies[0]?.body).toContain("上下文");
   });
 
-  it("generates markdown, passes the publication gate and updates topic/search state", async () => {
+  it("queues a GitHub URL with a default brief, publishes the article and updates topic/search state", async () => {
     const { state, queue } = stores();
-    const topic = state.createTopic({ title: "生成主题", prompt: "研究要求", profileId: "deep-research-default", status: "queued", suggestedTopics: ["agents"], suggestedTags: ["setup"] });
-    const { job } = queue.enqueueJob({
-      type: "generate_article",
-      payload: { topicId: topic.id, title: topic.title, prompt: topic.prompt, repos: [], suggestedTopics: topic.suggestedTopics, suggestedTags: topic.suggestedTags },
-      profileId: "deep-research-default",
-    });
+    vi.spyOn(database, "getDb").mockReturnValue(state.db);
+    const response = await submitTopic({ repos: ["github.com/org/repo.git/"] });
+    expect(response.status).toBe(202);
+    const { topic, job } = await response.json();
+    expect(topic).toMatchObject({ title: "org/repo", repos: ["https://github.com/org/repo"], latestJobId: job.id });
+    expect(topic.prompt).toContain("Mermaid");
+    const duplicate = await submitTopic({ repos: ["https://github.com/org/repo/tree/main"] });
+    expect(await duplicate.json()).toMatchObject({ deduplicated: true, job: { id: job.id } });
+    expect(state.listTopics()).toHaveLength(1);
     const claimed = queue.claimNext("test-worker")!;
     await expect(runJob(claimed, queue, state)).resolves.toBe(true);
     expect(queue.getJob(job.id)?.status).toBe("done");
@@ -110,6 +126,20 @@ describe("worker handlers", () => {
     expect(state.getTopic(topic.id)?.resultSlug).toBe("generated-by-worker");
     expect(existsSync(join(root, "content", "articles", "generated-by-worker", "index.md"))).toBe(true);
     expect(state.ftsLookup("自动生成").some((h) => h.entityId === "generated-by-worker")).toBe(true);
+  });
+
+  it("preserves custom research fields and rejects URLs without a GitHub repository", async () => {
+    const { state, queue } = stores();
+    vi.spyOn(database, "getDb").mockReturnValue(state.db);
+    for (const repos of [["https://github.com/org"], ["https://github.com.evil.example/org/repo"], []]) {
+      expect((await submitTopic({ repos })).status).toBe(400);
+    }
+    const input = { title: "自定义主题", prompt: "我自己的分析要求", enqueue: false };
+    const response = await submitTopic(input);
+    expect(response.status).toBe(201);
+    expect(await response.json()).toMatchObject({ topic: { title: input.title, prompt: input.prompt, status: "backlog" }, job: null });
+    expect(state.listTopics()).toHaveLength(1);
+    expect(queue.listJobs()).toHaveLength(0);
   });
 
   it("observes cancellation while a job is running and marks it cancelled", async () => {

@@ -63,15 +63,21 @@ export function ExploreView() {
   return (
     <>
       <form className="panel" onSubmit={(e) => { e.preventDefault(); void submit(e.currentTarget); }}>
-        <label>研究主题<input name="title" required maxLength={160} placeholder="例如：MCP 在本地知识工作台中的应用" /></label>
-        <label>研究要求<textarea name="prompt" required rows={6} placeholder="要回答什么问题？关注哪些角度？希望产出什么结论？" /></label>
-        <label>关联 GitHub 仓库（每行一个，最多 5 个）<textarea name="repos" rows={3} placeholder="https://github.com/owner/repo" /></label>
-        <label>Harness Profile<select name="profileId" defaultValue="deep-research-default">{profiles.map((p) => <option key={p.id} value={p.id}>{p.id} · {p.model}</option>)}</select></label>
-        <fieldset><legend>建议主题分类</legend>{topicsTerms.map((t) => <label className="check" key={t.id}><input type="checkbox" name="suggestedTopics" value={t.id} />{t.label}</label>)}</fieldset>
-        <fieldset><legend>建议标签</legend>{tagsTerms.map((t) => <label className="check" key={t.id}><input type="checkbox" name="suggestedTags" value={t.id} />{t.label}</label>)}</fieldset>
-        <label className="check"><input type="checkbox" name="enqueue" defaultChecked />立即加入生成队列（不选则保存到 backlog）</label>
-        <button type="submit" disabled={busy}>{busy ? "创建中…" : "创建深度研究任务"}</button>
-        {error && <p className="error">{error}</p>}
+        <label>GitHub 仓库 URL<textarea name="repos" rows={2} placeholder="https://github.com/owner/repo" aria-describedby="repo-analysis-hint" /></label>
+        <small id="repo-analysis-hint" className="hint">粘贴链接即可按默认要求开始分析。可填多个仓库，每行一个，最多 5 个。</small>
+        <details>
+          <summary>自定义研究选项</summary>
+          <div className="research-options">
+            <label>研究主题<input name="title" maxLength={160} placeholder="留空时使用仓库名称" /></label>
+            <label>研究要求<textarea name="prompt" rows={4} maxLength={20000} placeholder="留空时分析项目定位、架构、上手方式和局限，并在相关小节配图。" /></label>
+            <label>Harness Profile<select name="profileId" defaultValue="deep-research-default">{profiles.map((p) => <option key={p.id} value={p.id}>{p.id} · {p.model}</option>)}</select></label>
+            <fieldset><legend>建议主题分类</legend>{topicsTerms.map((t) => <label className="check" key={t.id}><input type="checkbox" name="suggestedTopics" value={t.id} />{t.label}</label>)}</fieldset>
+            <fieldset><legend>建议标签</legend>{tagsTerms.map((t) => <label className="check" key={t.id}><input type="checkbox" name="suggestedTags" value={t.id} />{t.label}</label>)}</fieldset>
+            <label className="check"><input type="checkbox" name="enqueue" defaultChecked />立即加入生成队列（不选则保存到待研究列表）</label>
+          </div>
+        </details>
+        <button type="submit" disabled={busy}>{busy ? "提交中…" : "提交研究任务"}</button>
+        {error && <p className="error" role="alert">{error}</p>}
       </form>
       <section>
         <h2>主题池</h2>

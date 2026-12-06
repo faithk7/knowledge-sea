@@ -10,6 +10,7 @@ import { unified } from "unified";
 import { visit } from "unist-util-visit";
 import type { Root } from "mdast";
 import { makeBlockId, normalizeBlockText } from "./blocks";
+import { isAllowedMermaid, mermaidTitle } from "./mermaid";
 
 export type Asset = { src: string; name: string };
 
@@ -20,6 +21,7 @@ export type RenderContext = {
   articleSlugs: Set<string>;
   errors: string[];
   assets: Asset[];
+  requireMermaid?: boolean;
 };
 
 
@@ -135,9 +137,18 @@ function transform(ctx: RenderContext) {
     const at = (n: { position?: { start: { line: number } } }) =>
       `第 ${(n.position?.start.line ?? 1) + ctx.lineOffset} 行`;
 
+    let hasTitledDiagram = false;
     visit(tree, (node) => {
       if (node.type === "html") {
         ctx.errors.push(`${at(node)}：不允许原始 HTML（含 HTML 注释），请改用 Markdown 语法`);
+        return;
+      }
+      if (node.type === "code" && node.lang === "mermaid") {
+        if (!isAllowedMermaid(node.value)) {
+          ctx.errors.push(`${at(node)}：Mermaid 只允许简短的 flowchart、sequenceDiagram、stateDiagram-v2 或 erDiagram，以及纯文本标签`);
+        } else {
+          hasTitledDiagram ||= Boolean(mermaidTitle(node.value));
+        }
         return;
       }
       if (node.type !== "link" && node.type !== "image" && node.type !== "definition") return;
@@ -155,6 +166,7 @@ function transform(ctx: RenderContext) {
         }
       }
     });
+    if (ctx.requireMermaid && !hasTitledDiagram) ctx.errors.push("关联仓库的生成文章至少需要一张带 accTitle 的 Mermaid 图");
   };
 }
 

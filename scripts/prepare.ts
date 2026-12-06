@@ -14,5 +14,6 @@ const mediaDir = join(process.cwd(), "public", "media");
 rmSync(mediaDir, { recursive: true, force: true });
 mkdirSync(mediaDir, { recursive: true });
 for (const a of content.assets) copyFileSync(a.src, join(mediaDir, a.name));
+copyFileSync(new URL("./mermaid.min.js", import.meta.resolve("mermaid")), join(mediaDir, "mermaid.min.js"));
 
 console.log(`内容校验通过：${content.articles.length} 篇公开文章，${content.assets.length} 个资源。`);

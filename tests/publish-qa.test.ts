@@ -91,6 +91,13 @@ describe("atomic publication gate", () => {
     await expect(publishStagedArticle(staged("existing"), root)).rejects.toThrow("已存在");
     expect(readFileSync(join(root, "content", "articles", "existing", "index.md"), "utf8")).toContain("标题 existing");
   });
+
+  it("requires a titled Mermaid diagram before publishing a repository-backed generated article", async () => {
+    const dir = staged("missing-diagram", "source: {origin: generated, repos: ['https://github.com/org/repo']}",
+      "```mermaid\nflowchart TD\n    A --> B\n```");
+    await expect(publishStagedArticle(dir, root)).rejects.toThrow("至少需要一张带 accTitle 的 Mermaid 图");
+    expect(existsSync(join(root, "content", "articles", "missing-diagram"))).toBe(false);
+  });
 });
 
 describe("question context packing", () => {
@@ -154,8 +161,13 @@ describe("configurable harness backends", () => {
     expect(profile.backend.id).toBe("dsh-oneapi");
     expect(profile.model).toBe("DeepSeek-V4.1-Flash-内部");
 
-    const patch = parseYaml(buildDshPatchYaml(profile.backend as Extract<typeof profile.backend, { type: "dsh" }>, profile.model, true)) as Array<{ id: string }>;
+    if (profile.backend.type !== "dsh") throw new Error("Expected dsh backend");
+    const patch = parseYaml(buildDshPatchYaml(profile.backend, profile.model, true, "answer_question")) as Array<{ id: string }>;
     expect(patch.map((e) => e.id)).toEqual(["credentials", "agent-default-model", "llm-pi-ai"]);
+    expect(parseYaml(buildDshPatchYaml(profile.backend, profile.model, true, "generate_article"))).toEqual([
+      ...patch,
+      { id: "skill-filesystem", config: { includeDefaultRoots: false, customSkillDirs: [join(process.cwd(), "config", "dsh-skills")] } },
+    ]);
 
     process.env.KNOWLEDGE_SEA_BACKEND = "oneapi-http";
     process.env.KNOWLEDGE_SEA_MODEL = "DeepSeek-V4.1-Flash";
@@ -191,5 +203,40 @@ describe("configurable harness backends", () => {
     expect(sentBody.model).toBe("DeepSeek-V4.1-Flash-内部");
     expect(sentBody.thinking).toBeUndefined();
     expect(sentBody.tools).toBeUndefined();
+  });
+
+  it("asks DeepWiki for topic-specific diagram evidence before sending the article prompt", async () => {
+    process.env.KNOWLEDGE_SEA_BACKEND = "oneapi-http";
+    process.env.ONEAPI_COMATE_API_KEY = "test-key";
+    const calls = vi.fn(async (url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body));
+      if (url.endsWith("/chat/completions")) {
+        expect(body.messages[1].content).toContain("Router.route → Renderer.draw\n源码：src/router.ts");
+        return Response.json({ choices: [{ message: { content: "article" } }] });
+      }
+      if (body.method === "notifications/initialized") return new Response(null, { status: 202 });
+      if (body.method === "initialize") return Response.json({ id: body.id, result: {} });
+      expect(body.params.name).toBe("ask_wiki_question");
+      expect(body.params.arguments.repoName).toBe("org/repo");
+      expect(body.params.arguments.question).toContain("呈现路由");
+      expect(body.params.arguments.question).toContain("源码路径");
+      expect(body.params.arguments.question).toContain("时序图");
+      expect(body.params.arguments.question).not.toContain("额外写作要求");
+      return Response.json({ id: body.id, result: { content: [{ text: "Router.route → Renderer.draw\n源码：src/router.ts" }] } });
+    });
+    vi.stubGlobal("fetch", calls);
+    const result = await new DeepSeekHarnessAdapter().run({
+      jobId: "article-job",
+      jobType: "generate_article",
+      articleTitle: "呈现路由",
+      repos: ["https://github.com/org/repo"],
+      profile: getProfile("deep-research-default"),
+      systemPrompt: "写作技能",
+      userPrompt: "额外写作要求",
+      signal: new AbortController().signal,
+      onLog: () => {},
+    });
+    expect(calls).toHaveBeenCalledTimes(4);
+    expect(result.citations).toContainEqual({ label: "DeepWiki: org/repo", url: "https://deepwiki.com/org/repo", source: "deepwiki" });
   });
 });

@@ -49,6 +49,7 @@ export interface HarnessRequest {
   profile: HarnessProfile;
   systemPrompt: string;
   userPrompt: string;
+  articleTitle?: string;
   repos?: string[];
   workingDir?: string;
   signal: AbortSignal;

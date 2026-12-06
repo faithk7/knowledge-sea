@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Note, NoteReply } from "../lib/store/types";
+import { renderArticleDiagrams } from "./article-diagrams";
 
 
 function textWithoutControls(element: Element): string {
@@ -30,6 +31,10 @@ export function ArticleWorkbench({ slug, html }: { slug: string; html: string })
   const [kind, setKind] = useState<"note" | "question">("note");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (proseRef.current) return renderArticleDiagrams(proseRef.current);
+  }, [html]);
 
   const load = useCallback(async () => {
     const response = await fetch(`/api/articles/${encodeURIComponent(slug)}/notes/`);
@@ -208,7 +213,7 @@ export function ArticleWorkbench({ slug, html }: { slug: string; html: string })
     locateBlock(note)?.scrollIntoView({ behavior: "smooth", block: "center" });
   };
 
-  if (!local) return <div className="prose" dangerouslySetInnerHTML={{ __html: html }} />;
+  if (!local) return <div className="prose" ref={proseRef} dangerouslySetInnerHTML={{ __html: html }} />;
 
   return (
     <div className="workbench">

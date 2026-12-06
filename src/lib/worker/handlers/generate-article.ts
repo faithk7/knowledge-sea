@@ -94,6 +94,7 @@ export const generateArticleHandler: JobHandler<z.infer<typeof payloadSchema>, {
       profile: ctx.profile,
       systemPrompt: articleSystemPrompt(taxonomy),
       userPrompt: `研究主题：${payload.title}\n\n研究要求：\n${payload.prompt}\n\n目标仓库：${payload.repos.join(", ") || "无"}\n建议主题：${payload.suggestedTopics.join(", ") || "无"}\n建议标签：${payload.suggestedTags.join(", ") || "无"}`,
+      articleTitle: payload.title,
       repos: payload.repos,
       workingDir: staging,
       signal: ctx.signal,
