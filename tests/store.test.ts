@@ -13,7 +13,7 @@ function stores() {
 
 const article = (slug: string, text: string): Article => ({
   slug, title: slug, summary: "", topics: ["agents"], tags: [], language: "zh", publishedAt: "2026-01-01", recommended: false,
-  related: [], updatedAt: null, html: "", markdown: text, plainText: text,
+  related: [], updatedAt: null, html: "", markdown: text, plainText: text, headings: [],
 });
 
 describe("StateStore", () => {

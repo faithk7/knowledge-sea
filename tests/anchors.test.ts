@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { extractBlocks } from "../src/lib/content/blocks";
-import { renderMarkdown } from "../src/lib/content/markdown";
+import { renderMarkdown, type ArticleHeading } from "../src/lib/content/markdown";
 import { prepareMermaid } from "../src/lib/content/mermaid";
 
 describe("deterministic block anchors", () => {
@@ -14,6 +14,18 @@ describe("deterministic block anchors", () => {
     const duplicates = blocks.filter((b) => b.text === "相同段落。");
     expect(duplicates).toHaveLength(2);
     expect(duplicates[0]!.id).not.toBe(duplicates[1]!.id);
+  });
+
+  it("builds the outline from real section headings and links to unique rendered IDs", async () => {
+    const markdown = "# 文章标题\n\n## 初始化 **API**\n\n### 事件\n\n### 事件\n\n> ## 引用标题\n\n正文[^1]。\n\n[^1]: 脚注内容。";
+    const headings: ArticleHeading[] = [];
+    const html = await renderMarkdown(markdown, { articleDir: process.cwd(), lineOffset: 0, articleSlugs: new Set(), errors: [], assets: [], headings });
+    expect(headings).toEqual([
+      { id: "section-初始化-api", text: "初始化 API", depth: 2 },
+      { id: "section-事件", text: "事件", depth: 3 },
+      { id: "section-事件-2", text: "事件", depth: 3 },
+    ]);
+    for (const { id } of headings) expect(html).toContain(`id="${id}"`);
   });
 
   it("preserves allowed Mermaid fences as anchored, escaped code and rejects diagram directives", async () => {

@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
 import { type ArticleMeta, byNewest } from "../meta";
-import { type Asset, renderMarkdown } from "./markdown";
+import { type ArticleHeading, type Asset, renderMarkdown } from "./markdown";
 import {
   type FrontMatter,
   type Redirects,
@@ -19,6 +19,7 @@ export type Article = ArticleMeta & {
   html: string;
   markdown: string;
   plainText: string;
+  headings: ArticleHeading[];
 };
 
 export type Content = {
@@ -172,6 +173,7 @@ export async function loadContent(root = process.cwd()): Promise<Content> {
   const articles: Article[] = [];
   for (const p of publishing) {
     const found: Asset[] = [];
+    const headings: ArticleHeading[] = [];
     const before = errors.length;
     const html = await renderMarkdown(p.body, {
       articleDir: p.dir,
@@ -179,6 +181,7 @@ export async function loadContent(root = process.cwd()): Promise<Content> {
       articleSlugs: new Set([...publicSlugs, ...Object.keys(redirects)]),
       errors,
       assets: found,
+      headings,
     });
     for (let i = before; i < errors.length; i++) errors[i] = `${p.file}：${errors[i]}`;
     for (const a of found) assets.set(a.name, a);
@@ -198,6 +201,7 @@ export async function loadContent(root = process.cwd()): Promise<Content> {
       html,
       markdown: p.body,
       plainText: htmlToText(html),
+      headings,
     });
   }
   articles.sort(byNewest);

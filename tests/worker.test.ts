@@ -26,11 +26,12 @@ class MockAdapter implements HarnessAdapter {
       return { outputText: "这是基于上下文的回答。\n\n参考来源：文章正文", citations: [{ label: "文章正文", source: "article" }] };
     }
     expect(req.systemPrompt).toContain("尽量少于 12 个节点");
+    expect(req.systemPrompt).toContain("3–5 张 Mermaid sequenceDiagram");
     expect(req.articleTitle).toBe("org/repo");
     expect(req.userPrompt).toContain("整体架构与关键技术实现");
     expect(req.userPrompt).toContain("系统架构总图");
     return {
-      outputText: `---\nslug: generated-by-worker\ntitle: Worker 生成文章\nsummary: 摘要\ntopics: [ghost-topic]\ntags: [ghost-tag]\nlanguage: zh\nstatus: published\naccess: free\npublished_at: 2026-09-16\n---\n\n## 核心结论\n\n自动生成的正文。\n\n\`\`\`mermaid\nflowchart TD\n    accTitle: 请求流程\n    A[请求] --> B[响应]\n\`\`\`\n`,
+      outputText: `---\nslug: generated-by-worker\ntitle: Worker 生成文章\nsummary: 摘要\ntopics: [ghost-topic]\ntags: [ghost-tag]\nlanguage: zh\nstatus: published\naccess: free\npublished_at: 2026-09-16\n---\n\n## 核心结论\n\n自动生成的正文。\n\n### 机制：请求流转\n\n\`\`\`mermaid\nflowchart TD\n    accTitle: 请求流程\n    A[请求] --> B[响应]\n\`\`\`\n`,
       citations: [],
     };
   }

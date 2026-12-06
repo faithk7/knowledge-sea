@@ -8,11 +8,12 @@ import remarkParse from "remark-parse";
 import remarkRehype from "remark-rehype";
 import { unified } from "unified";
 import { visit } from "unist-util-visit";
-import type { Root } from "mdast";
+import type { Code, Root } from "mdast";
 import { makeBlockId, normalizeBlockText } from "./blocks";
 import { mermaidTitle, prepareMermaid } from "./mermaid";
 
 export type Asset = { src: string; name: string };
+export type ArticleHeading = { id: string; text: string; depth: number };
 
 export type RenderContext = {
   articleDir: string;
@@ -21,7 +22,8 @@ export type RenderContext = {
   articleSlugs: Set<string>;
   errors: string[];
   assets: Asset[];
-  requireMermaid?: boolean;
+  headings?: ArticleHeading[];
+  mechanismDiagrams?: { requireSection: boolean };
 };
 
 
@@ -60,6 +62,25 @@ function rehypeBlockIds() {
       for (const child of node.children ?? []) walk(child, childInside);
     };
     walk(tree, false);
+  };
+}
+
+function rehypeArticleHeadings(headings?: ArticleHeading[]) {
+  return (tree: HastNode) => {
+    if (!headings) return;
+    const usedIds = new Set<string>();
+    for (const node of tree.children ?? []) {
+      if (node.type !== "element" || !/^h[2-6]$/.test(node.tagName ?? "")) continue;
+      const text = normalizeBlockText(hastText(node));
+      if (!text) continue;
+      const stem = text.toLowerCase().replace(/[^\p{L}\p{N}\p{M}]+/gu, "-").replace(/^-|-$/g, "");
+      const base = `section-${stem || "heading"}`;
+      let id = base;
+      for (let suffix = 2; usedIds.has(id); suffix++) id = `${base}-${suffix}`;
+      usedIds.add(id);
+      node.properties = { ...node.properties, id };
+      headings.push({ id, text, depth: Number(node.tagName![1]) });
+    }
   };
 }
 
@@ -129,6 +150,53 @@ function checkUrl(url: string, isImage: boolean, ctx: RenderContext): UrlCheck {
   return "asset";
 }
 
+function isMechanismDiagram(code: Code): boolean {
+  if (code.lang === "mermaid") {
+    return Boolean(mermaidTitle(code.value) && prepareMermaid(code.value) && code.value.trim().split("\n").slice(1).some((line) => {
+      const content = line.trim();
+      return content && !/^(?:accTitle:|accDescr:|%%)/i.test(content);
+    }));
+  }
+  return (code.lang === "text" || code.lang === "plaintext") &&
+    /(?:[←→↔↑↓⇒├└]|--?>|<--?|<->)/u.test(code.value) &&
+    (code.value.match(/[\p{L}\p{N}]+/gu)?.length ?? 0) >= 2;
+}
+
+function checkMechanismDiagrams(tree: Root, ctx: RenderContext) {
+  if (!ctx.mechanismDiagrams) return;
+  const sections: { depth: number; title: string; line: number; hasDiagram: boolean }[] = [];
+  let foundMechanism = false;
+  const closeSections = (depth: number) => {
+    while (sections.length && sections.at(-1)!.depth >= depth) {
+      const section = sections.pop()!;
+      if (!section.hasDiagram) {
+        ctx.errors.push(`第 ${section.line} 行：「${section.title}」需要一张带 accTitle 的 Mermaid 图或带箭头或树线的 text 文本图`);
+      }
+    }
+  };
+  for (const node of tree.children) {
+    if (node.type === "heading") {
+      closeSections(node.depth);
+      let text = "";
+      visit(node, (part) => {
+        if (part.type === "text" || part.type === "inlineCode") text += part.value;
+      });
+      const title = normalizeBlockText(text);
+      if (node.depth >= 2 && /^(?:机制(?:\s*[一二三四五六七八九十\d]+)?|mechanism(?:\s+\d+)?)\s*:\s*\S/i.test(title)) {
+        foundMechanism = true;
+        sections.push({ depth: node.depth, title, line: (node.position?.start.line ?? 1) + ctx.lineOffset, hasDiagram: false });
+      }
+    } else {
+      const section = sections.at(-1);
+      if (section && !section.hasDiagram) visit(node, "code", (code) => { section.hasDiagram ||= isMechanismDiagram(code); });
+    }
+  }
+  closeSections(1);
+  if (ctx.mechanismDiagrams.requireSection && !foundMechanism) {
+    ctx.errors.push("关联仓库的生成文章至少需要一个「机制：名称」章节，并在该章节配图");
+  }
+}
+
 function transform(ctx: RenderContext) {
   return (tree: Root) => {
     const first = tree.children[0];
@@ -137,7 +205,6 @@ function transform(ctx: RenderContext) {
     const at = (n: { position?: { start: { line: number } } }) =>
       `第 ${(n.position?.start.line ?? 1) + ctx.lineOffset} 行`;
 
-    let hasTitledDiagram = false;
     visit(tree, (node) => {
       if (node.type === "html") {
         ctx.errors.push(`${at(node)}：不允许原始 HTML（含 HTML 注释），请改用 Markdown 语法`);
@@ -146,8 +213,6 @@ function transform(ctx: RenderContext) {
       if (node.type === "code" && node.lang === "mermaid") {
         if (!prepareMermaid(node.value)) {
           ctx.errors.push(`${at(node)}：Mermaid 只允许简短的 flowchart、sequenceDiagram、stateDiagram-v2 或 erDiagram，以及纯文本标签`);
-        } else {
-          hasTitledDiagram ||= Boolean(mermaidTitle(node.value));
         }
         return;
       }
@@ -166,7 +231,7 @@ function transform(ctx: RenderContext) {
         }
       }
     });
-    if (ctx.requireMermaid && !hasTitledDiagram) ctx.errors.push("关联仓库的生成文章至少需要一张带 accTitle 的 Mermaid 图");
+    checkMechanismDiagrams(tree, ctx);
   };
 }
 
@@ -178,6 +243,7 @@ export async function renderMarkdown(body: string, ctx: RenderContext): Promise<
     .use(remarkRehype)
     .use(rehypeBlockIds)
     .use(rehypeSanitize, sanitizeSchema)
+    .use(rehypeArticleHeadings, ctx.headings)
     .use(rehypeStringify)
     .process(body);
   return String(file);

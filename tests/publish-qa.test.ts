@@ -92,11 +92,22 @@ describe("atomic publication gate", () => {
     expect(readFileSync(join(root, "content", "articles", "existing", "index.md"), "utf8")).toContain("标题 existing");
   });
 
-  it("requires a titled Mermaid diagram before publishing a repository-backed generated article", async () => {
+  it("requires mechanism sections for generated repository articles", async () => {
+    const dir = staged("missing-mechanisms", "source: {origin: generated, repos: ['https://github.com/org/repo']}",
+      "## 总览\n\n```mermaid\nflowchart TD\n    accTitle: 系统总览\n    A --> B\n```");
+    await expect(publishStagedArticle(dir, root)).rejects.toThrow("至少需要一个「机制：名称」章节");
+  });
+
+  it("requires a diagram within each mechanism and accepts text diagrams", async () => {
+    const textDiagram = "```text\n请求 → 路由 → 执行器\n```";
     const dir = staged("missing-diagram", "source: {origin: generated, repos: ['https://github.com/org/repo']}",
-      "```mermaid\nflowchart TD\n    A --> B\n```");
-    await expect(publishStagedArticle(dir, root)).rejects.toThrow("至少需要一张带 accTitle 的 Mermaid 图");
+      `### 机制一：请求路由\n\n#### 交互图\n\n${textDiagram}\n\n### 机制：失败恢复\n\n失败后重新入队。\n\n### 实践建议\n\n${textDiagram}`);
+    await expect(publishStagedArticle(dir, root)).rejects.toThrow("「机制:失败恢复」需要一张");
     expect(existsSync(join(root, "content", "articles", "missing-diagram"))).toBe(false);
+
+    const index = join(dir, "index.md");
+    writeFileSync(index, readFileSync(index, "utf8").replace("失败后重新入队。", "```text\n失败 → 延迟 → 重新入队\n```"));
+    await expect(publishStagedArticle(dir, root)).resolves.toMatchObject({ slug: "missing-diagram" });
   });
 });
 
@@ -105,7 +116,7 @@ describe("question context packing", () => {
     const longQuestion = "这是一个必须完整保留的问题？".repeat(20);
     const article: Article = {
       slug: "a", title: "标题", summary: "摘要", topics: ["agents"], tags: ["setup"], language: "zh", publishedAt: "", recommended: false,
-      related: [], updatedAt: null, html: "", markdown: "## 机制\n\n锚定内容\n\n" + "正文".repeat(1500), plainText: "",
+      related: [], updatedAt: null, html: "", markdown: "## 机制\n\n锚定内容\n\n" + "正文".repeat(1500), plainText: "", headings: [],
       source: { origin: "generated", repos: ["https://github.com/org/repo"], references: [] },
     };
     const note: Note = {

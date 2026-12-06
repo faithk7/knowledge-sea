@@ -51,7 +51,7 @@ export async function ArticlePageImpl({ params, starredSlugs }: ArticleParams & 
 
   return (
     <>
-      <article lang={article.language === "zh" ? "zh-CN" : "en"}>
+      <article className={article.headings.length ? "article-with-toc" : undefined} lang={article.language === "zh" ? "zh-CN" : "en"}>
         <header>
           <h1>{article.title}</h1>
           <p className="summary">{article.summary}</p>
@@ -81,11 +81,25 @@ export async function ArticlePageImpl({ params, starredSlugs }: ArticleParams & 
             ))}
           </ul>
         </header>
-        <ArticleWorkbench slug={article.slug} html={article.html} />
+        {article.headings.length > 0 && (
+          <nav className="article-toc" aria-labelledby="article-toc-title">
+            <p id="article-toc-title">{article.language === "zh" ? "目录" : "Contents"}</p>
+            <ul>
+              {article.headings.map(({ id, text, depth }) => (
+                <li key={id} style={{ paddingInlineStart: `${(depth - 2) * 0.65}rem` }}>
+                  <a href={`#${id}`}>{text}</a>
+                </li>
+              ))}
+            </ul>
+          </nav>
+        )}
+        <div className="article-reading">
+          <ArticleWorkbench slug={article.slug} html={article.html} />
+        </div>
       </article>
 
       {related.length > 0 && (
-        <section aria-labelledby="related">
+        <section className="article-related" aria-labelledby="related">
           <h2 id="related">相关阅读</h2>
           <div className="list">
             {related.map((a) => (

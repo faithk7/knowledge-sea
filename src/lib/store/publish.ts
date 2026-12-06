@@ -77,9 +77,9 @@ export async function publishStagedArticle(stagingDir: string, root = process.cw
     articleSlugs: new Set([...content.articles.map((a) => a.slug), ...Object.keys(content.redirects)]),
     errors,
     assets,
-    requireMermaid: fm.source?.origin === "generated" && fm.source.repos.length > 0,
+    mechanismDiagrams: fm.source?.origin === "generated" ? { requireSection: fm.source.repos.length > 0 } : undefined,
   });
-  if (errors.length > 0) throw new Error(`Markdown 安全校验失败：${errors.join("；")}`);
+  if (errors.length > 0) throw new Error(`Markdown 校验失败：${errors.join("；")}`);
 
   const articlesDir = join(root, "content", "articles");
   const tempTarget = join(articlesDir, `.publish-${fm.slug}-${Date.now()}`);
