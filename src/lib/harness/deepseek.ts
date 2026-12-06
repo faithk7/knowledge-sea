@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createInterface } from "node:readline";
 import { stringify as stringifyYaml } from "yaml";
 import { callMcpTool, repoNameFromUrl } from "./mcp";
 import type { HarnessAdapter, HarnessBackend, HarnessCitation, HarnessRequest, HarnessResult } from "./types";
@@ -35,8 +36,9 @@ function textFromMessage(content: unknown): string {
 function spawnWithAbort(
   command: string,
   args: string[] | null,
-  options: { cwd?: string; signal: AbortSignal; stdinText: string; onStderr?: (chunk: string) => void },
+  options: { cwd?: string; signal: AbortSignal; stdinText: string; onStdoutLine?: (line: string) => void },
 ): Promise<{ stdout: string; stderr: string; code: number | null }> {
+  options.signal.throwIfAborted();
   return new Promise((resolve, reject) => {
     const detached = process.platform !== "win32";
     const child = args
@@ -58,12 +60,12 @@ function spawnWithAbort(
       }, 5000);
     };
     options.signal.addEventListener("abort", abort, { once: true });
-    child.stdout.on("data", (d) => (stdout += d));
-    child.stderr.on("data", (d) => {
-      const text = String(d);
-      stderr += text;
-      options.onStderr?.(text);
-    });
+    if (options.onStdoutLine) {
+      createInterface({ input: child.stdout, crlfDelay: Infinity }).on("line", options.onStdoutLine);
+    } else {
+      child.stdout.setEncoding("utf8").on("data", (chunk) => { stdout += chunk; });
+    }
+    child.stderr.setEncoding("utf8").on("data", (chunk) => { stderr += chunk; });
     child.on("error", (err) => {
       clearTimeout(forceKill);
       options.signal.removeEventListener("abort", abort);
@@ -152,31 +154,67 @@ async function runDshBackend(
   const args = ["--profile", backend.dshProfile, "--patch", patchFile];
   if (backend.patchPath) args.push("--patch", backend.patchPath);
   if (backend.permissionMode) args.push("--permission-mode", backend.permissionMode);
-  args.push("--approval-policy", backend.approvalPolicy, "-");
+  args.push("--approval-policy", backend.approvalPolicy, "--json", "-");
 
   const combinedPrompt = [
     req.systemPrompt.trim(),
     "---",
     userPrompt.trim(),
     "---",
+    "需要调用研究工具时，可以先用一行以「研究进度：」开头的说明，概述正在核对的内容或已确认的事实。",
     "请直接输出最终结果正文，不要附加过程性寒暄或解释。",
   ].join("\n\n");
 
   req.onLog("info", `调用 DeepSeek Harness (${backend.binary} --profile ${backend.dshProfile}, provider=${backend.provider}, model=${req.profile.model})`);
   try {
-    const { stdout, stderr, code } = await spawnWithAbort(backend.binary, args, {
+    let outputText = "";
+    const calls = new Map<string, string>();
+    const { stderr, code } = await spawnWithAbort(backend.binary, args, {
       cwd: req.workingDir ?? process.cwd(),
       signal: req.signal,
       stdinText: combinedPrompt,
+      onStdoutLine(line) {
+        let event: { type?: string; phase?: string; step?: number; tool?: string; callId?: string; status?: string; text?: string } | null;
+        try { event = JSON.parse(line); } catch { return; }
+        switch (event?.type) {
+          case "session":
+            req.onLog("info", "DSH：会话已启动");
+            break;
+          case "status":
+            if (event.phase === "step_start" && Number.isSafeInteger(event.step)) req.onLog("info", `DSH：开始分析步骤 ${event.step}`);
+            break;
+          case "tool_call":
+            if (typeof event.callId !== "string" || typeof event.tool !== "string" || !/^[a-z0-9_.:-]{1,100}$/i.test(event.tool)) break;
+            calls.set(event.callId, event.tool);
+            req.onLog("info", `DSH：调用工具 ${event.tool}`);
+            break;
+          case "tool_result": {
+            if (typeof event.callId !== "string") break;
+            const tool = calls.get(event.callId);
+            if (!tool) break;
+            calls.delete(event.callId);
+            req.onLog(event.status === "error" ? "warn" : "info", `DSH：工具 ${tool} ${event.status === "error" ? "失败" : "完成"}`);
+            break;
+          }
+          case "text":
+            if (typeof event.text === "string" && event.text.startsWith("研究进度：")) {
+              req.onLog("info", event.text.split(/\r?\n/, 1)[0]!.slice(0, 240));
+            }
+            break;
+          case "final":
+            if (typeof event.text === "string") outputText = event.text.trim();
+            break;
+        }
+      },
     });
     if (code !== 0) {
-      const detail = (stderr || stdout).trim().slice(-1500);
+      const detail = stderr.trim().slice(-1500);
       const error = new Error(`dsh 退出码 ${code}: ${detail}`) as Error & { retryable?: boolean };
       if (/401|402|403|insufficient_balance|invalid_api_key|model_not_found/i.test(detail)) error.retryable = false;
       throw error;
     }
-    const outputText = stdout.trim();
     if (!outputText) throw new Error(`dsh 返回了空内容${stderr ? `：${stderr.slice(-500)}` : ""}`);
+    req.onLog("info", "DSH：已收到最终结果");
     return { outputText, citations: [] };
   } finally {
     rmSync(patchFile, { force: true });
@@ -249,7 +287,7 @@ async function deepWikiContext(req: HarnessRequest): Promise<{ text: string; cit
       req.onLog("info", `DeepWiki：读取 ${repo} 仓库上下文`);
       const question =
         req.jobType === "generate_article"
-          ? `为技术文章「${req.articleTitle ?? repo}」梳理这个仓库中最相关的机制。请列出关键模块及其职责、按顺序发生的调用、条件分支或状态变化、系统边界，以及支撑各关系的源码路径、符号或文档链接。标明不确定之处。用中文给出可用于绘制流程图、时序图或状态图的证据要点。`
+          ? `为技术文章「${req.articleTitle ?? repo}」梳理系统整体架构与关键实现。先给出组件职责、目录到运行组件的映射、依赖方向、进程或服务边界、状态与存储及外部依赖。再从真实入口追踪最相关的核心链路，列出关键函数、调用顺序、跨边界数据、状态变化和失败处理。指出关键机制所用的协议或数据结构及有证据的设计取舍。为主要关系附上源码路径、符号或文档链接，标明不确定之处。用中文给出可用于绘制架构图、时序图或状态图的证据要点。`
           : req.userPrompt.slice(0, 2000);
       const text = await callMcpTool(server.url, "ask_wiki_question", { repoName: repo, question }, req.signal);
       if (!text.trim()) continue;

@@ -1,9 +1,12 @@
-import { isAllowedMermaid, mermaidTitle, MERMAID_MAX_SIZE } from "../lib/content/mermaid";
+import { mermaidTitle, prepareMermaid, MERMAID_MAX_SIZE } from "../lib/content/mermaid";
 
 export function renderArticleDiagrams(root: HTMLElement) {
   const blocks = [...root.querySelectorAll<HTMLElement>("pre > code.language-mermaid")]
-    .map((code) => ({ code, source: (code.textContent ?? "").trim() }))
-    .filter(({ source }) => isAllowedMermaid(source));
+    .flatMap((code) => {
+      const text = code.textContent ?? "";
+      const source = prepareMermaid(text);
+      return source ? [{ code, source, title: mermaidTitle(text) }] : [];
+    });
   if (blocks.length === 0) return;
 
   const frame = document.createElement("iframe");
@@ -20,12 +23,12 @@ export function renderArticleDiagrams(root: HTMLElement) {
   const receive = async (event: MessageEvent) => {
     if (event.source !== frame.contentWindow || event.origin !== "null" || !Array.isArray(event.data)) return;
     window.removeEventListener("message", receive);
-    for (const [index, { code, source }] of blocks.entries()) {
+    for (const [index, { code, title }] of blocks.entries()) {
       const svg: unknown = event.data[index];
       if (typeof svg !== "string") continue;
       const image = document.createElement("img");
       image.className = "article-diagram";
-      image.alt = mermaidTitle(source) ?? "Mermaid 图示";
+      image.alt = title ?? "Mermaid 图示";
       image.src = `data:image/svg+xml,${encodeURIComponent(svg)}`;
       try {
         await image.decode();

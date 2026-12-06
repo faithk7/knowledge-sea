@@ -68,7 +68,7 @@ export async function runJob(job: Job, queue = new QueueStore(), state = new Sta
   }, profile.timeoutSec * 1000);
 
   try {
-    log("info", `开始执行 ${job.type}（profile=${job.profileId}）`);
+    log("info", `开始执行 ${job.type}（profile=${job.profileId}，超时上限 ${profile.timeoutSec}s）`);
     const result = await handler.execute({
       job,
       payload: parsed.data,

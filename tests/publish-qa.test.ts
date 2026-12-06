@@ -160,6 +160,7 @@ describe("configurable harness backends", () => {
     expect(profile.backend.type).toBe("dsh");
     expect(profile.backend.id).toBe("dsh-oneapi");
     expect(profile.model).toBe("DeepSeek-V4.1-Flash-内部");
+    expect(profile.timeoutSec).toBe(1800);
 
     if (profile.backend.type !== "dsh") throw new Error("Expected dsh backend");
     const patch = parseYaml(buildDshPatchYaml(profile.backend, profile.model, true, "answer_question")) as Array<{ id: string }>;
@@ -174,6 +175,44 @@ describe("configurable harness backends", () => {
     const overridden = getProfile("deep-research-default");
     expect(overridden.backend.type).toBe("openai-compatible");
     expect(overridden.model).toBe("DeepSeek-V4.1-Flash");
+  });
+
+  it("uses DSH structured progress without logging internal text or tool payloads, and returns the final answer", async () => {
+    const profile = getProfile("deep-research-default");
+    if (profile.backend.type !== "dsh") throw new Error("Expected dsh backend");
+    const binary = join(root, "dsh-fixture.cjs");
+    writeFileSync(binary, `#!/usr/bin/env node
+if (!process.argv.includes("--json")) process.exit(1);
+process.stdin.resume();
+process.stdin.on("end", () => {
+  const send = (event) => process.stdout.write(JSON.stringify(event) + "\\n");
+  send({ type: "session" });
+  send({ type: "status", phase: "step_start", step: 1 });
+  send({ type: "thinking", text: "internal-fixture" });
+  send({ type: "text", text: "研究进度：正在核对模块职责。" });
+  send({ type: "tool_call", tool: "web_search", callId: "call-1", input: { query: "private-fixture" } });
+  send({ type: "tool_result", callId: "call-1", status: "error", result: "private-fixture" });
+  send({ type: "final", text: "最终文章" });
+});`, { mode: 0o755 });
+    const onLog = vi.fn();
+    const result = await new DeepSeekHarnessAdapter().run({
+      jobId: "progress-test",
+      jobType: "generate_article",
+      profile: { ...profile, backend: { ...profile.backend, binary } },
+      systemPrompt: "写文章",
+      userPrompt: "研究主题",
+      signal: new AbortController().signal,
+      onLog,
+    });
+    expect(result.outputText).toBe("最终文章");
+    expect(onLog.mock.calls.slice(1)).toEqual([
+      ["info", "DSH：会话已启动"],
+      ["info", "DSH：开始分析步骤 1"],
+      ["info", "研究进度：正在核对模块职责。"],
+      ["info", "DSH：调用工具 web_search"],
+      ["warn", "DSH：工具 web_search 失败"],
+      ["info", "DSH：已收到最终结果"],
+    ]);
   });
 
   it("sends clean OpenAI-compatible payload for openai-compatible backends", async () => {
@@ -219,6 +258,7 @@ describe("configurable harness backends", () => {
       expect(body.params.name).toBe("ask_wiki_question");
       expect(body.params.arguments.repoName).toBe("org/repo");
       expect(body.params.arguments.question).toContain("呈现路由");
+      expect(body.params.arguments.question).toContain("目录到运行组件的映射");
       expect(body.params.arguments.question).toContain("源码路径");
       expect(body.params.arguments.question).toContain("时序图");
       expect(body.params.arguments.question).not.toContain("额外写作要求");

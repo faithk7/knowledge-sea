@@ -10,7 +10,7 @@ import { unified } from "unified";
 import { visit } from "unist-util-visit";
 import type { Root } from "mdast";
 import { makeBlockId, normalizeBlockText } from "./blocks";
-import { isAllowedMermaid, mermaidTitle } from "./mermaid";
+import { mermaidTitle, prepareMermaid } from "./mermaid";
 
 export type Asset = { src: string; name: string };
 
@@ -144,7 +144,7 @@ function transform(ctx: RenderContext) {
         return;
       }
       if (node.type === "code" && node.lang === "mermaid") {
-        if (!isAllowedMermaid(node.value)) {
+        if (!prepareMermaid(node.value)) {
           ctx.errors.push(`${at(node)}：Mermaid 只允许简短的 flowchart、sequenceDiagram、stateDiagram-v2 或 erDiagram，以及纯文本标签`);
         } else {
           hasTitledDiagram ||= Boolean(mermaidTitle(node.value));

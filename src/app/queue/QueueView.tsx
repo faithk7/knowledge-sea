@@ -22,6 +22,29 @@ export function QueueView() {
     return () => clearInterval(timer);
   }, [load, local]);
 
+  const expandedStatus = jobs.find((job) => job.id === expanded)?.status;
+  useEffect(() => {
+    if (!local || !expanded) return;
+    const controller = new AbortController();
+    const live = expandedStatus === "running" || expandedStatus === "queued";
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const refresh = async () => {
+      try {
+        const response = await fetch(`/api/jobs/${encodeURIComponent(expanded)}/`, { signal: controller.signal });
+        if (response.ok) {
+          const data = await response.json();
+          if (!controller.signal.aborted) setLogs((current) => ({ ...current, [expanded]: data.logs }));
+        }
+      } catch {
+        // A temporary request failure will be retried on the next poll.
+      } finally {
+        if (live && !controller.signal.aborted) timer = setTimeout(() => void refresh(), 3000);
+      }
+    };
+    void refresh();
+    return () => { controller.abort(); clearTimeout(timer); };
+  }, [expanded, expandedStatus, local]);
+
   if (!local) return <p>任务队列只在本地工作台模式可用；静态导出版本为只读。</p>;
 
   const action = async (job: Job, action: string) => {
@@ -49,16 +72,6 @@ export function QueueView() {
     await load();
   };
 
-  const toggleLogs = async (job: Job) => {
-    if (expanded === job.id) return setExpanded(null);
-    setExpanded(job.id);
-    const response = await fetch(`/api/jobs/${encodeURIComponent(job.id)}/`);
-    if (response.ok) {
-      const data = await response.json();
-      setLogs((v) => ({ ...v, [job.id]: data.logs }));
-    }
-  };
-
   const resultSlug = (job: Job) => {
     try { return job.resultJson ? String((JSON.parse(job.resultJson) as { slug?: unknown }).slug ?? "") : ""; } catch { return ""; }
   };
@@ -80,7 +93,7 @@ export function QueueView() {
           {(job.status === "failed" || job.status === "cancelled") && <><button type="button" onClick={() => void action(job, "retry")}>重试</button><button type="button" className="secondary" onClick={() => void adjustedRetry(job)}>调整后重试</button></>}
           {job.status === "done" && resultSlug(job) && <Link href={`/articles/${resultSlug(job)}/`}>阅读成果</Link>}
           {job.status === "queued" && <><button type="button" className="secondary" onClick={() => void action(job, "up")}>上调</button><button type="button" className="secondary" onClick={() => void action(job, "down")}>下调</button></>}
-          <button type="button" className="secondary" onClick={() => void toggleLogs(job)}>{expanded === job.id ? "收起日志" : "日志"}</button>
+          <button type="button" className="secondary" aria-expanded={expanded === job.id} onClick={() => setExpanded(expanded === job.id ? null : job.id)}>{expanded === job.id ? "收起日志" : "运行日志"}</button>
         </div>
         {expanded === job.id && <pre className="logs">{(logs[job.id] ?? []).map((l) => `[${l.createdAt}] ${l.level}: ${l.message}`).join("\n") || "暂无日志"}</pre>}
       </article>
