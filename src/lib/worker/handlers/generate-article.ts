@@ -77,7 +77,7 @@ function normalizeGeneratedMarkdown(output: string, payload: z.infer<typeof payl
   return `---\n${stringifyYaml(normalized).trim()}\n---\n\n${body.trim()}\n`;
 }
 
-export const generateArticleHandler: JobHandler<z.infer<typeof payloadSchema>, { slug: string }> = {
+export const generateArticleHandler: JobHandler<z.infer<typeof payloadSchema>, { slug: string; title: string }> = {
   type: "generate_article",
   payloadSchema,
   async execute(ctx) {
@@ -108,6 +108,6 @@ export const generateArticleHandler: JobHandler<z.infer<typeof payloadSchema>, {
     ctx.state.syncSearchIndex(articles);
     ctx.state.updateTopic(payload.topicId, { status: "done", resultSlug: published.slug, latestJobId: ctx.job.id });
     ctx.log("info", `文章已发布：/articles/${published.slug}/`);
-    return { slug: published.slug };
+    return { slug: published.slug, title: published.title };
   },
 };

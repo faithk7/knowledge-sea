@@ -38,7 +38,7 @@ function assertStagingLayout(dir: string): void {
 }
 
 /** 校验暂存 Markdown 后原子移入 content/articles；失败时正式文章库不变。 */
-export async function publishStagedArticle(stagingDir: string, root = process.cwd()): Promise<{ slug: string; assets: Asset[] }> {
+export async function publishStagedArticle(stagingDir: string, root = process.cwd()): Promise<{ slug: string; title: string; assets: Asset[] }> {
   const indexFile = join(stagingDir, "index.md");
   if (!existsSync(indexFile)) throw new Error("暂存目录缺少 index.md");
   assertNoSymlinks(stagingDir);
@@ -92,7 +92,7 @@ export async function publishStagedArticle(stagingDir: string, root = process.cw
   cpSync(stagingDir, tempTarget, { recursive: true });
   renameSync(tempTarget, finalTarget);
   rmSync(stagingDir, { recursive: true, force: true });
-  return { slug: fm.slug, assets };
+  return { slug: fm.slug, title: fm.title, assets };
 }
 
 export function taxonomySummary(root = process.cwd()) {

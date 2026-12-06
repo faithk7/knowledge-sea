@@ -124,6 +124,7 @@ describe("worker handlers", () => {
     await expect(runJob(claimed, queue, state)).resolves.toBe(true);
     expect(queue.getJob(job.id)?.status).toBe("done");
     expect(state.getTopic(topic.id)?.status).toBe("done");
+    expect(JSON.parse(queue.getJob(job.id)!.resultJson!)).toEqual({ slug: "generated-by-worker", title: "Worker 生成文章" });
     expect(state.getTopic(topic.id)?.resultSlug).toBe("generated-by-worker");
     expect(existsSync(join(root, "content", "articles", "generated-by-worker", "index.md"))).toBe(true);
     expect(state.ftsLookup("自动生成").some((h) => h.entityId === "generated-by-worker")).toBe(true);
