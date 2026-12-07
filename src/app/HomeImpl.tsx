@@ -17,7 +17,7 @@ export async function HomePageImpl({ starredSlugs }: { starredSlugs?: Set<string
 
   return (
     <>
-      <h1>围绕开源软件与编程 Agent 的精选阅读</h1>
+      <h1><span className="title-line">围绕开源软件与<span className="nowrap">编程</span> Agent</span><span className="title-line">的精选阅读</span></h1>
       <SearchForm />
       <p>
         <Link href="/search/">按主题和标签筛选，或浏览全部文章</Link>

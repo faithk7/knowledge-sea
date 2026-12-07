@@ -21,6 +21,13 @@ export function SearchView({ index, topics, tags }: { index: ArticleMeta[]; topi
   const { items, total, page, pageCount } = result;
   const labels = Object.fromEntries([...topics, ...tags].map((t) => [t.id, t.label]));
   const filtered = query.q || query.topics.length || query.tags.length || query.starred || query.includeNotes;
+  const activeFilters = [
+    query.q ? `关键词“${query.q}”` : "",
+    ...query.topics.map((id) => `主题“${labels[id] ?? id}”`),
+    ...query.tags.map((id) => `标签“${labels[id] ?? id}”`),
+    query.starred ? "只看星标" : "",
+    query.includeNotes ? "包含笔记与问答" : "",
+  ].filter(Boolean).join("、");
   const href = (p: number) => `/search/${toSearchString({ ...query, page: p })}`;
 
   useEffect(() => {
@@ -37,18 +44,19 @@ export function SearchView({ index, topics, tags }: { index: ArticleMeta[]; topi
   return (
     <>
       <SearchForm key={toSearchString({ ...query, page: 1 })} query={query} topics={topics} tags={tags} />
-      <p role="status" aria-live="polite" className="status">
-        共 {total} 篇{filtered ? "符合条件" : ""}文章{local && !server ? "（正在加载本地索引…）" : ""}
-        {filtered ? <> · <Link href="/search/">清除所有条件</Link></> : null}
+      <h2 className="sr-only">搜索结果</h2>
+      <p role="status" aria-live="polite" aria-atomic="true" className="status">
+        共 {total} 篇{filtered ? "符合条件" : ""}文章{activeFilters ? `，当前筛选：${activeFilters}` : ""}{local && !server ? "（正在加载本地索引…）" : ""}
+        {filtered ? <> · <Link href="/search/" aria-label="清除所有搜索筛选条件">清除所有条件</Link></> : null}
       </p>
       {items.length === 0 ? <p>没有找到符合条件的文章，请减少关键词或取消部分筛选。</p> : (
-        <div className="list">{items.map((a) => <ArticleCard key={a.slug} article={a} labels={labels} />)}</div>
+        <div className="list" aria-busy={local && !server}>{items.map((a) => <ArticleCard key={a.slug} article={a} labels={labels} />)}</div>
       )}
       {pageCount > 1 && (
         <nav aria-label="分页" className="pager">
-          {page > 1 ? <Link href={href(page - 1)} rel="prev">上一页</Link> : <span aria-hidden="true" />}
-          <span>第 {page} / {pageCount} 页</span>
-          {page < pageCount ? <Link href={href(page + 1)} rel="next">下一页</Link> : <span aria-hidden="true" />}
+          {page > 1 ? <Link href={href(page - 1)} rel="prev" aria-label={`前往第 ${page - 1} 页`}>上一页</Link> : <span aria-hidden="true" />}
+          <span aria-current="page" aria-label={`当前第 ${page} 页，共 ${pageCount} 页`}>第 {page} / {pageCount} 页</span>
+          {page < pageCount ? <Link href={href(page + 1)} rel="next" aria-label={`前往第 ${page + 1} 页`}>下一页</Link> : <span aria-hidden="true" />}
         </nav>
       )}
     </>

@@ -14,6 +14,7 @@ export function renderArticleDiagrams(root: HTMLElement) {
   frame.title = "Mermaid 图示渲染器";
   frame.setAttribute("sandbox", "allow-scripts");
   frame.setAttribute("aria-hidden", "true");
+  frame.tabIndex = -1;
   const library = `${location.origin}/media/mermaid.min.js`;
   const renderer = `${location.origin}/mermaid-renderer.js`;
   frame.srcdoc = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src ${library} ${renderer}; style-src 'unsafe-inline'">
@@ -28,7 +29,7 @@ export function renderArticleDiagrams(root: HTMLElement) {
       if (typeof svg !== "string") continue;
       const image = document.createElement("img");
       image.className = "article-diagram";
-      image.alt = title ?? "Mermaid 图示";
+      image.alt = title ? `${title}（Mermaid 图示）` : "Mermaid 图示";
       image.src = `data:image/svg+xml,${encodeURIComponent(svg)}`;
       try {
         await image.decode();

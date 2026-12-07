@@ -15,7 +15,9 @@ export function ExploreView() {
   const [topicsTerms, setTopicsTerms] = useState<Term[]>([]);
   const [tagsTerms, setTagsTerms] = useState<Term[]>([]);
   const [error, setError] = useState("");
+  const [status, setStatus] = useState("");
   const [busy, setBusy] = useState(false);
+  const [pendingTopicId, setPendingTopicId] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     const [topicsResponse, profilesResponse, taxonomyResponse] = await Promise.all([fetch("/api/topics/"), fetch("/api/profiles/"), fetch("/api/taxonomy/")]);
@@ -41,7 +43,8 @@ export function ExploreView() {
 
   const submit = async (form: HTMLFormElement) => {
     const data = new FormData(form);
-    setBusy(true); setError("");
+    const enqueue = data.get("enqueue") === "on";
+    setBusy(true); setError(""); setStatus("");
     try {
       const response = await fetch("/api/topics/", {
         method: "POST", headers: { "content-type": "application/json", "x-knowledge-sea-mutation": "1" },
@@ -50,22 +53,43 @@ export function ExploreView() {
           repos: String(data.get("repos") ?? "").split(/\s+/).map((x) => x.trim()).filter(Boolean),
           profileId: String(data.get("profileId") ?? "deep-research-default"),
           suggestedTopics: data.getAll("suggestedTopics").map(String), suggestedTags: data.getAll("suggestedTags").map(String),
-          enqueue: data.get("enqueue") === "on",
+          enqueue,
         }),
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error ?? "创建失败");
-      form.reset(); await load();
-    } catch (e) { setError((e as Error).message); }
+      form.reset();
+      setStatus(enqueue ? "研究任务已提交并加入队列" : "研究主题已保存到待研究列表");
+      await load();
+    } catch (e) { setError(e instanceof Error ? e.message : "创建失败"); }
     finally { setBusy(false); }
+  };
+
+  const enqueueTopic = async (topic: Topic) => {
+    if (pendingTopicId === topic.id) return;
+    setPendingTopicId(topic.id); setError(""); setStatus("");
+    try {
+      const response = await fetch(`/api/topics/${topic.id}/enqueue/`, { method: "POST", headers: { "x-knowledge-sea-mutation": "1" } });
+      if (!response.ok) throw new Error((await response.json()).error ?? "加入队列失败");
+      setStatus(`「${topic.title}」已加入生成队列`);
+      await load();
+    } catch (e) { setError(e instanceof Error ? e.message : "加入队列失败"); }
+    finally { setPendingTopicId((current) => current === topic.id ? null : current); }
   };
 
   return (
     <>
+      <p className="sr-only" role="status" aria-live="polite" aria-atomic="true">{status}</p>
       <form className="panel" onSubmit={(e) => { e.preventDefault(); void submit(e.currentTarget); }}>
         <label>GitHub 仓库 URL<textarea name="repos" rows={2} placeholder="https://github.com/owner/repo" aria-describedby="repo-analysis-hint" /></label>
         <small id="repo-analysis-hint" className="hint">粘贴链接即可按默认要求开始分析。可填多个仓库，每行一个，最多 5 个。</small>
-        <details>
+        <details onKeyDown={(e) => {
+          if (e.key !== "Escape" || !e.currentTarget.open) return;
+          e.preventDefault();
+          e.currentTarget.open = false;
+          const summary = e.currentTarget.querySelector("summary");
+          if (summary instanceof HTMLElement) summary.focus();
+        }}>
           <summary>自定义研究选项</summary>
           <div className="research-options">
             <label>研究主题<input name="title" maxLength={160} placeholder="留空时使用仓库名称" /></label>
@@ -76,13 +100,14 @@ export function ExploreView() {
             <label className="check"><input type="checkbox" name="enqueue" defaultChecked />立即加入生成队列（不选则保存到待研究列表）</label>
           </div>
         </details>
-        <button type="submit" disabled={busy}>{busy ? "提交中…" : "提交研究任务"}</button>
-        {error && <p className="error" role="alert">{error}</p>}
+        <button type="submit" disabled={busy} aria-busy={busy}>{busy ? "提交中…" : "提交研究任务"}</button>
       </form>
+      {error && <p className="error" role="alert">{error}</p>}
       <section>
         <h2>主题池</h2>
         {topics.length === 0 ? <p className="hint">还没有研究主题。</p> : <div className="list">{topics.map((topic) => {
           const job = jobs.find((j) => j.id === topic.latestJobId);
+          const pending = pendingTopicId === topic.id;
           return <article className="card" key={topic.id}>
             <h3>{topic.title}</h3>
             <p>{topic.prompt}</p>
@@ -90,7 +115,7 @@ export function ExploreView() {
               <span className={`status-badge ${topic.status}`}>{topic.status}</span>
               {job && <Link href={`/queue/?job=${job.id}`}>任务 {job.status}</Link>}
               {topic.resultSlug && <Link href={`/articles/${topic.resultSlug}/`}>阅读成果</Link>}
-              {topic.status === "backlog" && <button type="button" className="secondary" onClick={async () => { await fetch(`/api/topics/${topic.id}/enqueue/`, { method: "POST", headers: { "x-knowledge-sea-mutation": "1" } }); await load(); }}>加入队列</button>}
+              {topic.status === "backlog" && <button type="button" className="secondary" disabled={pending} aria-busy={pending} onClick={() => void enqueueTopic(topic)}>{pending ? "加入中…" : "加入队列"}</button>}
             </div>
           </article>;
         })}</div>}

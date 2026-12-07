@@ -8,15 +8,32 @@ function parseJobData(json: string | null): { title?: unknown; slug?: unknown; p
   try { return JSON.parse(json ?? "null"); } catch { return null; }
 }
 
+type JobAction = "cancel" | "retry" | "up" | "down";
+
+const actionMessages: Record<JobAction, string> = {
+  cancel: "任务已取消",
+  retry: "任务已重新排队",
+  up: "任务优先级已上调",
+  down: "任务优先级已下调",
+};
+
 export function QueueView({ articleTitles }: { articleTitles: Record<string, string> }) {
   const local = process.env.NEXT_PUBLIC_LOCAL_SERVICE === "1";
   const [jobs, setJobs] = useState<Job[]>([]);
   const [logs, setLogs] = useState<Record<string, JobLog[]>>({});
   const [expanded, setExpanded] = useState<string | null>(null);
+  const [loaded, setLoaded] = useState(false);
+  const [error, setError] = useState("");
+  const [status, setStatus] = useState("");
+  const [pending, setPending] = useState<string | null>(null);
 
   const load = useCallback(async () => {
-    const response = await fetch("/api/jobs/");
-    if (response.ok) setJobs((await response.json()).jobs);
+    try {
+      const response = await fetch("/api/jobs/");
+      if (response.ok) setJobs((await response.json()).jobs);
+    } finally {
+      setLoaded(true);
+    }
   }, []);
 
   useEffect(() => {
@@ -49,13 +66,39 @@ export function QueueView({ articleTitles }: { articleTitles: Record<string, str
     return () => { controller.abort(); clearTimeout(timer); };
   }, [expanded, expandedStatus, local]);
 
+  useEffect(() => {
+    if (!expanded) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      event.preventDefault();
+      const trigger = document.getElementById(`job-log-toggle-${expanded}`);
+      setExpanded(null);
+      trigger?.focus();
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [expanded]);
+
   if (!local) return <p>任务队列只在本地工作台模式可用；静态导出版本为只读。</p>;
 
-  const action = async (job: Job, action: string) => {
-    await fetch(`/api/jobs/${encodeURIComponent(job.id)}/`, {
-      method: "POST", headers: { "content-type": "application/json", "x-knowledge-sea-mutation": "1" }, body: JSON.stringify({ action }),
-    });
-    await load();
+  const runJobAction = async (job: Job, key: string, body: object, message: string) => {
+    const pendingKey = `${job.id}:${key}`;
+    if (pending === pendingKey) return;
+    setPending(pendingKey); setError(""); setStatus("");
+    try {
+      const response = await fetch(`/api/jobs/${encodeURIComponent(job.id)}/`, {
+        method: "POST", headers: { "content-type": "application/json", "x-knowledge-sea-mutation": "1" }, body: JSON.stringify(body),
+      });
+      const data = await response.json().catch(() => null) as { error?: string } | null;
+      if (!response.ok) throw new Error(data?.error ?? "任务操作失败");
+      await load();
+      setStatus(message);
+    } catch (e) { setError(e instanceof Error ? e.message : "任务操作失败"); }
+    finally { setPending((current) => current === pendingKey ? null : current); }
+  };
+
+  const action = async (job: Job, actionName: JobAction) => {
+    await runJobAction(job, actionName, { action: actionName }, actionMessages[actionName]);
   };
   const adjustedRetry = async (job: Job) => {
     const body: { action: "retry"; profileId?: string; prompt?: string } = { action: "retry" };
@@ -68,43 +111,51 @@ export function QueueView({ articleTitles }: { articleTitles: Record<string, str
       if (prompt === null) return;
       if (prompt.trim() && prompt !== currentPrompt) body.prompt = prompt;
     }
-    const response = await fetch(`/api/jobs/${encodeURIComponent(job.id)}/`, {
-      method: "POST", headers: { "content-type": "application/json", "x-knowledge-sea-mutation": "1" }, body: JSON.stringify(body),
-    });
-    if (!response.ok) alert((await response.json()).error ?? "重试失败");
-    await load();
+    await runJobAction(job, "adjusted-retry", body, "已按调整后的参数重新排队");
   };
 
-  return jobs.length === 0 ? <p className="hint">暂无任务。</p> : (
-    <div className="list">{jobs.map((job) => {
-      const result = job.status === "done" ? parseJobData(job.resultJson) : null;
-      const slug = typeof result?.slug === "string" ? result.slug : "";
-      const requestedTitle = parseJobData(job.payloadJson)?.title;
-      const publishedTitle = Object.hasOwn(articleTitles, slug) ? articleTitles[slug] : result?.title;
-      const title = job.type === "generate_article"
-        ? (typeof publishedTitle === "string" && publishedTitle.trim()) || (typeof requestedTitle === "string" && requestedTitle.trim()) || "生成文章"
-        : job.type;
-      return (
-        <article className="card" key={job.id}>
-          <h3>{title}</h3>
-          <div className="meta">
-            <span className={`status-badge ${job.status}`}>{job.status}</span>
-            <span>{job.profileId}</span><span>优先级 {job.priority}</span><span>尝试 {job.attempts}/{job.maxAttempts}</span>
-            <time>创建 {new Date(job.createdAt).toLocaleString()}</time>
-            {job.startedAt ? <time>开始 {new Date(job.startedAt).toLocaleString()}</time> : null}
-            {job.finishedAt ? <time>结束 {new Date(job.finishedAt).toLocaleString()}</time> : null}
-          </div>
-          {job.error && <p className="error">{job.error}</p>}
-          <div className="actions">
-            {(job.status === "queued" || job.status === "running") && <button type="button" className="secondary" onClick={() => void action(job, "cancel")}>取消</button>}
-            {(job.status === "failed" || job.status === "cancelled") && <><button type="button" onClick={() => void action(job, "retry")}>重试</button><button type="button" className="secondary" onClick={() => void adjustedRetry(job)}>调整后重试</button></>}
-            {slug && <Link href={`/articles/${slug}/`}>阅读成果</Link>}
-            {job.status === "queued" && <><button type="button" className="secondary" onClick={() => void action(job, "up")}>上调</button><button type="button" className="secondary" onClick={() => void action(job, "down")}>下调</button></>}
-            <button type="button" className="secondary" aria-expanded={expanded === job.id} onClick={() => setExpanded(expanded === job.id ? null : job.id)}>{expanded === job.id ? "收起日志" : "运行日志"}</button>
-          </div>
-          {expanded === job.id && <pre className="logs">{(logs[job.id] ?? []).map((l) => `[${l.createdAt}] ${l.level}: ${l.message}`).join("\n") || "暂无日志"}</pre>}
-        </article>
-      );
-    })}</div>
+  return (
+    <>
+      <h2 className="sr-only">任务列表</h2>
+      <p className="sr-only" role="status" aria-live="polite" aria-atomic="true">{status}</p>
+      {error && <p className="error" role="alert">{error}</p>}
+      {!loaded ? <p className="hint" role="status" aria-live="polite">加载中…</p> : jobs.length === 0 ? <p className="hint">暂无任务。</p> : (
+        <div className="list">{jobs.map((job) => {
+          const result = job.status === "done" ? parseJobData(job.resultJson) : null;
+          const slug = typeof result?.slug === "string" ? result.slug : "";
+          const requestedTitle = parseJobData(job.payloadJson)?.title;
+          const publishedTitle = Object.hasOwn(articleTitles, slug) ? articleTitles[slug] : result?.title;
+          const title = job.type === "generate_article"
+            ? (typeof publishedTitle === "string" && publishedTitle.trim()) || (typeof requestedTitle === "string" && requestedTitle.trim()) || "生成文章"
+            : job.type;
+          const jobBusy = pending?.startsWith(`${job.id}:`) ?? false;
+          const pendingKey = (key: string) => pending === `${job.id}:${key}`;
+          const isExpanded = expanded === job.id;
+          const toggleId = `job-log-toggle-${job.id}`;
+          const logsId = `job-logs-${job.id}`;
+          return (
+            <article className="card" key={job.id}>
+              <h3>{title}</h3>
+              <div className="meta">
+                <span className={`status-badge ${job.status}`}>{job.status}</span>
+                <span>{job.profileId}</span><span>优先级 {job.priority}</span><span>尝试 {job.attempts}/{job.maxAttempts}</span>
+                <time>创建 {new Date(job.createdAt).toLocaleString()}</time>
+                {job.startedAt ? <time>开始 {new Date(job.startedAt).toLocaleString()}</time> : null}
+                {job.finishedAt ? <time>结束 {new Date(job.finishedAt).toLocaleString()}</time> : null}
+              </div>
+              {job.error && <p className="error" role="alert">{job.error}</p>}
+              <div className="actions">
+                {(job.status === "queued" || job.status === "running") && <button type="button" className="secondary" disabled={jobBusy} aria-busy={pendingKey("cancel")} onClick={() => void action(job, "cancel")}>{pendingKey("cancel") ? "处理中…" : "取消"}</button>}
+                {(job.status === "failed" || job.status === "cancelled") && <><button type="button" disabled={jobBusy} aria-busy={pendingKey("retry")} onClick={() => void action(job, "retry")}>{pendingKey("retry") ? "处理中…" : "重试"}</button><button type="button" className="secondary" disabled={jobBusy} aria-busy={pendingKey("adjusted-retry")} onClick={() => void adjustedRetry(job)}>{pendingKey("adjusted-retry") ? "处理中…" : "调整后重试"}</button></>}
+                {slug && <Link href={`/articles/${slug}/`}>阅读成果</Link>}
+                {job.status === "queued" && <><button type="button" className="secondary" disabled={jobBusy} aria-busy={pendingKey("up")} onClick={() => void action(job, "up")}>{pendingKey("up") ? "处理中…" : "上调"}</button><button type="button" className="secondary" disabled={jobBusy} aria-busy={pendingKey("down")} onClick={() => void action(job, "down")}>{pendingKey("down") ? "处理中…" : "下调"}</button></>}
+                <button type="button" className="secondary" id={toggleId} aria-expanded={isExpanded} aria-controls={logsId} onClick={() => setExpanded(isExpanded ? null : job.id)}>{isExpanded ? "收起日志" : "运行日志"}</button>
+              </div>
+              {isExpanded && <pre className="logs" id={logsId} tabIndex={0} aria-label={`任务「${title}」运行日志`}>{(logs[job.id] ?? []).map((l) => `[${l.createdAt}] ${l.level}: ${l.message}`).join("\n") || "暂无日志"}</pre>}
+            </article>
+          );
+        })}</div>
+      )}
+    </>
   );
 }
