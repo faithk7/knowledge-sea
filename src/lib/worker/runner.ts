@@ -7,8 +7,9 @@ import type { Job } from "../store/types";
 import { handlers } from "./handlers";
 
 
-function cleanOrphanStaging(queue: QueueStore): void {
+function cleanOrphanStaging(queue: QueueStore, activeIds: ReadonlySet<string> = new Set()): void {
   const active = queue.activeJobIds();
+  for (const id of activeIds) active.add(id);
   const dir = join(process.cwd(), ".data", "staging");
   try {
     for (const name of readdirSync(dir)) {
@@ -114,32 +115,67 @@ function syncTerminalSideEffects(state: StateStore, job: Job, recovered: Job | n
   syncJobSideEffects(state, job, recovered.status);
 }
 
-export function createWorkerLoop(options: { owner?: string; intervalMs?: number } = {}) {
+function normalizedConcurrency(value?: number): number {
+  const raw = value ?? Number.parseInt(process.env.KNOWLEDGE_SEA_WORKER_CONCURRENCY ?? "", 10);
+  const parsed = typeof raw === "number" && Number.isFinite(raw) ? Math.floor(raw) : 3;
+  return Math.min(16, Math.max(1, parsed));
+}
+
+export function createWorkerLoop(options: { owner?: string; intervalMs?: number; concurrency?: number } = {}) {
   const owner = options.owner ?? `worker-${process.pid}`;
+  const concurrency = normalizedConcurrency(options.concurrency);
   const queue = new QueueStore();
   const state = new StateStore();
+  const active = new Map<string, Promise<boolean>>();
   let stopped = false;
-  let busy = false;
   const intervalMs = options.intervalMs ?? 2000;
-  const timer = setInterval(async () => {
-    if (stopped || busy) return;
-    busy = true;
+
+  const refill = (): void => {
+    while (!stopped && active.size < concurrency) {
+      let job: Job | null = null;
+      try {
+        job = queue.claimNext(owner);
+      } catch (error) {
+        console.error(error);
+        break;
+      }
+      if (!job) break;
+      const running = runJob(job, queue, state).catch((error) => {
+        console.error(error);
+        return false;
+      });
+      const tracked = running.finally(() => {
+        active.delete(job.id);
+        refill();
+      });
+      active.set(job.id, tracked);
+    }
+  };
+
+  const maintenance = (): void => {
+    if (stopped) return;
     try {
-      queue.recoverStaleJobs(Date.now(), (stale, recovered) => syncTerminalSideEffects(state, stale, recovered));
-      cleanOrphanStaging(queue);
-      const job = queue.claimNext(owner);
-      if (job) await runJob(job, queue, state);
+      queue.recoverStaleJobs(
+        Date.now(),
+        (stale, recovered) => syncTerminalSideEffects(state, stale, recovered),
+        new Set(active.keys()),
+      );
+      cleanOrphanStaging(queue, new Set(active.keys()));
     } catch (error) {
       console.error(error);
-    } finally {
-      busy = false;
     }
-  }, intervalMs);
+    refill();
+  };
+
+  const timer = setInterval(maintenance, intervalMs);
+  refill();
   return {
-    stop() {
+    async stop() {
       stopped = true;
       clearInterval(timer);
+      await Promise.all([...active.values()]);
     },
     owner,
+    concurrency,
   };
 }

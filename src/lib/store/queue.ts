@@ -249,11 +249,16 @@ export class QueueStore {
     return this.getJob(id);
   }
 
-  recoverStaleJobs(referenceTime = Date.now(), onRecovered?: (job: Job, recovered: Job | null) => void): number {
+  recoverStaleJobs(
+    referenceTime = Date.now(),
+    onRecovered?: (job: Job, recovered: Job | null) => void,
+    excludeJobIds: ReadonlySet<string> = new Set(),
+  ): number {
     const stale = this.db
       .prepare("SELECT * FROM jobs WHERE status = 'running' AND lease_expires_at < ?")
       .all(new Date(referenceTime).toISOString())
-      .map((r) => jobRow(r as Row));
+      .map((r) => jobRow(r as Row))
+      .filter((job) => !excludeJobIds.has(job.id));
     for (const job of stale) {
       const message = `Worker 租约过期，任务被自动回收（第 ${job.attempts} 次尝试）`;
       if (job.cancelRequested) {

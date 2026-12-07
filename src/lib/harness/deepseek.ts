@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -149,7 +150,7 @@ async function runDshBackend(
   req: HarnessRequest,
   userPrompt: string,
 ): Promise<HarnessResult> {
-  const patchFile = join(tmpdir(), `ks-dsh-patch-${req.jobId}-${Date.now()}.yml`);
+  const patchFile = join(tmpdir(), `ks-dsh-patch-${req.jobId}-${randomUUID()}.yml`);
   writeFileSync(patchFile, buildDshPatchYaml(backend, req.profile.model, req.profile.thinking, req.jobType), "utf8");
   const args = ["--profile", backend.dshProfile, "--patch", patchFile];
   if (backend.patchPath) args.push("--patch", backend.patchPath);
@@ -280,9 +281,7 @@ async function deepWikiContext(req: HarnessRequest): Promise<{ text: string; cit
   const server = req.profile.tools.mcpServers.find((s) => s.enabled && s.name === "deepwiki");
   const repos = (req.repos ?? []).map(repoNameFromUrl).filter((x): x is string => Boolean(x)).slice(0, 3);
   if (!server || repos.length === 0) return { text: "", citations: [] };
-  const chunks: string[] = [];
-  const citations: HarnessCitation[] = [];
-  for (const repo of repos) {
+  const results = await Promise.all(repos.map(async (repo) => {
     try {
       req.onLog("info", `DeepWiki：读取 ${repo} 仓库上下文`);
       const question =
@@ -290,14 +289,19 @@ async function deepWikiContext(req: HarnessRequest): Promise<{ text: string; cit
           ? `为技术文章「${req.articleTitle ?? repo}」梳理系统整体架构与关键实现。先给出组件职责、目录到运行组件的映射、依赖方向、进程或服务边界、状态与存储及外部依赖。再按场景从真实入口追踪多条独立的跨组件链路，涵盖适用的初始化、请求响应、流式事件、工具回调或失败恢复。逐条列出参与组件、关键函数、调用与返回顺序、跨边界数据和状态变化。指出关键机制所用的协议或数据结构及有证据的设计取舍。为主要关系附上源码路径、符号或文档链接，标明不确定之处。用中文给出可用于绘制架构图、时序图或状态图的证据要点。`
           : req.userPrompt.slice(0, 2000);
       const text = await callMcpTool(server.url, "ask_wiki_question", { repoName: repo, question }, req.signal);
-      if (!text.trim()) continue;
-      chunks.push(`### ${repo}\n${text}`);
-      citations.push({ label: `DeepWiki: ${repo}`, url: `https://deepwiki.com/${repo}`, source: "deepwiki" });
+      if (!text.trim()) return null;
+      return {
+        chunk: `### ${repo}\n${text}`,
+        citation: { label: `DeepWiki: ${repo}`, url: `https://deepwiki.com/${repo}`, source: "deepwiki" } satisfies HarnessCitation,
+      };
     } catch (error) {
+      if (req.signal.aborted) throw error;
       req.onLog("warn", `DeepWiki ${repo} 上下文获取失败：${(error as Error).message}`);
+      return null;
     }
-  }
-  return { text: chunks.join("\n\n"), citations };
+  }));
+  const found = results.filter((r): r is NonNullable<typeof r> => r !== null);
+  return { text: found.map((r) => r.chunk).join("\n\n"), citations: found.map((r) => r.citation) };
 }
 
 export class DeepSeekHarnessAdapter implements HarnessAdapter {

@@ -64,6 +64,17 @@ describe("QueueStore", () => {
     expect(queue.enqueueJob({ type: "x", payload: {}, profileId: "p", idempotencyKey: "k" }).deduplicated).toBe(false);
   });
 
+
+  it("claims distinct queued jobs when parallel worker slots refill", () => {
+    const { queue } = stores();
+    const first = queue.enqueueJob({ type: "a", payload: {}, profileId: "p" }).job;
+    const second = queue.enqueueJob({ type: "b", payload: {}, profileId: "p" }).job;
+    const third = queue.enqueueJob({ type: "c", payload: {}, profileId: "p" }).job;
+    const claimed = [queue.claimNext("pool"), queue.claimNext("pool"), queue.claimNext("pool")];
+    expect(new Set(claimed.map((job) => job?.id))).toEqual(new Set([first.id, second.id, third.id]));
+    expect(queue.claimNext("pool")).toBeNull();
+  });
+
   it("claims by priority, heartbeats, cancels running jobs and retries terminal jobs", () => {
     const { queue } = stores();
     queue.enqueueJob({ type: "low", payload: {}, profileId: "p", priority: 0 });
@@ -99,6 +110,15 @@ describe("QueueStore", () => {
     const recovered = queue.getJob(job.id)!;
     expect(recovered.status).toBe("failed");
     expect(recovered.error).toContain("租约过期");
+  });
+
+
+  it("does not recover lease-expired jobs that are still active in this worker", () => {
+    const { queue } = stores();
+    const { job } = queue.enqueueJob({ type: "x", payload: {}, profileId: "p" });
+    queue.claimNext("w", 1);
+    expect(queue.recoverStaleJobs(Date.now() + 1000, undefined, new Set([job.id]))).toBe(0);
+    expect(queue.getJob(job.id)?.status).toBe("running");
   });
 
   it("returns null from heartbeat when lease is lost and lists only active job ids", () => {

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, copyFileSync } from "node:fs";
 import { join } from "node:path";
 import { parse as parseYaml } from "yaml";
@@ -6,6 +7,14 @@ import { formatIssues, frontMatterSchema, taxonomySchema } from "../content/sche
 import { loadContent } from "../content/load";
 
 const FRONT_MATTER = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n([\s\S]*))?$/;
+
+let contentPublishLock: Promise<void> = Promise.resolve();
+
+export function withContentPublishLock<T>(fn: () => Promise<T>): Promise<T> {
+  const run = contentPublishLock.then(fn);
+  contentPublishLock = run.then(() => undefined, () => undefined);
+  return run;
+}
 
 function assertNoSymlinks(dir: string): void {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -82,7 +91,7 @@ export async function publishStagedArticle(stagingDir: string, root = process.cw
   if (errors.length > 0) throw new Error(`Markdown 校验失败：${errors.join("；")}`);
 
   const articlesDir = join(root, "content", "articles");
-  const tempTarget = join(articlesDir, `.publish-${fm.slug}-${Date.now()}`);
+  const tempTarget = join(articlesDir, `.publish-${fm.slug}-${randomUUID()}`);
   const finalTarget = join(articlesDir, fm.slug);
   mkdirSync(articlesDir, { recursive: true });
   // 先复制内容寻址媒体；同名文件内容相同可安全覆盖。rename 仍是最后的发布动作。

@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync, copyFileSync, existsSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync, copyFileSync, existsSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -9,33 +9,45 @@ import { registerHarnessAdapter } from "../src/lib/harness/registry";
 import type { HarnessAdapter } from "../src/lib/harness/types";
 import { QueueStore } from "../src/lib/store/queue";
 import { StateStore } from "../src/lib/store/state";
-import { runJob, syncJobSideEffects } from "../src/lib/worker/runner";
+import { createWorkerLoop, runJob, syncJobSideEffects } from "../src/lib/worker/runner";
 
 let mockDelayMs = 0;
+let activeMockJobs = 0;
+let maxActiveMockJobs = 0;
+let mockGenerateSlug: ((jobId: string) => string) | null = null;
+let mockFailJobIds = new Set<string>();
 
 class MockAdapter implements HarnessAdapter {
   readonly id = "deepseek-harness";
   async run(req: Parameters<HarnessAdapter["run"]>[0]) {
-    if (mockDelayMs > 0) {
-      await new Promise<void>((resolve, reject) => {
-        const timer = setTimeout(resolve, mockDelayMs);
-        req.signal.addEventListener("abort", () => { clearTimeout(timer); reject(new Error("aborted")); }, { once: true });
-      });
+    activeMockJobs += 1;
+    maxActiveMockJobs = Math.max(maxActiveMockJobs, activeMockJobs);
+    try {
+      if (mockDelayMs > 0) {
+        await new Promise<void>((resolve, reject) => {
+          const timer = setTimeout(resolve, mockDelayMs);
+          req.signal.addEventListener("abort", () => { clearTimeout(timer); reject(new Error("aborted")); }, { once: true });
+        });
+      }
+      if (mockFailJobIds.has(req.jobId)) throw new Error("模拟兄弟任务失败");
+      if (req.jobType === "answer_question") {
+        return { outputText: "这是基于上下文的回答。\n\n参考来源：文章正文", citations: [{ label: "文章正文", source: "article" }] };
+      }
+      expect(req.systemPrompt).toContain("尽量少于 12 个节点");
+      expect(req.systemPrompt).toContain("3–5 张 Mermaid sequenceDiagram");
+      expect(req.systemPrompt).toContain("逐节检查图解覆盖");
+      expect(req.articleTitle).toBe("org/repo");
+      expect(req.userPrompt).toContain("整体架构与关键技术实现");
+      expect(req.userPrompt).toContain("系统架构总图");
+      expect(req.userPrompt).toContain("选型与排障分开画决策图");
+      const slug = mockGenerateSlug?.(req.jobId) ?? "generated-by-worker";
+      return {
+        outputText: `---\nslug: ${slug}\ntitle: Worker 生成文章\nsummary: 摘要\ntopics: [ghost-topic]\ntags: [ghost-tag]\nlanguage: zh\nstatus: published\naccess: free\npublished_at: 2026-09-16\n---\n\n## 核心结论\n\n自动生成的正文。\n\n### 机制：请求流转\n\n\`\`\`mermaid\nflowchart TD\n    accTitle: 请求流程\n    A[请求] --> B[响应]\n\`\`\`\n`,
+        citations: [],
+      };
+    } finally {
+      activeMockJobs -= 1;
     }
-    if (req.jobType === "answer_question") {
-      return { outputText: "这是基于上下文的回答。\n\n参考来源：文章正文", citations: [{ label: "文章正文", source: "article" }] };
-    }
-    expect(req.systemPrompt).toContain("尽量少于 12 个节点");
-    expect(req.systemPrompt).toContain("3–5 张 Mermaid sequenceDiagram");
-    expect(req.systemPrompt).toContain("逐节检查图解覆盖");
-    expect(req.articleTitle).toBe("org/repo");
-    expect(req.userPrompt).toContain("整体架构与关键技术实现");
-    expect(req.userPrompt).toContain("系统架构总图");
-    expect(req.userPrompt).toContain("选型与排障分开画决策图");
-    return {
-      outputText: `---\nslug: generated-by-worker\ntitle: Worker 生成文章\nsummary: 摘要\ntopics: [ghost-topic]\ntags: [ghost-tag]\nlanguage: zh\nstatus: published\naccess: free\npublished_at: 2026-09-16\n---\n\n## 核心结论\n\n自动生成的正文。\n\n### 机制：请求流转\n\n\`\`\`mermaid\nflowchart TD\n    accTitle: 请求流程\n    A[请求] --> B[响应]\n\`\`\`\n`,
-      citations: [],
-    };
   }
 }
 registerHarnessAdapter(new MockAdapter());
@@ -91,10 +103,22 @@ beforeEach(() => {
 });
 afterEach(() => {
   mockDelayMs = 0;
+  activeMockJobs = 0;
+  maxActiveMockJobs = 0;
+  mockGenerateSlug = null;
+  mockFailJobIds = new Set<string>();
   vi.restoreAllMocks();
   process.chdir(originalRoot);
   rmSync(root, { recursive: true, force: true });
 });
+
+async function waitFor(condition: () => boolean, timeoutMs = 3000): Promise<void> {
+  const started = Date.now();
+  while (!condition()) {
+    if (Date.now() - started > timeoutMs) throw new Error("等待条件超时");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
 
 describe("worker handlers", () => {
   it("answers a question, writes the assistant reply back and marks the note answered", async () => {
@@ -195,4 +219,127 @@ describe("worker handlers", () => {
     syncJobSideEffects(state, cancelledNoteJob, cancelledNoteJob.status);
     expect(state.getNote(note.id)?.status).toBe("open");
   });
+  it("runs queued jobs concurrently up to the configured limit and refills freed slots", async () => {
+    mockDelayMs = 100;
+    const { state, queue } = stores();
+    vi.spyOn(database, "getDb").mockReturnValue(state.db);
+    const jobs: Array<{ id: string }> = [];
+    for (let i = 0; i < 3; i++) {
+      const note = state.createNote({ slug: "existing", kind: "question", body: `并发问题 ${i}` });
+      jobs.push(queue.enqueueJob({ type: "answer_question", payload: { noteId: note.id }, profileId: "repo-qa-default", maxAttempts: 1 }).job);
+    }
+    const worker = createWorkerLoop({ owner: "pool-worker", intervalMs: 10, concurrency: 2 });
+    try {
+      await waitFor(() => jobs.every((job) => queue.getJob(job.id)?.status === "done"));
+    } finally {
+      await worker.stop();
+    }
+    expect(maxActiveMockJobs).toBe(2);
+    expect(activeMockJobs).toBe(0);
+    expect(jobs.map((job) => queue.getJob(job.id)?.status)).toEqual(["done", "done", "done"]);
+  });
+
+  it("cancels one pooled job without cancelling its sibling", async () => {
+    mockDelayMs = 1000;
+    const { state, queue } = stores();
+    vi.spyOn(database, "getDb").mockReturnValue(state.db);
+    const noteA = state.createNote({ slug: "existing", kind: "question", body: "取消我" });
+    const noteB = state.createNote({ slug: "existing", kind: "question", body: "让我跑完" });
+    const first = queue.enqueueJob({ type: "answer_question", payload: { noteId: noteA.id }, profileId: "repo-qa-default", maxAttempts: 1 }).job;
+    const second = queue.enqueueJob({ type: "answer_question", payload: { noteId: noteB.id }, profileId: "repo-qa-default", maxAttempts: 1 }).job;
+    const worker = createWorkerLoop({ owner: "pool-worker", intervalMs: 10, concurrency: 2 });
+    try {
+      await waitFor(() => activeMockJobs === 2);
+      queue.cancelJob(first.id);
+      await waitFor(
+        () => queue.getJob(first.id)?.status === "cancelled" && queue.getJob(second.id)?.status === "done",
+        4000,
+      );
+    } finally {
+      await worker.stop();
+    }
+    expect(state.getNote(noteA.id)?.status).toBe("open");
+    expect(state.getNote(noteB.id)?.status).toBe("answered");
+    expect(state.listReplies([noteB.id])).toHaveLength(1);
+  });
+
+
+  it("fails one pooled job without failing its sibling", async () => {
+    mockDelayMs = 120;
+    const { state, queue } = stores();
+    vi.spyOn(database, "getDb").mockReturnValue(state.db);
+    const noteA = state.createNote({ slug: "existing", kind: "question", body: "让我失败" });
+    const noteB = state.createNote({ slug: "existing", kind: "question", body: "让我完成" });
+    const first = queue.enqueueJob({ type: "answer_question", payload: { noteId: noteA.id }, profileId: "repo-qa-default", maxAttempts: 1 }).job;
+    const second = queue.enqueueJob({ type: "answer_question", payload: { noteId: noteB.id }, profileId: "repo-qa-default", maxAttempts: 1 }).job;
+    mockFailJobIds = new Set([first.id]);
+    const worker = createWorkerLoop({ owner: "pool-worker", intervalMs: 10, concurrency: 2 });
+    try {
+      await waitFor(() => queue.getJob(first.id)?.status === "failed" && queue.getJob(second.id)?.status === "done");
+    } finally {
+      await worker.stop();
+    }
+    expect(maxActiveMockJobs).toBe(2);
+    expect(queue.getJob(first.id)?.error).toContain("模拟兄弟任务失败");
+    expect(state.getNote(noteB.id)?.status).toBe("answered");
+    expect(state.listReplies([noteB.id])).toHaveLength(1);
+  });
+
+  it("publishes distinct generate_article jobs in parallel without corrupting content or search index", async () => {
+    mockDelayMs = 80;
+    const { state, queue } = stores();
+    const prompt = "整体架构与关键技术实现；系统架构总图；选型与排障分开画决策图";
+    const enqueueGenerate = () => {
+      const topic = state.createTopic({ title: "org/repo", prompt, profileId: "deep-research-default" });
+      return queue.enqueueJob({
+        type: "generate_article",
+        payload: { topicId: topic.id, title: "org/repo", prompt, repos: ["https://github.com/org/repo"], suggestedTopics: ["agents"], suggestedTags: ["setup"] },
+        profileId: "deep-research-default",
+        maxAttempts: 1,
+      }).job;
+    };
+    const first = enqueueGenerate();
+    const second = enqueueGenerate();
+    const slugs = new Map([[first.id, "parallel-a"], [second.id, "parallel-b"]]);
+    mockGenerateSlug = (jobId) => slugs.get(jobId) ?? "parallel-x";
+    const claimedA = queue.claimNext("pool-worker")!;
+    const claimedB = queue.claimNext("pool-worker")!;
+    await expect(Promise.all([runJob(claimedA, queue, state), runJob(claimedB, queue, state)])).resolves.toEqual([true, true]);
+    expect(maxActiveMockJobs).toBe(2);
+    expect(existsSync(join(root, "content", "articles", "parallel-a", "index.md"))).toBe(true);
+    expect(existsSync(join(root, "content", "articles", "parallel-b", "index.md"))).toBe(true);
+    expect(readdirSync(join(root, "content", "articles")).filter((name) => name.startsWith(".publish-"))).toEqual([]);
+    const hits = state.ftsLookup("自动生成").map((hit) => hit.entityId);
+    expect(hits).toEqual(expect.arrayContaining(["parallel-a", "parallel-b"]));
+  });
+
+  it("serializes same-slug generate_article publishes so exactly one job wins", async () => {
+    mockDelayMs = 80;
+    mockGenerateSlug = () => "colliding-slug";
+    const { state, queue } = stores();
+    const prompt = "整体架构与关键技术实现；系统架构总图；选型与排障分开画决策图";
+    const enqueueGenerate = () => {
+      const topic = state.createTopic({ title: "org/repo", prompt, profileId: "deep-research-default" });
+      return queue.enqueueJob({
+        type: "generate_article",
+        payload: { topicId: topic.id, title: "org/repo", prompt, repos: ["https://github.com/org/repo"], suggestedTopics: ["agents"], suggestedTags: ["setup"] },
+        profileId: "deep-research-default",
+        maxAttempts: 1,
+      }).job;
+    };
+    const first = enqueueGenerate();
+    const second = enqueueGenerate();
+    const claimedA = queue.claimNext("pool-worker")!;
+    const claimedB = queue.claimNext("pool-worker")!;
+    const results = await Promise.all([runJob(claimedA, queue, state), runJob(claimedB, queue, state)]);
+    expect(results.filter(Boolean)).toHaveLength(1);
+    const finalStates = [queue.getJob(first.id)!, queue.getJob(second.id)!];
+    expect(finalStates.filter((job) => job.status === "done")).toHaveLength(1);
+    expect(finalStates.filter((job) => job.status === "failed")).toHaveLength(1);
+    expect(finalStates.find((job) => job.status === "failed")?.error).toContain("已存在");
+    expect(existsSync(join(root, "content", "articles", "colliding-slug", "index.md"))).toBe(true);
+    expect(readdirSync(join(root, "content", "articles")).filter((name) => name.startsWith(".publish-"))).toEqual([]);
+    expect(state.ftsLookup("自动生成").filter((hit) => hit.entityId === "colliding-slug")).toHaveLength(1);
+  });
+
 });

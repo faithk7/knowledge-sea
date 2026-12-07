@@ -6,7 +6,7 @@ import { z } from "zod";
 import { articleSystemPrompt } from "../../harness/prompts";
 import { getHarnessAdapter } from "../../harness/registry";
 import { ArticleStore } from "../../store/articles";
-import { publishStagedArticle, taxonomySummary } from "../../store/publish";
+import { publishStagedArticle, taxonomySummary, withContentPublishLock } from "../../store/publish";
 import type { Taxonomy } from "../../content/schema";
 import type { JobHandler } from "../types";
 
@@ -103,9 +103,12 @@ export const generateArticleHandler: JobHandler<z.infer<typeof payloadSchema>, {
     if (ctx.signal.aborted) throw new Error("任务已取消或超时");
     const markdown = normalizeGeneratedMarkdown(result.outputText, payload, ctx.profile.id, taxonomy, result.citations ?? []);
     writeFileSync(join(staging, "index.md"), markdown);
-    const published = await publishStagedArticle(staging);
-    const articles = await new ArticleStore().listArticles();
-    ctx.state.syncSearchIndex(articles);
+    const published = await withContentPublishLock(async () => {
+      const published = await publishStagedArticle(staging);
+      const articles = await new ArticleStore().listArticles();
+      ctx.state.syncSearchIndex(articles);
+      return published;
+    });
     ctx.state.updateTopic(payload.topicId, { status: "done", resultSlug: published.slug, latestJobId: ctx.job.id });
     ctx.log("info", `文章已发布：/articles/${published.slug}/`);
     return { slug: published.slug, title: published.title };

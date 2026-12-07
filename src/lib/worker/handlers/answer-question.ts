@@ -1,8 +1,11 @@
+import { mkdirSync, rmSync } from "node:fs";
+import { join } from "node:path";
 import { z } from "zod";
 import { answerSystemPrompt } from "../../harness/prompts";
 import { getHarnessAdapter } from "../../harness/registry";
 import { buildQuestionContext } from "../../qa/context";
 import { ArticleStore } from "../../store/articles";
+import { withContentPublishLock } from "../../store/publish";
 import type { JobHandler } from "../types";
 
 const payloadSchema = z.object({ noteId: z.string().min(1) });
@@ -18,17 +21,25 @@ export const answerQuestionHandler: JobHandler<z.infer<typeof payloadSchema>, { 
     const replies = ctx.state.listReplies([note.id]);
     const context = buildQuestionContext({ article, note, replies, budgetChars: ctx.profile.contextBudgetChars });
     const adapter = getHarnessAdapter(ctx.profile.adapter);
-    const result = await adapter.run({
-      jobId: ctx.job.id,
-      jobType: ctx.job.type,
-      profile: ctx.profile,
-      systemPrompt: answerSystemPrompt,
-      userPrompt: context,
-      repos: article.source?.repos ?? [],
-      workingDir: process.cwd(),
-      signal: ctx.signal,
-      onLog: ctx.log,
-    });
+    const staging = join(process.cwd(), ".data", "staging", ctx.job.id);
+    rmSync(staging, { recursive: true, force: true });
+    mkdirSync(staging, { recursive: true });
+    let result: Awaited<ReturnType<typeof adapter.run>>;
+    try {
+      result = await adapter.run({
+        jobId: ctx.job.id,
+        jobType: ctx.job.type,
+        profile: ctx.profile,
+        systemPrompt: answerSystemPrompt,
+        userPrompt: context,
+        repos: article.source?.repos ?? [],
+        workingDir: staging,
+        signal: ctx.signal,
+        onLog: ctx.log,
+      });
+    } finally {
+      rmSync(staging, { recursive: true, force: true });
+    }
     if (ctx.signal.aborted) throw new Error("任务已取消或超时");
     const reply = ctx.state.addReply({
       noteId: note.id,
@@ -38,8 +49,10 @@ export const answerQuestionHandler: JobHandler<z.infer<typeof payloadSchema>, { 
       jobId: ctx.job.id,
     });
     ctx.state.updateNote(note.id, { status: "answered" });
-    const articles = await new ArticleStore().listArticles();
-    ctx.state.syncSearchIndex(articles);
+    await withContentPublishLock(async () => {
+      const articles = await new ArticleStore().listArticles();
+      ctx.state.syncSearchIndex(articles);
+    });
     return { replyId: reply.id };
   },
 };

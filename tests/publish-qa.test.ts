@@ -290,4 +290,140 @@ process.stdin.on("end", () => {
     expect(calls).toHaveBeenCalledTimes(4);
     expect(result.citations).toContainEqual({ label: "DeepWiki: org/repo", url: "https://deepwiki.com/org/repo", source: "deepwiki" });
   });
+  it("fetches multiple DeepWiki repos concurrently, preserves input order, and tolerates one failure", async () => {
+    process.env.KNOWLEDGE_SEA_BACKEND = "oneapi-http";
+    process.env.ONEAPI_COMATE_API_KEY = "test-key";
+    type FetchBody = {
+      id?: number;
+      method?: string;
+      params?: { name?: string; arguments?: { repoName?: string } };
+      messages?: Array<{ content?: string }>;
+    };
+    let activeWikiCalls = 0;
+    let maxActiveWikiCalls = 0;
+    const wikiCallsStarted: string[] = [];
+    const onLog = vi.fn();
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as FetchBody;
+      if (url.endsWith("/chat/completions")) {
+        const prompt = body.messages?.[1]?.content ?? "";
+        expect(prompt.indexOf("### org/slow")).toBeGreaterThanOrEqual(0);
+        expect(prompt.indexOf("### org/fast")).toBeGreaterThan(prompt.indexOf("### org/slow"));
+        expect(prompt).not.toContain("### org/broken");
+        return Response.json({ choices: [{ message: { content: "article" } }] });
+      }
+      if (body.method === "notifications/initialized") return new Response(null, { status: 202 });
+      if (body.method === "initialize") return Response.json({ id: body.id, result: {} });
+      if (body.method === "tools/call") {
+        const repo = body.params?.arguments?.repoName ?? "";
+        wikiCallsStarted.push(repo);
+        activeWikiCalls += 1;
+        maxActiveWikiCalls = Math.max(maxActiveWikiCalls, activeWikiCalls);
+        await new Promise((resolve) => setTimeout(resolve, repo === "org/slow" ? 80 : repo === "org/broken" ? 30 : 10));
+        activeWikiCalls -= 1;
+        if (repo === "org/broken") {
+          return Response.json({ id: body.id, result: { isError: true, content: [{ text: "broken wiki" }] } });
+        }
+        return Response.json({ id: body.id, result: { content: [{ text: `wiki-${repo}` }] } });
+      }
+      throw new Error(`unexpected fetch ${url}`);
+    }));
+    const result = await new DeepSeekHarnessAdapter().run({
+      jobId: "parallel-wiki",
+      jobType: "generate_article",
+      articleTitle: "并行仓库研究",
+      repos: ["https://github.com/org/slow", "https://github.com/org/broken", "https://github.com/org/fast"],
+      profile: getProfile("deep-research-default"),
+      systemPrompt: "写作技能",
+      userPrompt: "额外写作要求",
+      signal: new AbortController().signal,
+      onLog,
+    });
+    expect(result.outputText).toBe("article");
+    expect(maxActiveWikiCalls).toBe(3);
+    expect(wikiCallsStarted).toEqual(expect.arrayContaining(["org/slow", "org/broken", "org/fast"]));
+    expect((result.citations ?? []).filter((c) => c.source === "deepwiki")).toEqual([
+      { label: "DeepWiki: org/slow", url: "https://deepwiki.com/org/slow", source: "deepwiki" },
+      { label: "DeepWiki: org/fast", url: "https://deepwiki.com/org/fast", source: "deepwiki" },
+    ]);
+    expect(onLog).toHaveBeenCalledWith("warn", expect.stringContaining("org/broken"));
+  });
+
+  it("uses unique patch files for concurrent dsh processes and removes them afterwards", async () => {
+    const profile = getProfile("deep-research-default");
+    if (profile.backend.type !== "dsh") throw new Error("Expected dsh backend");
+    const binary = join(root, "dsh-patch-fixture.cjs");
+    const argsLog = join(root, "patch-args.txt");
+    process.env.DSH_PATCH_ARGS_LOG = argsLog;
+    writeFileSync(binary, `#!/usr/bin/env node
+const fs = require("node:fs");
+const patch = process.argv[process.argv.indexOf("--patch") + 1];
+fs.appendFileSync(process.env.DSH_PATCH_ARGS_LOG, patch + "\\n");
+process.stdin.resume();
+process.stdin.on("end", () => setTimeout(() => {
+  process.stdout.write(JSON.stringify({ type: "final", text: "ok" }) + "\\n");
+}, 20));`, { mode: 0o755 });
+    try {
+      const adapter = new DeepSeekHarnessAdapter();
+      const backend = { ...profile.backend, binary };
+      const run = (jobId: string) => adapter.run({
+        jobId,
+        jobType: "answer_question",
+        profile: { ...profile, backend },
+        systemPrompt: "sys",
+        userPrompt: "usr",
+        workingDir: root,
+        signal: new AbortController().signal,
+        onLog: () => {},
+      });
+      await expect(Promise.all([run("patch-a"), run("patch-b")])).resolves.toEqual([
+        expect.objectContaining({ outputText: "ok" }),
+        expect.objectContaining({ outputText: "ok" }),
+      ]);
+      const patchFiles = readFileSync(argsLog, "utf8").trim().split("\n").filter(Boolean);
+      expect(patchFiles).toHaveLength(2);
+      expect(new Set(patchFiles).size).toBe(2);
+      expect(patchFiles.some((file) => file.includes("patch-a"))).toBe(true);
+      expect(patchFiles.some((file) => file.includes("patch-b"))).toBe(true);
+      for (const file of patchFiles) expect(existsSync(file)).toBe(false);
+    } finally {
+      delete process.env.DSH_PATCH_ARGS_LOG;
+    }
+  });
+
+  it("aborts only the cancelled dsh process while a sibling process keeps running", async () => {
+    const profile = getProfile("deep-research-default");
+    if (profile.backend.type !== "dsh") throw new Error("Expected dsh backend");
+    const binary = join(root, "dsh-abort-fixture.cjs");
+    writeFileSync(binary, `#!/usr/bin/env node
+process.stdin.resume();
+process.stdin.on("end", () => setTimeout(() => {
+  process.stdout.write(JSON.stringify({ type: "final", text: "survivor" }) + "\\n");
+}, 150));`, { mode: 0o755 });
+    const adapter = new DeepSeekHarnessAdapter();
+    const backend = { ...profile.backend, binary };
+    const run = (jobId: string, signal: AbortSignal) => adapter.run({
+      jobId,
+      jobType: "answer_question",
+      profile: { ...profile, backend },
+      systemPrompt: "sys",
+      userPrompt: "usr",
+      workingDir: root,
+      signal,
+      onLog: () => {},
+    });
+    const cancelled = new AbortController();
+    const survivor = new AbortController();
+    const first = run("abort-a", cancelled.signal).then(
+      () => "completed",
+      (error: unknown) => error instanceof Error ? error.message : String(error),
+    );
+    const second = run("abort-b", survivor.signal);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    cancelled.abort();
+    const [firstResult, secondResult] = await Promise.all([first, second]);
+    expect(firstResult).toContain("任务已取消或超时");
+    expect(secondResult.outputText).toBe("survivor");
+  });
+
 });
