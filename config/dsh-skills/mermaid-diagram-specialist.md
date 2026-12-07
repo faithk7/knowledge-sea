@@ -10,5 +10,5 @@ description: 为 Knowledge Sea 技术文章绘制可读的 Mermaid 架构、时�
 - 跨组件交互优先用 `sequenceDiagram`。为每条独立链路单独画图，只保留必要参与者，标明调用与返回的方向。用 `alt` 表示分支，适用时用 `loop` 或 `par` 表示重复或并行。
 - 生命周期用 `stateDiagram-v2`，标出触发事件与起止状态。数据关系用 `erDiagram`，标明基数。
 - 每张 Mermaid 图用一行 `accTitle: 简短中文标题`。聚焦一条关系，尽量少于 12 个节点；用短而一致的标签、清晰的流向和必要的分组。复杂图拆成两张，避免在箭头上写整句说明。正文交代读图重点与结论，颜色和字体由站点统一设置。
-- 标签使用纯文本，需要换行时用 `<br/>`。用 Mermaid 字符实体写泛型，例如 `Observable#60;BaseEvent#62;`。省略 frontmatter、配置指令、点击和链接指令、其他 HTML 及外部图片或图标。
+- 标签使用纯文本，需要换行时用 `<br/>`。用 Mermaid 字符实体写泛型，例如 `Observable#60;BaseEvent#62;`。`sequenceDiagram` 消息文字可以直接写 `install(); ensure()` 这类代码片段，但不要把多条 Mermaid 语句用分号挤在同一行。省略 frontmatter、配置指令、点击和链接指令、其他 HTML 及外部图片或图标。
 - 发布前核对语法、方向、分支与来源。没有证据的关系不入图。
