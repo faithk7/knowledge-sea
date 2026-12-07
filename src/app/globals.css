@@ -27,7 +27,7 @@
   --info-fg: #255b84;
   --danger-bg: #f8e4df;
   --danger-fg: #9f3528;
-  --measure: 46rem;
+  --measure: 55rem;
   --article-sidebar: 0rem;
   --article-gap: 0rem;
   --font-sans: system-ui, -apple-system, "PingFang SC", "Noto Sans SC", "Microsoft YaHei", sans-serif;
@@ -487,7 +487,7 @@ article > header .chips { margin-top: .85rem; }
 }
 
 .prose {
-  max-width: 68ch;
+  max-width: 100%;
   margin-top: 1.6rem;
   overflow-wrap: break-word;
   line-height: 1.86;
