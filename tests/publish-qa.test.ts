@@ -427,14 +427,15 @@ process.stdin.on("end", () => setTimeout(() => {
     expect(secondResult.outputText).toBe("survivor");
   });
 
-  it("instructs generated articles to include concise, source-grounded code snippets", () => {
+  it("instructs generated articles to be visualization-heavy and paired with reproducible code snippets", () => {
     const prompt = articleSystemPrompt({
       topics: [{ id: "agents", label: "编程 Agent" }],
       tags: [{ id: "workflow", label: "工作流" }],
     });
-    expect(prompt).toContain("用精炼的代码片段讲清核心机制");
-    expect(prompt).toContain("5–25 行");
-    expect(prompt).toContain("源码路径与关键符号");
+    expect(prompt).toContain("以可视化为主、避免大段纯文字堆砌");
+    expect(prompt).toContain("stateDiagram-v2");
+    expect(prompt).toContain("可视化配可复现的核心代码片段");
+    expect(prompt).toContain("8–30 行");
     expect(prompt).toContain("严禁虚构不存在的 API");
   });
 

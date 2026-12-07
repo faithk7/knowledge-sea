@@ -93,7 +93,7 @@ export function ExploreView() {
           <summary>自定义研究选项</summary>
           <div className="research-options">
             <label>研究主题<input name="title" maxLength={160} placeholder="留空时使用仓库名称" /></label>
-            <label>研究要求<textarea name="prompt" rows={4} maxLength={20000} placeholder="留空时重点分析整体架构、核心链路与关键技术实现，配 Mermaid 图与精炼源码片段。" /></label>
+            <label>研究要求<textarea name="prompt" rows={4} maxLength={20000} placeholder="留空时以高密度 Mermaid 图解 + 可复现核心源码片段拆解架构、核心链路、状态边界与关键机制。" /></label>
             <label>Harness Profile<select name="profileId" defaultValue="deep-research-default">{profiles.map((p) => <option key={p.id} value={p.id}>{p.id} · {p.model}</option>)}</select></label>
             <fieldset><legend>建议主题分类</legend>{topicsTerms.map((t) => <label className="check" key={t.id}><input type="checkbox" name="suggestedTopics" value={t.id} />{t.label}</label>)}</fieldset>
             <fieldset><legend>建议标签</legend>{tagsTerms.map((t) => <label className="check" key={t.id}><input type="checkbox" name="suggestedTags" value={t.id} />{t.label}</label>)}</fieldset>
