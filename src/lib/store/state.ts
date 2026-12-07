@@ -343,6 +343,31 @@ export class StateStore {
     }
   }
 
+  /** 删除文章关联的本地状态；与文件移动分开，失败时可通过 .data/trash 恢复。 */
+  deleteArticleData(slug: string): void {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const noteIds = this.db
+        .prepare("SELECT id FROM notes WHERE slug = ?")
+        .all(slug)
+        .map((row) => String((row as Row).id));
+      this.db.prepare("DELETE FROM stars WHERE slug = ?").run(slug);
+      if (noteIds.length > 0) {
+        const marks = noteIds.map(() => "?").join(", ");
+        this.db.prepare(`DELETE FROM note_replies WHERE note_id IN (${marks})`).run(...noteIds);
+        this.db.prepare(`DELETE FROM search_fts WHERE entity_type = 'note' AND entity_id IN (${marks})`).run(...noteIds);
+      }
+      this.db.prepare("DELETE FROM notes WHERE slug = ?").run(slug);
+      this.db.prepare("DELETE FROM search_fts WHERE entity_type = 'article' AND entity_id = ?").run(slug);
+      this.db.prepare("UPDATE topics SET result_slug = NULL, updated_at = ? WHERE result_slug = ?").run(now(), slug);
+      this.db.exec("COMMIT");
+      StateStore.indexFingerprints.delete(this.db);
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
   ftsLookup(query: string): Array<{ entityType: string; entityId: string }> {
     const match = ftsMatchQuery(query);
     if (!match) return [];

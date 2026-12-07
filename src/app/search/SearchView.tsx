@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useEffect, useState } from "react";
 import { ArticleCard } from "../../components/ArticleCard";
+import { ARTICLE_DELETED_EVENT } from "../../components/DeleteArticleButton";
 import { SearchForm } from "../../components/SearchForm";
 import type { ArticleMeta } from "../../lib/meta";
 import { parseQuery, searchArticles, toSearchString } from "../../lib/search";
@@ -16,6 +17,7 @@ export function SearchView({ index, topics, tags }: { index: ArticleMeta[]; topi
   const query = parseQuery(new URLSearchParams(params.toString()));
   const fallback = searchArticles(index, query);
   const [server, setServer] = useState<ServerResult | null>(null);
+  const [refreshIndex, setRefreshIndex] = useState(0);
   const local = process.env.NEXT_PUBLIC_LOCAL_SERVICE === "1";
   const result = local && server ? server : fallback;
   const { items, total, page, pageCount } = result;
@@ -31,6 +33,12 @@ export function SearchView({ index, topics, tags }: { index: ArticleMeta[]; topi
   const href = (p: number) => `/search/${toSearchString({ ...query, page: p })}`;
 
   useEffect(() => {
+    const onDeleted = () => setRefreshIndex((value) => value + 1);
+    window.addEventListener(ARTICLE_DELETED_EVENT, onDeleted);
+    return () => window.removeEventListener(ARTICLE_DELETED_EVENT, onDeleted);
+  }, []);
+
+  useEffect(() => {
     if (!local) return;
     const controller = new AbortController();
     setServer(null);
@@ -39,7 +47,7 @@ export function SearchView({ index, topics, tags }: { index: ArticleMeta[]; topi
       .then(setServer)
       .catch(() => {});
     return () => controller.abort();
-  }, [params.toString(), local]);
+  }, [params.toString(), local, refreshIndex]);
 
   return (
     <>

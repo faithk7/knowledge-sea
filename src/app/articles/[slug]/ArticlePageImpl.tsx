@@ -8,6 +8,7 @@ import { relatedTo } from "../../../lib/recommend";
 import { getSite, labelMap } from "../../../lib/site";
 import { ArticleWorkbench } from "../../../components/ArticleWorkbench";
 import { StarButton } from "../../../components/StarButton";
+import { DeleteArticleButton } from "../../../components/DeleteArticleButton";
 
 
 export type ArticleParams = { params: Promise<{ slug: string }> };
@@ -69,6 +70,7 @@ export async function ArticlePageImpl({ params, starredSlugs }: ArticleParams & 
             {article.source?.repos?.length ? <> · 仓库：{article.source.repos.map((repo) => <a key={repo} href={repo}>{repo.replace(/^https?:\/\//, "")}</a>)}</> : null}
             {article.source?.references?.length ? <> · 参考来源 {article.source.references.length} 个</> : null}
             {" · "}<StarButton slug={article.slug} initial={starredSlugs?.has(article.slug) ?? false} />
+            {" · "}<DeleteArticleButton slug={article.slug} title={article.title} redirectTo="/search/" />
           </p>
           <ul className="chips" aria-label="主题与标签">
             {[
