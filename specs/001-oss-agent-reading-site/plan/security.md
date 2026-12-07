@@ -8,11 +8,21 @@ HTML 使用 allowlist 清理：禁止事件属性、脚本、危险 URL scheme�
 
 ## 认证与请求
 
-Auth.js cookie 使用 Secure、HttpOnly、SameSite=Lax；浏览器业务 POST 检查 CSRF token 与可信 Origin（服务端支付通知使用通道签名认证，不要求浏览器 CSRF token）。magic-link 短期、单次、哈希存储；登录失败和兑换失败使用不枚举账户的文案。账户按 IP 和用户限流；仅信任显式配置的反向代理，IP 规范化后用可轮换 HMAC 存储，不记录原始 IP。
+Auth.js cookie 使用 Secure、HttpOnly、SameSite=Lax；浏览器业务 POST 检查 CSRF token 与可信 Origin（服务端支付通知使用通道签名认证，不要求浏览器 CSRF token）。magic-link 短期、单次、哈希存储；登录失败使用不枚举账户的文案。账户按 IP 和用户限流；仅信任显式配置的反向代理，IP 规范化后用可轮换 HMAC 存储，不记录原始 IP。兑换码延后，不创建公开兑换端点。
 
 ## 付费内容边界
 
 付费 HTML 不进入静态构建产物、公共缓存、CDN、客户端 props、RSC 非必要序列化对象、错误页、日志或 analytics。包含 preview/body 分支的整篇文章路由统一动态渲染并 `private, no-store`，不依赖 `Vary: Cookie` 或 CDN 缓存键来隔离用户。数据库错误、缺失会话和未知媒体均 fail closed；正文先授权后读取 `article_bodies`。设置 CSP、HSTS、Referrer-Policy、X-Content-Type-Options、frame-ancestors。
+
+## 防批量搬运
+
+网站不能阻止有权用户复制其已经看到的内容，因此 MVP 只承诺降低自动化批量下载的速度和规模，不承诺 DRM 式防复制。
+
+- 不提供批量正文、Markdown、完整 JSON、ZIP 或下载接口；搜索、推荐和列表响应只有元数据。付费链接关闭框架预取，避免用户尚未主动打开时就获取正文。
+- 在每个付费文章／媒体请求上重新校验权益；付费响应 `private, no-store`，并从 CDN、静态包和共享缓存排除。
+- 除普通请求限流外，用 Postgres 短期 bucket 按账户和轮换 HMAC IP 记录窗口内不同付费文章数与异常并发。bucket 到期清理，不保存正文或原始 IP，也不引入 Redis。
+- 超过可调门槛时返回 `429` 与 `Retry-After`；只有重复异常才触发重新登录、无障碍挑战或管理员撤销，并留下脱敏审计事件。阈值先软启动，依据脱敏指标调整，不能以固定日配额误伤正常读者。
+- `robots.txt`、客户端加密、JS 混淆、禁用复制／右键和单独签名 URL 都不是安全边界。读者归属标记属于后续的追责手段，必须透明披露且不能替代授权校验。
 
 ## 管理与隐私
 
@@ -20,7 +30,7 @@ Auth.js cookie 使用 Secure、HttpOnly、SameSite=Lax；浏览器业务 POST �
 
 ## 安全测试
 
-覆盖 sanitizer 回归、SVG/Mermaid、CSRF、会话固定、代理 IP、路径穿越、RSC/缓存泄漏、错误路径、媒体跨文章访问、webhook 重放和密钥泄露扫描。
+覆盖 sanitizer 回归、SVG/Mermaid、CSRF、会话固定、代理 IP、路径穿越、RSC/缓存泄漏、错误路径、媒体跨文章访问、webhook 重放、批量导出缺失、付费链接预取关闭、breadth bucket 超限和密钥泄露扫描。
 
 ## 微信与支付宝接入边界
 

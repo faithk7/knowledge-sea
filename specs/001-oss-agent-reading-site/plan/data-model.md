@@ -30,7 +30,7 @@
 
 ## 权益事务与读取
 
-兑换、支付授予、撤销都使用事务：锁定用户行及相关授予，按 `(granted_at,id)` 升序折叠未撤销授予，`until := max(until, granted_at) + duration_days`，再写回 `users.access_until`。新授予的基线为 `max(transaction_timestamp(), current access_until)`。
+支付授予和撤销都使用事务：锁定用户行及相关授予，按 `(granted_at,id)` 升序折叠未撤销授予，`until := max(until, granted_at) + duration_days`，再写回 `users.access_until`。新授予的基线为 `max(transaction_timestamp(), current access_until)`。未来兑换码等来源必须复用同一事务和来源唯一约束，MVP 不创建兑换码表。
 
 所有正文访问调用同一个 `canReadPaidArticle(userId, articleId)`：在数据库中读取当前已提交的用户投影和文章状态；缺失会话、数据库错误、非 published 或投影不晚于当前时间均拒绝。投影是服务端数据库值，不从 session、RSC props 或客户端传入值读取。撤销提交后影响后续请求；已经在撤销提交前取得一致性快照的请求可以完成当前响应。
 

@@ -14,20 +14,6 @@
 
 技术方案：一个 Next.js App Router 应用、一个 PostgreSQL 数据库、一套负责同步／打标签／管理的 CLI。付费 HTML 不得打进客户端静态包。试读 HTML 与正文 HTML 在同步时分别生成，请求时按权限选择返回哪一份。
 
-## MVP 成功标准（概念验证门槛）
-
-MVP 的成功不是“把所有扩展接口都做完”，而是用一套可复现的最小部署证明核心读者闭环。以下标准全部满足后，才把 MVP 标记为成功；外部商户审核、备案或支付产品尚未完成时，只能标记为 POC 阻塞，不能宣称已上线。
-
-| 标准 | 可观察结果 | 最小证据 |
-| --- | --- | --- |
-| 内容可发布、可发现 | 站长用 `content:sync` 发布一组包含免费／付费、中文／英文文章的 fixture；文章库、标题搜索、主题／标签 AND 筛选和固定推荐均可用。任一源文件出错时，上一版有效发布保持不变。 | 一次干净数据库同步 + Playwright smoke test + 同步失败回滚记录 |
-| 付费边界成立 | 匿名或无权益用户只能收到摘要／试读；有有效权益的登录用户才能收到正文。正文不出现在 HTML、RSC、静态包、公共缓存或未授权媒体响应中；到期／撤销后立即回到试读。 | 匿名、无权益、有权益、到期和撤销五条访问测试；正文泄漏扫描 |
-| 身份与兑换闭环成立 | 桌面微信扫码登录能处理成功、取消、过期和 state／code 重放；登录不依赖邮箱。有效兑换码只授予一次，重复或并发兑换不会重复延长。 | 微信登录联调记录 + 真实 Postgres 并发测试 + 账户页到期时间 |
-| 国内桌面支付闭环成立 | 同一通行证 SKU 可选择微信 Native 或支付宝电脑网站支付；只接受服务端验签事件授予权益，通知重试／乱序／查单最终只产生一次授予。两个通道的金额、币种和时长一致。 | 两个通道各一条可用测试／受控小额实付链路、webhook 与查单记录；不能用成功回跳或兑换码替代 |
-| 轻量部署可运营 | 单个 Web 进程 + PostgreSQL + 仓库 CLI 即可启动、同步、运行 smoke test 和恢复；不依赖搜索集群、队列或 Redis。核心性能守住既定门槛：2k 篇文章搜索 warm p95 < 300ms，200 个 Markdown 无模型同步 < 30s。 | 可复现启动说明、健康／readiness 检查、备份恢复演练和基准报告 |
-
-未启用的移动支付、Stripe、GitHub、magic link 只需保留 adapter／contract fixture，不计入 MVP 成功率，也不应出现在收银台或增加首版运行依赖。
-
 ## 技术上下文
 
 **语言／版本**：TypeScript 5.x，Node.js 22，strict 模式。
@@ -60,15 +46,15 @@ MVP 的成功不是“把所有扩展接口都做完”，而是用一套可复�
 
 仓库里还没有 `.specify/memory/constitution.md`。下列门禁取自 `spec.md`，约束本计划。设计后再核： **通过**。
 
-| 门禁 | 规则 | 计划如何满足 |
-| --- | --- | --- |
-| G1 Markdown 权威 | Git 中的 Markdown 是唯一编辑源。自动标签与搜索数据独立存储。 | `content/articles/` 为源。数据库保存派生目录、HTML、标签。 |
-| G2 一应用一库一批处理 | 首版不加搜索集群、队列或向量库。 | Next.js + Postgres + CLI。 |
-| G3 服务端访问控制 | 每次受保护正文请求都重新校验权益。试读 ≠ 正文。 | 两列 HTML；RSC／数据层按授予记录分支。 |
-| G4 Agent 隔离 | 打标签离线执行，模型输入视为不可信，不得改发布／价格／正文。 | CLI 用 JSON schema 校验，写权限仅限标签相关表。 |
-| G5 权益记账 | 购买与兑换各自生成独立授予记录，只生效一次。从 `max(现在, 当前到期)` 起延长。撤销按剩余有效授予重算。 | `entitlement_grants` 用来源唯一键，并重算 `access_until`。 |
-| G6 简单 | 不做浏览器编辑器、评论、行为追踪推荐、全文／语义搜索、多商户分账。 | 见「明确不做」。 |
-| G7 先测钱相关路径 | 权限边界、支付幂等、兑换并发、搜索与打标签必须有自动化检查。上线前走可用测试环境与受控真实联调。 | 见本文测试计划。 |
+| 门禁             | 规则                                                       | 计划如何满足                                          |
+| -------------- | -------------------------------------------------------- | ----------------------------------------------- |
+| G1 Markdown 权威 | Git 中的 Markdown 是唯一编辑源。自动标签与搜索数据独立存储。                    | `content/articles/` 为源。数据库保存派生目录、HTML、标签。       |
+| G2 一应用一库一批处理   | 首版不加搜索集群、队列或向量库。                                         | Next.js + Postgres + CLI。                       |
+| G3 服务端访问控制     | 每次受保护正文请求都重新校验权益。试读 ≠ 正文。                                | 两列 HTML；RSC／数据层按授予记录分支。                         |
+| G4 Agent 隔离    | 打标签离线执行，模型输入视为不可信，不得改发布／价格／正文。                           | CLI 用 JSON schema 校验，写权限仅限标签相关表。                |
+| G5 权益记账        | 购买与兑换各自生成独立授予记录，只生效一次。从 `max(现在, 当前到期)` 起延长。撤销按剩余有效授予重算。 | `entitlement_grants` 用来源唯一键，并重算 `access_until`。 |
+| G6 简单          | 不做浏览器编辑器、评论、行为追踪推荐、全文／语义搜索、多商户分账。                        | 见「明确不做」。                                        |
+| G7 先测钱相关路径     | 权限边界、支付幂等、兑换并发、搜索与打标签必须有自动化检查。上线前走可用测试环境与受控真实联调。         | 见本文测试计划。                                        |
 
 用户最新需求明确要求微信登录、微信支付和支付宝，同时强调 MVP 与概念验证。核心验收因此收敛为桌面微信扫码登录、微信 Native 和支付宝电脑网站支付；移动场景、Stripe、GitHub 与 magic link 通过端口／适配器保持兼容，但不与核心 MVP 同时展开。仍保持单一 SKU、单应用和同一套权益账本，不增加分账或订阅计费。
 
@@ -173,11 +159,11 @@ MVP 的成功不是“把所有扩展接口都做完”，而是用一套可复�
 
 ## CDN 与缓存分层
 
-| 内容 | CDN 策略 |
-| --- | --- |
-| `/_next/static/*` 构建产物（构建不含付费正文） | 长缓存 immutable，按构建 hash 寻址 |
-| `/media/public/*` 公开媒体 | 长缓存 immutable，按内容 hash 寻址，无需失效 |
-| 公开 HTML（文章库、搜索、匿名试读页） | v1 源站动态直出，CDN 不缓存 HTML；后续可评估匿名缓存键 |
+| 内容                                                       | CDN 策略                                                    |
+| -------------------------------------------------------- | --------------------------------------------------------- |
+| `/_next/static/*` 构建产物（构建不含付费正文）                         | 长缓存 immutable，按构建 hash 寻址                                 |
+| `/media/public/*` 公开媒体                                   | 长缓存 immutable，按内容 hash 寻址，无需失效                            |
+| 公开 HTML（文章库、搜索、匿名试读页）                                    | v1 源站动态直出，CDN 不缓存 HTML；后续可评估匿名缓存键                         |
 | 付费响应（有权益正文视图、`/media/paid/{articleId}/*`、账户、收银台、webhook） | 绝不缓存：源站 `Cache-Control: private, no-store`，CDN 规则显式绕过，仅透传 |
 
 - 托管形态：生产环境用国内云厂商 CDN（加速域名需 ICP 备案，备案完成后启用），回源到应用或对象存储；公开媒体 CDN 化只换 `MediaStore` 实现，`article_media` 引用契约不变。付费媒体即使迁对象存储，也走鉴权代理，不进公共 CDN 缓存。Cloudflare 中国网络需 ICP 备案与企业合作，不采用。
@@ -280,20 +266,20 @@ compose.yml                           # postgres:16
 
 权威源是 git，不是 Postgres，也不是对象存储。站长改文章、换图、改示意图，都是改仓库里的文件，然后跑 `pnpm content:sync`。
 
-| 东西 | 放哪 | 不放哪 |
-| --- | --- | --- |
-| 文章 Markdown | `content/articles/<slug>/index.md` | 不进 Postgres，不进对象存储 |
-| 配图、截图、PNG／WebP | 同目录 `assets/` | 不进 `bytea`，不进 `public/` |
-| 已导出的架构图 SVG | 同目录 `assets/` | 同上 |
-| Mermaid 源 | 写在 `index.md` 的围栏代码块里 | 不另存一份、不变成库字段 |
-| 同步生成的试读／正文 HTML | Postgres `articles.preview_html` / `article_bodies.body_html` | 不回写 git |
-| 媒体引用（文章、源路径、hash、scope） | Postgres `article_media`；对象索引在 `media_objects` | 只存元数据 |
+| 东西                      | 放哪                                                            | 不放哪                     |
+| ----------------------- | ------------------------------------------------------------- | ----------------------- |
+| 文章 Markdown             | `content/articles/<slug>/index.md`                            | 不进 Postgres，不进对象存储      |
+| 配图、截图、PNG／WebP          | 同目录 `assets/`                                                 | 不进 `bytea`，不进 `public/` |
+| 已导出的架构图 SVG             | 同目录 `assets/`                                                 | 同上                      |
+| Mermaid 源               | 写在 `index.md` 的围栏代码块里                                         | 不另存一份、不变成库字段            |
+| 同步生成的试读／正文 HTML         | Postgres `articles.preview_html` / `article_bodies.body_html` | 不回写 git                 |
+| 媒体引用（文章、源路径、hash、scope） | Postgres `article_media`；对象索引在 `media_objects`                | 只存元数据                   |
 
 一篇文章一个目录，避免扁平 `content/articles/*.md` 把几十张图堆在同一层。旧的单文件写法不同步进库。
 
 Markdown 里只允许相对引用：
 
-````md
+```md
 ![安装界面](./assets/setup.png)
 
 ```mermaid
@@ -301,7 +287,7 @@ flowchart LR
   A[Markdown] --> B[sync]
   B --> C[Postgres]
 ```
-````
+```
 
 同步时做三件事：
 
@@ -519,6 +505,7 @@ flowchart LR
 - 限额走环境变量。超限返回 429 + `Retry-After`。
 
 从规格抽出的校验：
+
 - front matter 必填：不可变 `id`、`slug`、`title`、`summary`、`topics`、`language`、`status`、`access`。
 - 发布必须有 `published_at`。
 - `published_at` 不得晚于同步时间；MVP 不做定时发布。
@@ -527,6 +514,7 @@ flowchart LR
 - 内容扫描拒绝符号链接、路径穿越和 content root 之外的资源。
 
 状态机：
+
 - 文章：`draft → published → archived`。完整扫描后磁盘上已发布文件消失，则退出公开目录。
 - 订单：`pending → paid | failed | canceled`，`paid` 不回退；本地过期／取消后收到真实验签成功事件仍需核对并授予一次，再告警人工处理；首版无退款流程。
 - 兑换码：`unused → used | disabled`。`used` 是终态；管理员撤销的是对应*授予*，那是另一项操作。
@@ -566,6 +554,7 @@ flowchart LR
 ## 读者侧试读规则
 
 付费文章且没有有效授予时：
+
 1. 始终展示 `summary`。
 2. 在标明「试读」的区域展示 `preview_html`。
 3. 展示不泄正文的「你将获得什么」：主题、可选适用读者、预计阅读时长、截断点之后的章节标题。
@@ -576,6 +565,7 @@ flowchart LR
 ## 搜索与推荐（v1 规则）
 
 搜索：
+
 - 去掉首尾空白，标题大小写不敏感子串匹配。不依赖空格分词（中文标题按原文子串即可）。
 - 主题／标签用规范化词表 id 精确匹配。多标签 AND。界面文案写明 AND。
 - 排序：`published_at` 降序，再 `slug` 升序。
@@ -583,25 +573,27 @@ flowchart LR
 - `q` 最长 80，标签最多 5 个，每页 20 条。
 
 推荐：
+
 - 首页：`recommended=true` 优先，再用最新补足，最多 6 篇。
 - 文章页：有效 `related` slug 优先，再按重合数然后 `published_at` 补足，最多 4 篇。
 - 排除自身、重复、未发布。可以出现付费文章，但必须打标。
 
 ## 限流（初始环境变量）
 
-| 路由 | IP | 账户 |
-| --- | --- | --- |
-| `GET /articles/*` | 5 分钟 60 次 | 5 分钟 120 次 |
-| `GET /search` | 5 分钟 30 次 | 5 分钟 60 次 |
-| 认证 | 15 分钟 20 次 | 无 |
-| 兑换 | 15 分钟 10 次 | 15 分钟 5 次 |
-| 创建收银台 | 15 分钟 10 次 | 15 分钟 5 次 |
+| 路由                | IP         | 账户         |
+| ----------------- | ---------- | ---------- |
+| `GET /articles/*` | 5 分钟 60 次  | 5 分钟 120 次 |
+| `GET /search`     | 5 分钟 30 次  | 5 分钟 60 次  |
+| 认证                | 15 分钟 20 次 | 无          |
+| 兑换                | 15 分钟 10 次 | 15 分钟 5 次  |
+| 创建收银台             | 15 分钟 10 次 | 15 分钟 5 次  |
 
 看脱敏后的 429 日志再调。只有实际滥用才加边缘验证；表单必须保持键盘可操作。webhook 路由不适用普通 IP 限流——必须允许支付服务商重试；门槛是验签，签名失败率异常时告警。
 
 ## 测试计划
 
 主路径：
+
 1. 有效已发布 Markdown 同步后出现在文章库；免费正文能渲染。
 2. 中英文标题子串搜索都可用；URL 往返能还原筛选。
 3. 精选与相关阅读顺序符合规格。
@@ -609,6 +601,7 @@ flowchart LR
 5. 金额正确且验签通过的 各通道订单成功事件只授予一次。
 
 错误／边界：
+
 - front matter 无效：CLI 给出可操作错误；最近一次有效已发布行保留。
 - 不完整扫描不删除目录。
 - 草稿／已归档对有权益用户也 404。
@@ -651,23 +644,23 @@ Auth.js、微信扫码登录、账户、试读区 + CTA、权益授予、一次�
 
 ## 实现前需要的密钥与账号
 
-| 名称 | 用途 |
-| --- | --- |
-| `DATABASE_URL` | Postgres |
-| `AUTH_SECRET` | Auth.js 会话 |
-| `AUTH_GITHUB_ID`／`AUTH_GITHUB_SECRET` | GitHub 登录 |
-| `RESEND_API_KEY`／`EMAIL_FROM` | magic link |
-| `STRIPE_SECRET_KEY`／`STRIPE_WEBHOOK_SECRET`／`STRIPE_PRICE_ID`／`STRIPE_MODE`（`test`｜`live`） | Stripe 扩展；MVP 不要求配置 |
-| `PASS_CNY_AMOUNT_MINOR`／`STRIPE_PASS_AMOUNT_MINOR`／`STRIPE_PASS_CURRENCY`／`PASS_DURATION_DAYS` | 单一 SKU，分通道服务端价格 |
-| `WECHAT_LOGIN_APP_ID`／`WECHAT_LOGIN_APP_SECRET` | 网站扫码登录 |
+| 名称                                                                                                                                                                           | 用途                            |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------- |
+| `DATABASE_URL`                                                                                                                                                               | Postgres                      |
+| `AUTH_SECRET`                                                                                                                                                                | Auth.js 会话                    |
+| `AUTH_GITHUB_ID`／`AUTH_GITHUB_SECRET`                                                                                                                                        | GitHub 登录                     |
+| `RESEND_API_KEY`／`EMAIL_FROM`                                                                                                                                                | magic link                    |
+| `STRIPE_SECRET_KEY`／`STRIPE_WEBHOOK_SECRET`／`STRIPE_PRICE_ID`／`STRIPE_MODE`（`test`｜`live`）                                                                                   | Stripe 扩展；MVP 不要求配置           |
+| `PASS_CNY_AMOUNT_MINOR`／`STRIPE_PASS_AMOUNT_MINOR`／`STRIPE_PASS_CURRENCY`／`PASS_DURATION_DAYS`                                                                               | 单一 SKU，分通道服务端价格               |
+| `WECHAT_LOGIN_APP_ID`／`WECHAT_LOGIN_APP_SECRET`                                                                                                                              | 网站扫码登录                        |
 | `WECHAT_PAY_APP_ID`／`WECHAT_PAY_MCH_ID`／`WECHAT_PAY_API_V3_KEY`／`WECHAT_PAY_PRIVATE_KEY_PATH`／`WECHAT_PAY_SERIAL_NO`／`WECHAT_PAY_PUBLIC_KEY_ID`／`WECHAT_PAY_PUBLIC_KEY_PATH` | 微信支付签名、验签及通知解密；平台证书模式由适配器另行配置 |
-| `ALIPAY_APP_ID`／`ALIPAY_PRIVATE_KEY_PATH`／`ALIPAY_PUBLIC_KEY_PATH`／`ALIPAY_GATEWAY` | 支付宝 RSA2 模式；如选择证书模式，单独配置证书链 |
-| `APP_BASE_URL`／`PAYMENT_PROVIDERS_ENABLED`／`WECHAT_LOGIN_ENABLED` | 固定回调地址来源、支付与登录独立开关 |
-| `PUBLIC_INDEXING` | 公开页收录开关，默认关（决策 7） |
-| `PREVIEW_MAX_WEIGHTED_CHARS` | 试读绝对上限，默认 6000；同步时强制 |
-| `RATE_LIMIT_*` | 各路由 IP／账户限额（见限流表） |
-| `TAGGER_BASE_URL`／`TAGGER_API_KEY`／`TAGGER_MODEL`／`TAGGER_EGRESS_MODE`／`TAGGER_ALLOWED_HOSTS` | 离线打标签；默认只发送标题、摘要和试读 |
-| `ADMIN_USER_IDS` | 引导管理员 |
+| `ALIPAY_APP_ID`／`ALIPAY_PRIVATE_KEY_PATH`／`ALIPAY_PUBLIC_KEY_PATH`／`ALIPAY_GATEWAY`                                                                                          | 支付宝 RSA2 模式；如选择证书模式，单独配置证书链   |
+| `APP_BASE_URL`／`PAYMENT_PROVIDERS_ENABLED`／`WECHAT_LOGIN_ENABLED`                                                                                                            | 固定回调地址来源、支付与登录独立开关            |
+| `PUBLIC_INDEXING`                                                                                                                                                            | 公开页收录开关，默认关（决策 7）             |
+| `PREVIEW_MAX_WEIGHTED_CHARS`                                                                                                                                                 | 试读绝对上限，默认 6000；同步时强制          |
+| `RATE_LIMIT_*`                                                                                                                                                               | 各路由 IP／账户限额（见限流表）             |
+| `TAGGER_BASE_URL`／`TAGGER_API_KEY`／`TAGGER_MODEL`／`TAGGER_EGRESS_MODE`／`TAGGER_ALLOWED_HOSTS`                                                                                | 离线打标签；默认只发送标题、摘要和试读           |
+| `ADMIN_USER_IDS`                                                                                                                                                             | 引导管理员                         |
 
 MVP 启用微信支付、支付宝两个国内桌面场景；Stripe 与移动支付保留 provider／scene 接口，未通过准入与真实联调前不展示，不增加其他通道或分账。
 
@@ -694,16 +687,16 @@ Auth.js 没有官方微信 provider：网站扫码登录需要自定义 provider
 
 ## 明确推迟的未知项
 
-| 事项 | 为何推迟 | 负责人 |
-| --- | --- | --- |
-| 通行证准确价格 | 运营事项，不是表结构。读环境变量。 | 阶段 4 前由站长定 |
-| ICP 备案（含支付／回调域名、CDN 加速域名） | 硬前提，需企业主体；微信支付／支付宝商户、回调域名、国内 CDN 均依赖 | 可行性阶段启动办理；备案完成前不公网上线 |
-| 微信网站应用与微信支付、支付宝产品开通 | 分别登记主体、域名、产品权限和审核状态，不能假设登录审核等于支付开通。 | 阶段 1 开始，阶段 3／4 前完成 |
-| Stripe 商户准入与打款资格 | 独立于国内支付，按当前平台规则确认。 | 启用 Stripe 前确认；不挡 MVP |
-| 是否打开 `PUBLIC_INDEXING` | 规格第 12 节上线决策。默认关。 | 上线时由站长定 |
-| 国内云厂商择一（阿里云/腾讯云） | 生产环境已定中国大陆云；厂商择一影响备案主体与资源开通 | 阶段 1 由站长定 |
-| Resend 邮件境内可达性 | magic link 是扩展 provider，在国内邮箱（QQ/163 等）的到达率待验证 | 启用 magic link 前验证 |
-| 试读篇数日限（按 IP／账户） | 防批量收割 30% 试读的后续手段；现默认不启用，滥用迹象出现时按观测数据再加 | 出现滥用时由站长定 |
+| 事项                        | 为何推迟                                           | 负责人                  |
+| ------------------------- | ---------------------------------------------- | -------------------- |
+| 通行证准确价格                   | 运营事项，不是表结构。读环境变量。                              | 阶段 4 前由站长定           |
+| ICP 备案（含支付／回调域名、CDN 加速域名） | 硬前提，需企业主体；微信支付／支付宝商户、回调域名、国内 CDN 均依赖           | 可行性阶段启动办理；备案完成前不公网上线 |
+| 微信网站应用与微信支付、支付宝产品开通       | 分别登记主体、域名、产品权限和审核状态，不能假设登录审核等于支付开通。            | 阶段 1 开始，阶段 3／4 前完成   |
+| Stripe 商户准入与打款资格          | 独立于国内支付，按当前平台规则确认。                             | 启用 Stripe 前确认；不挡 MVP |
+| 是否打开 `PUBLIC_INDEXING`    | 规格第 12 节上线决策。默认关。                              | 上线时由站长定              |
+| 国内云厂商择一（阿里云/腾讯云）          | 生产环境已定中国大陆云；厂商择一影响备案主体与资源开通                    | 阶段 1 由站长定            |
+| Resend 邮件境内可达性            | magic link 是扩展 provider，在国内邮箱（QQ/163 等）的到达率待验证 | 启用 magic link 前验证    |
+| 试读篇数日限（按 IP／账户）           | 防批量收割 30% 试读的后续手段；现默认不启用，滥用迹象出现时按观测数据再加        | 出现滥用时由站长定            |
 
 只有 ICP、MVP 微信登录／支付产品和生产存储方案挡住正式上线；其他扩展项不挡住内容、兑换码和核心访问控制 POC。
 
@@ -711,6 +704,6 @@ Auth.js 没有官方微信 provider：网站扫码登录需要自定义 provider
 
 > 用户明确扩展首版支付范围，原单通道限制不再适用。
 
-| 违规 | 为何需要 | 更简单方案被否的原因 |
-| --- | --- | --- |
+| 违规        | 为何需要                 | 更简单方案被否的原因                   |
+| --------- | -------------------- | ---------------------------- |
 | 原单支付服务商限制 | 用户要求微信支付与支付宝，同时保留国际卡 | 单通道不能覆盖已确认需求；统一适配器与权益账本限制复杂度 |

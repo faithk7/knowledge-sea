@@ -1,4 +1,4 @@
-# Knowledge Sea
+# knowledge-sea
 
 围绕开源软件与编程 Agent 的精选阅读网站。
 
