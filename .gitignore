@@ -11,6 +11,8 @@ node_modules/
 dist/
 build/
 .next/
+.next-build/
+.next-static/
 .nuxt/
 coverage/
 out/

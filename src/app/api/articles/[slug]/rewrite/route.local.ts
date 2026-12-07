@@ -29,8 +29,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ slu
     assertMutation(request);
     const { slug } = await params;
     const input = await parseJson(request, schema);
-    const article = await new ArticleStore().getArticle(slug);
-    if (!article) throw new ApiError(404, "文章不存在");
+    if (!new ArticleStore().hasPublishedArticle(slug)) throw new ApiError(404, "文章不存在或未发布");
     try {
       getProfile(input.profileId);
     } catch (error) {

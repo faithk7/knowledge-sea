@@ -10,24 +10,32 @@ export function renderArticleDiagrams(root: HTMLElement) {
     });
   if (blocks.length === 0) return;
 
-  const frame = document.createElement("iframe");
-  frame.className = "diagram-renderer";
-  frame.title = "Mermaid 图示渲染器";
-  frame.setAttribute("sandbox", "allow-scripts");
-  frame.setAttribute("aria-hidden", "true");
-  frame.tabIndex = -1;
   const library = `${location.origin}/media/mermaid.min.js`;
   const renderer = `${location.origin}/mermaid-renderer.js`;
-  frame.srcdoc = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src ${library} ${renderer}; style-src 'unsafe-inline'">
-    <script src="${library}"></script><script src="${renderer}"></script>`;
+  let frame: HTMLIFrameElement | undefined;
 
   const rendered = new Map<HTMLElement, HTMLImageElement>();
   let disposed = false;
+  let frameReady = false;
   let renderId = 0;
   let theme = documentTheme(window);
 
+  const createFrame = () => {
+    frame?.remove();
+    frameReady = false;
+    frame = document.createElement("iframe");
+    frame.className = "diagram-renderer";
+    frame.title = "Mermaid 图示渲染器";
+    frame.setAttribute("sandbox", "allow-scripts");
+    frame.setAttribute("aria-hidden", "true");
+    frame.tabIndex = -1;
+    frame.srcdoc = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src ${library} ${renderer}; style-src 'unsafe-inline'">
+      <script src="${library}"></script><script src="${renderer}"></script>`;
+    document.body.append(frame);
+  };
+
   const postRender = () => {
-    if (disposed || !frame.contentWindow) return;
+    if (disposed || !frameReady || !frame?.contentWindow) return;
     renderId += 1;
     frame.contentWindow.postMessage({
       sources: blocks.map(({ source }) => source),
@@ -38,8 +46,13 @@ export function renderArticleDiagrams(root: HTMLElement) {
   };
 
   const receive = async (event: MessageEvent) => {
-    if (event.source !== frame.contentWindow || event.origin !== "null") return;
-    const data = event.data as { renderId?: unknown; diagrams?: unknown };
+    if (!frame || event.source !== frame.contentWindow || event.origin !== "null") return;
+    const data = event.data as { type?: unknown; renderId?: unknown; diagrams?: unknown };
+    if (data.type === "mermaid-renderer-ready") {
+      frameReady = true;
+      postRender();
+      return;
+    }
     if (data.renderId !== renderId || !Array.isArray(data.diagrams)) return;
     const batch = renderId;
     for (const [index, { code, title }] of blocks.entries()) {
@@ -69,7 +82,7 @@ export function renderArticleDiagrams(root: HTMLElement) {
     const next = documentTheme(window);
     if (next === theme) return;
     theme = next;
-    postRender();
+    createFrame();
   };
 
   const media = window.matchMedia?.("(prefers-color-scheme: dark)");
@@ -78,8 +91,7 @@ export function renderArticleDiagrams(root: HTMLElement) {
   media?.addEventListener?.("change", themeChanged);
   window.addEventListener("message", receive);
   window.addEventListener(THEME_CHANGE_EVENT, themeChanged);
-  frame.addEventListener("load", postRender, { once: true });
-  document.body.append(frame);
+  createFrame();
 
   return () => {
     disposed = true;
@@ -87,7 +99,7 @@ export function renderArticleDiagrams(root: HTMLElement) {
     media?.removeEventListener?.("change", themeChanged);
     window.removeEventListener("message", receive);
     window.removeEventListener(THEME_CHANGE_EVENT, themeChanged);
-    frame.remove();
+    frame?.remove();
     for (const [code, image] of rendered) {
       code.hidden = false;
       code.parentElement?.removeAttribute("tabindex");

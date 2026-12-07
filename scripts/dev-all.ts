@@ -3,8 +3,9 @@ import { spawn, type ChildProcess } from "node:child_process";
 let shuttingDown = false;
 const detached = process.platform !== "win32";
 const procs = [
-  spawn("pnpm", ["dev:web"], { stdio: "inherit", detached }),
-  spawn("pnpm", ["worker"], { stdio: "inherit", detached }),
+  // Homebrew's pnpm shim is a shebang-less shell script; direct exec raises ENOEXEC.
+  spawn("pnpm dev:web", { stdio: "inherit", detached, shell: true }),
+  spawn("pnpm worker", { stdio: "inherit", detached, shell: true }),
 ];
 
 function killTree(proc: ChildProcess, signal: NodeJS.Signals): void {

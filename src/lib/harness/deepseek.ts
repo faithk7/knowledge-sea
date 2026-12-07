@@ -136,7 +136,7 @@ export function buildDshPatchYaml(
       },
     },
   );
-  if (jobType === "generate_article") {
+  if (jobType === "generate_article" || jobType === "rewrite_article") {
     entries.push({
       id: "skill-filesystem",
       config: { includeDefaultRoots: false, customSkillDirs: [join(process.cwd(), "config", "dsh-skills")] },

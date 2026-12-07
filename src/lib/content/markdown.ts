@@ -212,7 +212,7 @@ function transform(ctx: RenderContext) {
       }
       if (node.type === "code" && node.lang === "mermaid") {
         if (!prepareMermaid(node.value)) {
-          ctx.errors.push(`${at(node)}：Mermaid 只允许简短的 flowchart、sequenceDiagram、stateDiagram-v2 或 erDiagram，以及纯文本标签`);
+          ctx.errors.push(`${at(node)}：Mermaid 只允许简短的 flowchart、sequenceDiagram、stateDiagram-v2、erDiagram 或 classDiagram，以及纯文本标签`);
         }
         return;
       }

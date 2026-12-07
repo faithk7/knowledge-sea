@@ -13,9 +13,9 @@
     "worker": "tsx scripts/worker.ts",
     "reindex": "tsx scripts/reindex.ts",
     "export:notes": "tsx scripts/export-notes.ts",
-    "start": "next start -H 127.0.0.1",
-    "build": "tsx scripts/prepare.ts && next build",
-    "build:static": "tsx scripts/prepare.ts && STATIC_EXPORT=1 next build",
+    "start": "NEXT_BUILD_DIST=.next-build next start -H 127.0.0.1",
+    "build": "tsx scripts/prepare.ts && NEXT_BUILD_DIST=.next-build next build",
+    "build:static": "tsx scripts/prepare.ts && STATIC_EXPORT=1 NEXT_BUILD_DIST=.next-static next build",
     "preview": "tsx scripts/preview.ts",
     "test": "vitest run",
     "typecheck": "tsc --noEmit"

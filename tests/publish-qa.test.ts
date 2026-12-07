@@ -264,10 +264,12 @@ describe("configurable harness backends", () => {
     if (profile.backend.type !== "dsh") throw new Error("Expected dsh backend");
     const patch = parseYaml(buildDshPatchYaml(profile.backend, profile.model, true, "answer_question")) as Array<{ id: string }>;
     expect(patch.map((e) => e.id)).toEqual(["credentials", "agent-default-model", "llm-pi-ai"]);
-    expect(parseYaml(buildDshPatchYaml(profile.backend, profile.model, true, "generate_article"))).toEqual([
+    const withSkill = [
       ...patch,
       { id: "skill-filesystem", config: { includeDefaultRoots: false, customSkillDirs: [join(process.cwd(), "config", "dsh-skills")] } },
-    ]);
+    ];
+    expect(parseYaml(buildDshPatchYaml(profile.backend, profile.model, true, "generate_article"))).toEqual(withSkill);
+    expect(parseYaml(buildDshPatchYaml(profile.backend, profile.model, true, "rewrite_article"))).toEqual(withSkill);
 
     process.env.KNOWLEDGE_SEA_BACKEND = "oneapi-http";
     process.env.KNOWLEDGE_SEA_MODEL = "DeepSeek-V4.1-Flash";

@@ -331,8 +331,34 @@ describe("inline note editing and rewrite controls", () => {
     });
     const rewritePost = fetchMock.mock.calls.find(([url, init]) => String(url).includes("/api/articles/article/rewrite/") && init?.method === "POST");
     expect(rewritePost).toBeDefined();
+    expect(rewritePost?.[1]?.signal).toBeInstanceOf(AbortSignal);
     expect(JSON.parse(String(rewritePost?.[1]?.body))).toMatchObject({ instruction: "图解化密集段落", noteIds: [], useDeepWiki: true, markNotesResolved: false });
     expect(panel.textContent).toContain("正在改写本文…");
     expect(panel.querySelector('a[href="/queue/"]')).not.toBeNull();
+  });
+
+  it("clears rewrite busy state and surfaces a helpful timeout error", async () => {
+    const { container, fetchMock } = await renderWorkbenchWithNote();
+    const original = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).includes("/api/articles/article/rewrite/") && (init?.method ?? "GET") === "POST") {
+        const error = new Error("The operation timed out");
+        error.name = "TimeoutError";
+        throw error;
+      }
+      return original(input, init);
+    });
+    const panel = container.querySelector<HTMLElement>(".rewrite-panel")!;
+    await act(async () => {
+      [...panel.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "图解化密集段落")?.click();
+      await flush();
+    });
+    const submit = [...panel.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "提交改写任务")!;
+    await act(async () => {
+      submit.click();
+      await flush();
+    });
+    expect(panel.querySelector('p.error[role="alert"]')?.textContent).toBe("请求超时，请确认本地开发服务已重启并正常运行");
+    expect([...panel.querySelectorAll<HTMLButtonElement>("button")].some((button) => button.textContent === "提交中…")).toBe(false);
   });
 });

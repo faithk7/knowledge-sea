@@ -16,8 +16,15 @@ function noteExcerpt(note: Note): string {
   return note.body.replace(/\s+/g, " ").trim().slice(0, 40) || note.id;
 }
 
+const mutationTimeoutMessage = "请求超时，请确认本地开发服务已重启并正常运行";
+
 function errorMessage(error: unknown, fallback: string): string {
+  if ((error as { name?: string } | null)?.name === "TimeoutError") return mutationTimeoutMessage;
   return error instanceof Error ? error.message : fallback;
+}
+
+function mutationFetch(input: RequestInfo | URL, init: RequestInit = {}) {
+  return fetch(input, { ...init, signal: AbortSignal.timeout(15000) });
 }
 
 function highlightCommentary(note: Note): string {
@@ -474,7 +481,7 @@ export function ArticleWorkbench({ slug, html }: { slug: string; html: string })
   }, [bubble]);
 
   const postNote = async (noteKind: "note" | "question", noteBody: string, anchor: SelectionState) => {
-    const response = await fetch(`/api/articles/${encodeURIComponent(slug)}/notes/`, {
+    const response = await mutationFetch(`/api/articles/${encodeURIComponent(slug)}/notes/`, {
       method: "POST",
       headers: { "content-type": "application/json", "x-knowledge-sea-mutation": "1" },
       body: JSON.stringify({ kind: noteKind, body: noteBody, ...anchor }),
@@ -498,7 +505,7 @@ export function ArticleWorkbench({ slug, html }: { slug: string; html: string })
   };
 
   const ask = async (noteId: string) => {
-    const response = await fetch(`/api/notes/${encodeURIComponent(noteId)}/ask/`, { method: "POST", headers: { "x-knowledge-sea-mutation": "1" } });
+    const response = await mutationFetch(`/api/notes/${encodeURIComponent(noteId)}/ask/`, { method: "POST", headers: { "x-knowledge-sea-mutation": "1" } });
     if (!response.ok) throw new Error((await response.json()).error ?? "提问失败");
     await load();
   };
@@ -564,7 +571,7 @@ export function ArticleWorkbench({ slug, html }: { slug: string; html: string })
     if (!value || pendingNoteId === note.id) return;
     setPendingNoteId(note.id); setError(""); setStatus("");
     try {
-      const response = await fetch(`/api/notes/${encodeURIComponent(note.id)}/replies/`, {
+      const response = await mutationFetch(`/api/notes/${encodeURIComponent(note.id)}/replies/`, {
         method: "POST", headers: { "content-type": "application/json", "x-knowledge-sea-mutation": "1" }, body: JSON.stringify({ body: value }),
       });
       if (!response.ok) throw new Error((await response.json()).error ?? "追问失败");
@@ -656,7 +663,7 @@ export function ArticleWorkbench({ slug, html }: { slug: string; html: string })
     if (noteMutationId === note.id) return false;
     setNoteMutationId(note.id); setError(""); setStatus("");
     try {
-      const response = await fetch(`/api/notes/${encodeURIComponent(note.id)}/`, {
+      const response = await mutationFetch(`/api/notes/${encodeURIComponent(note.id)}/`, {
         method: "PATCH", headers: { "content-type": "application/json", "x-knowledge-sea-mutation": "1" }, body: JSON.stringify(patch),
       });
       const data = await response.json().catch(() => null) as { error?: string } | null;
@@ -717,7 +724,7 @@ export function ArticleWorkbench({ slug, html }: { slug: string; html: string })
     if (!window.confirm("删除这条笔记或整个问答线程？")) return;
     setError(""); setStatus("");
     try {
-      const response = await fetch(`/api/notes/${encodeURIComponent(note.id)}/`, { method: "DELETE", headers: { "x-knowledge-sea-mutation": "1" } });
+      const response = await mutationFetch(`/api/notes/${encodeURIComponent(note.id)}/`, { method: "DELETE", headers: { "x-knowledge-sea-mutation": "1" } });
       if (!response.ok && response.status !== 204) throw new Error((await response.json()).error ?? "删除失败");
       await load();
       setStatus("已删除笔记或问答线程");
@@ -726,7 +733,7 @@ export function ArticleWorkbench({ slug, html }: { slug: string; html: string })
   const promote = async (note: Note) => {
     setError(""); setStatus("");
     try {
-      const response = await fetch(`/api/notes/${encodeURIComponent(note.id)}/promote/`, { method: "POST", headers: { "x-knowledge-sea-mutation": "1" } });
+      const response = await mutationFetch(`/api/notes/${encodeURIComponent(note.id)}/promote/`, { method: "POST", headers: { "x-knowledge-sea-mutation": "1" } });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error ?? "升格失败");
       setStatus("已加入主题生成队列");
@@ -757,7 +764,7 @@ export function ArticleWorkbench({ slug, html }: { slug: string; html: string })
     if (rewriteBusy || (!rewriteInstruction.trim() && noteIds.length === 0)) return;
     setRewriteBusy(true); setRewriteError(""); setStatus("");
     try {
-      const response = await fetch(`/api/articles/${encodeURIComponent(slug)}/rewrite/`, {
+      const response = await mutationFetch(`/api/articles/${encodeURIComponent(slug)}/rewrite/`, {
         method: "POST",
         headers: { "content-type": "application/json", "x-knowledge-sea-mutation": "1" },
         body: JSON.stringify({

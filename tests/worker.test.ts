@@ -361,6 +361,30 @@ describe("worker handlers", () => {
     expect(state.ftsLookup("自动生成").filter((hit) => hit.entityId === "colliding-slug")).toHaveLength(1);
   });
 
+  it("accepts a rewrite without rendering or validating unrelated articles", async () => {
+    const { state, queue } = stores();
+    vi.spyOn(database, "getDb").mockReturnValue(state.db);
+    file("content/articles/broken-unrelated/index.md", `---
+slug: broken-unrelated
+title: 坏文章
+summary: 摘要
+topics: [ghost-topic]
+tags: []
+language: zh
+status: published
+access: free
+published_at: 2026-09-15
+---
+
+坏正文。
+`);
+    const started = performance.now();
+    const response = await submitRewrite("existing", { instruction: "补充图解", noteIds: [] });
+    expect(performance.now() - started).toBeLessThan(200);
+    expect(response.status).toBe(202);
+    expect(queue.listJobs()).toHaveLength(1);
+  });
+
   it("rejects a rewrite with neither an instruction nor valid notes", async () => {
     const { state, queue } = stores();
     vi.spyOn(database, "getDb").mockReturnValue(state.db);
