@@ -1,4 +1,5 @@
 import { mermaidTitle, prepareMermaid, MERMAID_MAX_SIZE } from "../lib/content/mermaid";
+import { documentTheme, THEME_CHANGE_EVENT } from "../lib/theme";
 
 export function renderArticleDiagrams(root: HTMLElement) {
   const blocks = [...root.querySelectorAll<HTMLElement>("pre > code.language-mermaid")]
@@ -21,11 +22,28 @@ export function renderArticleDiagrams(root: HTMLElement) {
     <script src="${library}"></script><script src="${renderer}"></script>`;
 
   const rendered = new Map<HTMLElement, HTMLImageElement>();
+  let disposed = false;
+  let renderId = 0;
+  let theme = documentTheme(window);
+
+  const postRender = () => {
+    if (disposed || !frame.contentWindow) return;
+    renderId += 1;
+    frame.contentWindow.postMessage({
+      sources: blocks.map(({ source }) => source),
+      maxSize: MERMAID_MAX_SIZE,
+      theme,
+      renderId,
+    }, "*");
+  };
+
   const receive = async (event: MessageEvent) => {
-    if (event.source !== frame.contentWindow || event.origin !== "null" || !Array.isArray(event.data)) return;
-    window.removeEventListener("message", receive);
+    if (event.source !== frame.contentWindow || event.origin !== "null") return;
+    const data = event.data as { renderId?: unknown; diagrams?: unknown };
+    if (data.renderId !== renderId || !Array.isArray(data.diagrams)) return;
+    const batch = renderId;
     for (const [index, { code, title }] of blocks.entries()) {
-      const svg: unknown = event.data[index];
+      const svg: unknown = data.diagrams[index];
       if (typeof svg !== "string") continue;
       const image = document.createElement("img");
       image.className = "article-diagram";
@@ -36,23 +54,39 @@ export function renderArticleDiagrams(root: HTMLElement) {
       } catch {
         continue;
       }
-      if (!frame.isConnected || !code.isConnected) return;
-      code.after(image);
+      if (disposed || batch !== renderId || !frame.isConnected || !code.isConnected) return;
+      const previous = rendered.get(code);
+      if (previous) previous.replaceWith(image);
+      else code.after(image);
+      rendered.set(code, image);
       code.hidden = true;
       const pre = code.parentElement!;
       if (pre.scrollWidth > pre.clientWidth) pre.tabIndex = 0;
-      rendered.set(code, image);
     }
-    frame.remove();
   };
+
+  const themeChanged = () => {
+    const next = documentTheme(window);
+    if (next === theme) return;
+    theme = next;
+    postRender();
+  };
+
+  const media = window.matchMedia?.("(prefers-color-scheme: dark)");
+  const observer = new MutationObserver(themeChanged);
+  observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+  media?.addEventListener?.("change", themeChanged);
   window.addEventListener("message", receive);
-  frame.addEventListener("load", () => frame.contentWindow?.postMessage({
-    sources: blocks.map(({ source }) => source), maxSize: MERMAID_MAX_SIZE,
-  }, "*"), { once: true });
+  window.addEventListener(THEME_CHANGE_EVENT, themeChanged);
+  frame.addEventListener("load", postRender, { once: true });
   document.body.append(frame);
 
   return () => {
+    disposed = true;
+    observer.disconnect();
+    media?.removeEventListener?.("change", themeChanged);
     window.removeEventListener("message", receive);
+    window.removeEventListener(THEME_CHANGE_EVENT, themeChanged);
     frame.remove();
     for (const [code, image] of rendered) {
       code.hidden = false;

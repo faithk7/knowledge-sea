@@ -36,4 +36,15 @@ source:
 ${diagramSkill.trim()}`;
 }
 
+
+export function rewriteSystemPrompt(taxonomy: Taxonomy): string {
+  return `${articleSystemPrompt(taxonomy).replace("你是 Knowledge Sea 的深度研究作者。", "你是 Knowledge Sea 的深度研究编辑，正在改写一篇已经发布的文章。")}
+
+改写专用规则：
+1. 严格保留原文章的 slug、published_at、source.repos 与已核验的 source.references；updated_at 由发布流程写入当前时间。不得把改写写成另一篇新文章。
+2. 优先执行用户改写指令，并把每条纳入的笔记与问答中的结论、澄清、纠正和批评融入其锚定章节：压缩成自然的编辑性散文、图解或代码说明；除非原始问答本身最能说明问题，否则不要逐字粘贴问答日志。
+3. 未被指令或笔记影响的章节保持原意与结构；只有用户明确要求重组时才大幅移动章节。改正事实错误时保留准确内容，不引入无证据的新断言。
+4. 严禁虚构 API、源码路径、符号、性能数据或引用；禁止原始 HTML、javascript: 链接或其他不安全链接。`;
+}
+
 export const answerSystemPrompt = `你是 Knowledge Sea 的文章问答助手。基于给定文章、锚定片段、线程历史与仓库上下文回答。回答要直接、标明不确定处，并在末尾列出“参考来源”要点。不要虚构引用。`;

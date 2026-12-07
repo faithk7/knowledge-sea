@@ -47,7 +47,11 @@ function assertStagingLayout(dir: string): void {
 }
 
 /** 校验暂存 Markdown 后原子移入 content/articles；失败时正式文章库不变。 */
-export async function publishStagedArticle(stagingDir: string, root = process.cwd()): Promise<{ slug: string; title: string; assets: Asset[] }> {
+export async function publishStagedArticle(
+  stagingDir: string,
+  root = process.cwd(),
+  options: { overwriteSlug?: string; revisionId?: string } = {},
+): Promise<{ slug: string; title: string; assets: Asset[]; backupPath?: string }> {
   const indexFile = join(stagingDir, "index.md");
   if (!existsSync(indexFile)) throw new Error("暂存目录缺少 index.md");
   assertNoSymlinks(stagingDir);
@@ -68,9 +72,17 @@ export async function publishStagedArticle(stagingDir: string, root = process.cw
     throw new Error("生成文章必须是 status: published、access: free 且含 published_at");
   }
 
+  const overwrite = options.overwriteSlug !== undefined;
+  if (overwrite && fm.slug !== options.overwriteSlug) {
+    throw new Error(`暂存文章 slug「${fm.slug}」与改写目标「${options.overwriteSlug}」不一致`);
+  }
+
   const content = await loadContent(root);
   if (content.errors.length > 0) throw new Error(`现有内容库校验失败，拒绝发布：${content.errors.join("；")}`);
-  if (content.articles.some((a) => a.slug === fm.slug) || existsSync(join(root, "content", "articles", fm.slug))) {
+  const targetExists = content.articles.some((a) => a.slug === fm.slug) || existsSync(join(root, "content", "articles", fm.slug));
+  if (overwrite) {
+    if (!targetExists) throw new Error(`改写目标「${fm.slug}」不存在`);
+  } else if (targetExists) {
     throw new Error(`slug「${fm.slug}」已存在`);
   }
   const topics = new Set(content.taxonomy.topics.map((t) => t.id));
@@ -94,14 +106,49 @@ export async function publishStagedArticle(stagingDir: string, root = process.cw
   const tempTarget = join(articlesDir, `.publish-${fm.slug}-${randomUUID()}`);
   const finalTarget = join(articlesDir, fm.slug);
   mkdirSync(articlesDir, { recursive: true });
+  let backupPath: string | undefined;
+  if (overwrite) {
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+    const revision = options.revisionId ? `${stamp}-${options.revisionId.replace(/[^a-zA-Z0-9_-]/g, "")}` : stamp;
+    backupPath = join(root, ".data", "revisions", fm.slug, `${revision}.md`);
+    mkdirSync(join(root, ".data", "revisions", fm.slug), { recursive: true });
+    copyFileSync(join(finalTarget, "index.md"), backupPath);
+  }
   // 先复制内容寻址媒体；同名文件内容相同可安全覆盖。rename 仍是最后的发布动作。
   const mediaDir = join(root, "public", "media");
   mkdirSync(mediaDir, { recursive: true });
   for (const asset of assets) copyFileSync(asset.src, join(mediaDir, asset.name));
-  cpSync(stagingDir, tempTarget, { recursive: true });
-  renameSync(tempTarget, finalTarget);
+  try {
+    cpSync(stagingDir, tempTarget, { recursive: true });
+  } catch (error) {
+    rmSync(tempTarget, { recursive: true, force: true });
+    throw error;
+  }
+  if (!overwrite) {
+    try {
+      renameSync(tempTarget, finalTarget);
+    } catch (error) {
+      rmSync(tempTarget, { recursive: true, force: true });
+      throw error;
+    }
+  } else {
+    const swapBackup = join(articlesDir, `.rewrite-backup-${fm.slug}-${randomUUID()}`);
+    try {
+      renameSync(finalTarget, swapBackup);
+      try {
+        renameSync(tempTarget, finalTarget);
+      } catch (error) {
+        renameSync(swapBackup, finalTarget);
+        throw error;
+      }
+      rmSync(swapBackup, { recursive: true, force: true });
+    } catch (error) {
+      rmSync(tempTarget, { recursive: true, force: true });
+      throw error;
+    }
+  }
   rmSync(stagingDir, { recursive: true, force: true });
-  return { slug: fm.slug, title: fm.title, assets };
+  return { slug: fm.slug, title: fm.title, assets, backupPath };
 }
 
 export function taxonomySummary(root = process.cwd()) {

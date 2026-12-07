@@ -101,7 +101,7 @@ export async function runJob(job: Job, queue = new QueueStore(), state = new Sta
       log("error", `任务失败：${message}`);
       const latest = queue.getJob(job.id);
       if (latest?.status === "failed") syncJobSideEffects(state, job, "failed");
-      if (job.type === "generate_article") rmSync(join(process.cwd(), ".data", "staging", job.id), { recursive: true, force: true });
+      if (job.type === "generate_article" || job.type === "rewrite_article") rmSync(join(process.cwd(), ".data", "staging", job.id), { recursive: true, force: true });
     }
     return false;
   } finally {

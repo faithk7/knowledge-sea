@@ -2,8 +2,11 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { SiteNav } from "../components/SiteNav";
+import { ThemeToggle } from "../components/ThemeToggle";
 import { INDEXING_ENABLED } from "../lib/site";
 import "./globals.css";
+
+const themeInitScript = `try{var t=localStorage.getItem("knowledge-sea-theme"),d=document.documentElement;if(t==="light"||t==="dark"){d.dataset.theme=t;d.style.colorScheme=t}else{delete d.dataset.theme;d.style.colorScheme="light dark"}}catch(e){}`;
 
 export const metadata: Metadata = {
   title: { default: "Knowledge Sea", template: "%s · Knowledge Sea" },
@@ -13,12 +16,18 @@ export const metadata: Metadata = {
 
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
-    <html lang="zh-CN">
+    <html lang="zh-CN" suppressHydrationWarning>
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: themeInitScript }} />
+      </head>
       <body>
         <a href="#main" className="skip">跳到正文</a>
         <header className="site">
           <Link href="/" className="brand">Knowledge Sea</Link>
-          <SiteNav />
+          <div className="header-side">
+            <SiteNav />
+            <ThemeToggle />
+          </div>
         </header>
         <main id="main">{children}</main>
         <footer className="site">Knowledge Sea · 开源软件与编程 Agent 精选阅读</footer>

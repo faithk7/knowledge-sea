@@ -25,7 +25,8 @@ export async function GET(_request: Request, { params }: { params: Promise<{ slu
     const state = new StateStore();
     const notes = state.listNotes(slug);
     const replies = state.listReplies(notes.map((n) => n.id));
-    return Response.json({ notes, replies });
+    const article = await new ArticleStore().getArticle(slug);
+    return Response.json({ notes, replies, repos: article?.source?.repos ?? [] });
   } catch (error) { return jsonError(error); }
 }
 

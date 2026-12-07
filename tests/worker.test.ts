@@ -4,6 +4,7 @@ import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { POST as createTopic } from "../src/app/api/topics/route.local";
+import { POST as createRewrite } from "../src/app/api/articles/[slug]/rewrite/route.local";
 import * as database from "../src/lib/db";
 import { registerHarnessAdapter } from "../src/lib/harness/registry";
 import type { HarnessAdapter } from "../src/lib/harness/types";
@@ -32,6 +33,16 @@ class MockAdapter implements HarnessAdapter {
       if (mockFailJobIds.has(req.jobId)) throw new Error("模拟兄弟任务失败");
       if (req.jobType === "answer_question") {
         return { outputText: "这是基于上下文的回答。\n\n参考来源：文章正文", citations: [{ label: "文章正文", source: "article" }] };
+      }
+      if (req.jobType === "rewrite_article") {
+        expect(req.systemPrompt).toContain("改写专用规则");
+        expect(req.systemPrompt).toContain("可视化配可复现的核心代码片段");
+        expect(req.userPrompt).toContain("改写指令");
+        expect(req.articleTitle).toBe("已有文章");
+        return {
+          outputText: `---\nslug: wrong-slug-will-be-corrected\ntitle: 改写后的已有文章\nsummary: 改写摘要\ntopics: [agents]\ntags: [setup]\nlanguage: zh\nstatus: published\naccess: free\npublished_at: 2030-01-01\n---\n\n## 核心结论\n\n改写后的正文吸收了笔记结论。\n`,
+          citations: [],
+        };
       }
       expect(req.systemPrompt).toContain("尽量少于 12 个节点");
       expect(req.systemPrompt).toContain("3–5 张 Mermaid sequenceDiagram");
@@ -94,6 +105,14 @@ function submitTopic(input: unknown) {
     headers: { "content-type": "application/json", "x-knowledge-sea-mutation": "1" },
     body: JSON.stringify(input),
   }));
+}
+
+function submitRewrite(slug: string, input: unknown) {
+  return createRewrite(new Request(`http://127.0.0.1:3000/api/articles/${slug}/rewrite/`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-knowledge-sea-mutation": "1" },
+    body: JSON.stringify(input),
+  }), { params: Promise.resolve({ slug }) });
 }
 
 beforeEach(() => {
@@ -341,5 +360,55 @@ describe("worker handlers", () => {
     expect(readdirSync(join(root, "content", "articles")).filter((name) => name.startsWith(".publish-"))).toEqual([]);
     expect(state.ftsLookup("自动生成").filter((hit) => hit.entityId === "colliding-slug")).toHaveLength(1);
   });
+
+  it("rejects a rewrite with neither an instruction nor valid notes", async () => {
+    const { state, queue } = stores();
+    vi.spyOn(database, "getDb").mockReturnValue(state.db);
+    const foreign = state.createNote({ slug: "other-article", kind: "note", body: "不属于本文" });
+    const response = await submitRewrite("existing", { instruction: "", noteIds: [foreign.id] });
+    expect(response.status).toBe(400);
+    expect((await response.json()).error).toContain("改写指令");
+    expect(queue.listJobs()).toHaveLength(0);
+  });
+
+  it("deduplicates, executes, publishes, indexes and optionally resolves notes for an in-place rewrite", async () => {
+    const { state, queue } = stores();
+    vi.spyOn(database, "getDb").mockReturnValue(state.db);
+    const note = state.createNote({ slug: "existing", kind: "note", body: "这里应补充结论", quoteExact: "已有正文" });
+    state.addReply({ noteId: note.id, author: "assistant", body: "笔记结论：先解释不变量。" });
+    const input = { instruction: "融入笔记结论", noteIds: [note.id], markNotesResolved: true };
+    const response = await submitRewrite("existing", input);
+    expect(response.status).toBe(202);
+    const firstData = await response.json();
+    expect(firstData.job).toMatchObject({ type: "rewrite_article", profileId: "deep-research-default" });
+    expect(firstData.deduplicated).toBe(false);
+
+    const duplicate = await submitRewrite("existing", { instruction: "另一条指令", noteIds: [] });
+    expect(duplicate.status).toBe(200);
+    expect(await duplicate.json()).toMatchObject({ deduplicated: true, job: { id: firstData.job.id } });
+    expect(queue.listJobs()).toHaveLength(1);
+
+    const claimed = queue.claimNext("test-worker")!;
+    await expect(runJob(claimed, queue, state)).resolves.toBe(true);
+    const done = queue.getJob(firstData.job.id)!;
+    expect(done.status).toBe("done");
+    expect(JSON.parse(done.resultJson!)).toMatchObject({ slug: "existing", title: "改写后的已有文章", resolvedCount: 1 });
+
+    const rewritten = join(root, "content", "articles", "existing", "index.md");
+    const text = (await import("node:fs")).readFileSync(rewritten, "utf8");
+    expect(text).toContain("改写后的正文吸收了笔记结论");
+    expect(text).toContain("slug: existing");
+    expect(text).toContain("published_at: 2026-09-15");
+    expect(text).toContain("updated_at:");
+    expect(text).not.toContain("2030-01-01");
+
+    const backupPath = JSON.parse(done.resultJson!).backupPath as string;
+    expect(backupPath).toContain(join(".data", "revisions", "existing"));
+    expect(existsSync(backupPath)).toBe(true);
+    expect((await import("node:fs")).readFileSync(backupPath, "utf8")).toContain("已有正文");
+    expect(state.ftsLookup("改写后的正文").some((hit) => hit.entityId === "existing")).toBe(true);
+    expect(state.getNote(note.id)?.status).toBe("resolved");
+  });
+
 
 });

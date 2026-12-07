@@ -5,12 +5,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parse as parseYaml } from "yaml";
 import type { Article } from "../src/lib/content/load";
 import { DeepSeekHarnessAdapter, buildDshPatchYaml } from "../src/lib/harness/deepseek";
-import { articleSystemPrompt } from "../src/lib/harness/prompts";
+import { articleSystemPrompt, rewriteSystemPrompt } from "../src/lib/harness/prompts";
 import { callMcpTool } from "../src/lib/harness/mcp";
 import { getProfile } from "../src/lib/harness/profiles";
 import { buildQuestionContext } from "../src/lib/qa/context";
+import { buildRewriteContext } from "../src/lib/rewrite/context";
 import { publishStagedArticle } from "../src/lib/store/publish";
-import type { Note } from "../src/lib/store/types";
+import type { Note, NoteReply } from "../src/lib/store/types";
 
 let root: string;
 const file = (path: string, content: string) => {
@@ -110,6 +111,33 @@ describe("atomic publication gate", () => {
     writeFileSync(index, readFileSync(index, "utf8").replace("失败后重新入队。", "```text\n失败 → 延迟 → 重新入队\n```"));
     await expect(publishStagedArticle(dir, root)).resolves.toMatchObject({ slug: "missing-diagram" });
   });
+  it("overwrites an existing article only after validation and keeps a rollback snapshot", async () => {
+    const originalPath = join(root, "content", "articles", "existing", "index.md");
+    const original = readFileSync(originalPath, "utf8");
+    const dir = staged("existing", "updated_at: 2026-09-17", "改写后的正文");
+    const result = await publishStagedArticle(dir, root, { overwriteSlug: "existing", revisionId: "job-1" });
+    expect(result.backupPath).toBeTruthy();
+    expect(result.backupPath).toContain(join(".data", "revisions", "existing"));
+    expect(readFileSync(result.backupPath!, "utf8")).toBe(original);
+    expect(readFileSync(originalPath, "utf8")).toContain("改写后的正文");
+    expect(readFileSync(originalPath, "utf8")).toContain("updated_at: 2026-09-17");
+    expect(existsSync(dir)).toBe(false);
+  });
+
+  it("refuses overwrite slug mismatches and invalid rewrites before touching the existing article", async () => {
+    const originalPath = join(root, "content", "articles", "existing", "index.md");
+    const original = readFileSync(originalPath, "utf8");
+    const mismatch = staged("existing");
+    writeFileSync(join(mismatch, "index.md"), readFileSync(join(mismatch, "index.md"), "utf8").replace("slug: existing", "slug: other"));
+    await expect(publishStagedArticle(mismatch, root, { overwriteSlug: "existing" })).rejects.toThrow("不一致");
+    expect(readFileSync(originalPath, "utf8")).toBe(original);
+    expect(existsSync(join(root, ".data", "revisions", "existing"))).toBe(false);
+
+    const invalid = staged("existing", "", "<script>alert(1)</script>");
+    await expect(publishStagedArticle(invalid, root, { overwriteSlug: "existing" })).rejects.toThrow("原始 HTML");
+    expect(readFileSync(originalPath, "utf8")).toBe(original);
+    expect(existsSync(join(root, ".data", "revisions", "existing"))).toBe(false);
+  });
 });
 
 describe("question context packing", () => {
@@ -131,6 +159,65 @@ describe("question context packing", () => {
     expect(context).toContain("DeepWiki 提示");
     expect(context).toContain("https://github.com/org/repo");
     expect(context.length).toBeLessThanOrEqual(2000);
+  });
+});
+
+describe("rewrite context packing", () => {
+  const rewriteArticle = (markdown: string): Article => ({
+    slug: "rewrite-me", title: "原文标题", summary: "原文摘要", topics: ["agents"], tags: ["setup"], language: "zh", publishedAt: "2026-09-15T00:00:00.000Z", recommended: false,
+    related: [], updatedAt: null, html: "", markdown, plainText: "", headings: [],
+    source: { origin: "generated", repos: ["https://github.com/org/repo"], references: ["https://example.com/ref"] },
+  });
+  const rewriteNote = (id: string, body: string, quoteExact: string | null = null): Note => ({
+    id, slug: "rewrite-me", kind: id.startsWith("q") ? "question" : "note", status: "open", blockId: null,
+    quoteExact, quotePrefix: null, quoteSuffix: null, body, createdAt: "", updatedAt: "",
+  });
+
+  it("keeps the complete instruction and groups notes with replies by anchored section", () => {
+    const instruction = `必须完整保留的改写指令${"很长".repeat(80)}`;
+    const article = rewriteArticle("## 机制：调度\n\n调度器先占槽再执行。\n\n## 部署\n\n使用两个进程。\n");
+    const notes = [rewriteNote("q1", "占槽失败时会释放吗？", "调度器先占槽再执行。"), rewriteNote("n2", "这里应说明进程边界", "使用两个进程。")];
+    const replies: NoteReply[] = [
+      { id: "r1", noteId: "q1", author: "assistant", body: "会释放，超时路径也要讲清楚。", sourcesJson: null, jobId: null, createdAt: "" },
+      { id: "r2", noteId: "q1", author: "user", body: "那取消请求呢？", sourcesJson: null, jobId: null, createdAt: "" },
+    ];
+    const context = buildRewriteContext({ article, instruction, notes, replies, budgetChars: 5000, useDeepWiki: true });
+    expect(context).toContain(instruction);
+    expect(context).toContain("# 纳入的笔记与问答（按锚定章节分组）");
+    expect(context).toContain("## 机制:调度");
+    expect(context).toContain("## 部署");
+    expect(context.indexOf("## 机制:调度")).toBeLessThan(context.indexOf("## 部署"));
+    expect(context).toContain("类型：问题；状态：open");
+    expect(context).toContain("已有回答：会释放，超时路径也要讲清楚。");
+    expect(context).toContain("用户追问：那取消请求呢？");
+    expect(context).toContain("slug：rewrite-me");
+    expect(context).toContain("source.references：https://example.com/ref");
+    expect(context).toContain("DeepWiki 提示");
+    expect(context.length).toBeLessThanOrEqual(5000);
+  });
+
+  it("omits replies when includeReplies is false and uses default guidance without an instruction", () => {
+    const article = rewriteArticle("## 机制\n\n内容\n");
+    const note = rewriteNote("q1", "问题", "内容");
+    const reply: NoteReply = { id: "r", noteId: "q1", author: "assistant", body: "不应出现", sourcesJson: null, jobId: null, createdAt: "" };
+    const context = buildRewriteContext({ article, instruction: "", notes: [note], replies: [reply], budgetChars: 3000, useDeepWiki: false, includeReplies: false });
+    expect(context).toContain("吸收下列笔记与问答");
+    expect(context).not.toContain("不应出现");
+    expect(context).not.toContain("DeepWiki 提示");
+  });
+});
+
+describe("rewrite prompt", () => {
+  it("reuses visualization and reproducible-code standards while requiring note and Q&A synthesis", () => {
+    const prompt = rewriteSystemPrompt({ topics: [{ id: "agents", label: "Agent" }], tags: [] });
+    expect(prompt).toContain("以可视化为主、避免大段纯文字堆砌");
+    expect(prompt).toContain("stateDiagram-v2");
+    expect(prompt).toContain("可视化配可复现的核心代码片段");
+    expect(prompt).toContain("8–30 行");
+    expect(prompt).toContain("改写专用规则");
+    expect(prompt).toContain("融入其锚定章节");
+    expect(prompt).toContain("不要逐字粘贴问答日志");
+    expect(prompt).toContain("严禁虚构 API");
   });
 });
 

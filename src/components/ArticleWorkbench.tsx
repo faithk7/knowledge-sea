@@ -1,7 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { Note, NoteReply } from "../lib/store/types";
+import type { CSSProperties, ReactNode } from "react";
+import type { Job, Note, NoteReply } from "../lib/store/types";
 import { renderArticleDiagrams } from "./article-diagrams";
 
 
@@ -19,6 +20,21 @@ function errorMessage(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback;
 }
 
+function highlightCommentary(note: Note): string {
+  const body = note.body.trim();
+  const quote = note.quoteExact?.trim() ?? "";
+  const withoutMarker = body.startsWith("划线：") ? body.slice("划线：".length).trim() : body;
+  if (body.startsWith("划线：") && quote.startsWith(withoutMarker)) return "";
+  if (quote && withoutMarker.startsWith(quote)) return withoutMarker.slice(quote.length).trim();
+  return quote === withoutMarker ? "" : withoutMarker;
+}
+
+function noteDisplayBody(note: Note): string {
+  const commentary = highlightCommentary(note);
+  return commentary || (note.quoteExact ? "" : note.body);
+}
+
+
 type SelectionState = {
   blockId?: string;
   quoteExact?: string;
@@ -27,13 +43,103 @@ type SelectionState = {
   text?: string;
 };
 
+type RectSnapshot = {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+};
+
+type BubbleState = {
+  source: "selection" | "block";
+  anchor: SelectionState;
+  rect: RectSnapshot;
+  mode: "toolbar" | "composer";
+  composerKind: "note" | "question";
+};
+
+type BubbleLayout = {
+  left: number;
+  top: number;
+  placement: "above" | "below";
+  caretLeft: number;
+};
+
+const rectSnapshot = (rect: RectSnapshot): RectSnapshot => ({
+  left: rect.left,
+  top: rect.top,
+  width: rect.width,
+  height: rect.height,
+});
+
+export function computeBubblePosition(
+  anchor: RectSnapshot,
+  viewport: { width: number; height: number },
+  bubble: { width: number; height: number },
+  margin = 12,
+  offset = 10,
+) {
+  const maxLeft = Math.max(margin, viewport.width - bubble.width - margin);
+  const desiredLeft = anchor.left + anchor.width / 2 - bubble.width / 2;
+  const left = Math.min(Math.max(desiredLeft, margin), maxLeft);
+  const belowTop = anchor.top + anchor.height + offset;
+  const aboveTop = anchor.top - bubble.height - offset;
+  const fitsBelow = belowTop + bubble.height <= viewport.height - margin;
+  const fitsAbove = aboveTop >= margin;
+  const placement: "above" | "below" = fitsBelow || !fitsAbove ? "below" : "above";
+  const top = placement === "below" ? belowTop : aboveTop;
+  const anchorCenter = anchor.left + anchor.width / 2;
+  const caretMax = Math.max(18, bubble.width - 18);
+  const caretLeft = Math.min(Math.max(anchorCenter - left, 18), caretMax);
+  return { left, top, placement, caretLeft };
+}
+
+async function copyText(text: string) {
+  let clipboardError: Error | null = null;
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return;
+    } catch (error) {
+      clipboardError = error instanceof Error ? error : new Error("复制失败");
+    }
+  }
+  const textarea = document.createElement("textarea");
+  textarea.value = text;
+  textarea.setAttribute("readonly", "");
+  textarea.style.position = "fixed";
+  textarea.style.inset = "0 auto auto 0";
+  textarea.style.opacity = "0";
+  document.body.appendChild(textarea);
+  textarea.select();
+  const copied = document.execCommand("copy");
+  textarea.remove();
+  if (!copied) throw clipboardError ?? new Error("复制失败");
+}
+
+function BubbleIcon({ children }: { children: ReactNode }) {
+  return (
+    <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      {children}
+    </svg>
+  );
+}
+
 export function ArticleWorkbench({ slug, html }: { slug: string; html: string }) {
   const local = process.env.NEXT_PUBLIC_LOCAL_SERVICE === "1";
+  const workbenchRef = useRef<HTMLDivElement>(null);
   const proseRef = useRef<HTMLDivElement>(null);
   const drawerRef = useRef<HTMLElement>(null);
   const toggleRef = useRef<HTMLButtonElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
+  const bubbleRef = useRef<HTMLDivElement>(null);
+  const inlineComposerRef = useRef<HTMLTextAreaElement>(null);
+  const noteActionRef = useRef<HTMLButtonElement>(null);
+  const questionActionRef = useRef<HTMLButtonElement>(null);
   const openTriggerRef = useRef<HTMLElement | null>(null);
+  const bubbleTriggerRef = useRef<HTMLElement | null>(null);
+  const composerReturnFocusRef = useRef<"note" | "question" | null>(null);
+  const closeTimerRef = useRef<number | null>(null);
   const restoreFocusRef = useRef(false);
   const [open, setOpen] = useState(false);
   const [focusTarget, setFocusTarget] = useState<"composer" | "panel" | null>(null);
@@ -41,12 +147,32 @@ export function ArticleWorkbench({ slug, html }: { slug: string; html: string })
   const [replies, setReplies] = useState<NoteReply[]>([]);
   const [locatedIds, setLocatedIds] = useState<Set<string>>(() => new Set());
   const [selection, setSelection] = useState<SelectionState | null>(null);
+  const [bubble, setBubble] = useState<BubbleState | null>(null);
+  const [bubbleLayout, setBubbleLayout] = useState<BubbleLayout | null>(null);
+  const [inlineBody, setInlineBody] = useState("");
+  const [bubbleError, setBubbleError] = useState("");
+  const [copied, setCopied] = useState(false);
   const [body, setBody] = useState("");
   const [kind, setKind] = useState<"note" | "question">("note");
   const [error, setError] = useState("");
   const [status, setStatus] = useState("");
   const [busy, setBusy] = useState(false);
   const [pendingNoteId, setPendingNoteId] = useState<string | null>(null);
+  const editTextareaRef = useRef<HTMLTextAreaElement>(null);
+  const editButtonRefs = useRef(new Map<string, HTMLButtonElement>());
+  const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
+  const [editingBody, setEditingBody] = useState("");
+  const [editingBusyId, setEditingBusyId] = useState<string | null>(null);
+  const [noteMutationId, setNoteMutationId] = useState<string | null>(null);
+  const [rewriteMarks, setRewriteMarks] = useState<Record<string, boolean>>({});
+  const [rewriteInstruction, setRewriteInstruction] = useState("");
+  const [articleRepos, setArticleRepos] = useState<string[]>([]);
+  const [useDeepWiki, setUseDeepWiki] = useState(true);
+  const [markNotesResolved, setMarkNotesResolved] = useState(false);
+  const [rewriteBusy, setRewriteBusy] = useState(false);
+  const [rewriteJob, setRewriteJob] = useState<Job | null>(null);
+  const [editError, setEditError] = useState("");
+  const [rewriteError, setRewriteError] = useState("");
 
   useEffect(() => {
     if (proseRef.current) return renderArticleDiagrams(proseRef.current);
@@ -55,9 +181,10 @@ export function ArticleWorkbench({ slug, html }: { slug: string; html: string })
   const load = useCallback(async () => {
     const response = await fetch(`/api/articles/${encodeURIComponent(slug)}/notes/`);
     if (response.ok) {
-      const data = (await response.json()) as { notes: Note[]; replies: NoteReply[] };
+      const data = (await response.json()) as { notes: Note[]; replies: NoteReply[]; repos?: string[] };
       setNotes(data.notes);
       setReplies(data.replies);
+      setArticleRepos(data.repos ?? []);
     }
   }, [slug]);
 
@@ -65,6 +192,52 @@ export function ArticleWorkbench({ slug, html }: { slug: string; html: string })
     if (!local) return;
     void load();
   }, [load, local]);
+
+  useEffect(() => {
+    setRewriteMarks((current) => {
+      const next = { ...current };
+      for (const note of notes) {
+        if (!(note.id in next)) next[note.id] = note.status !== "resolved";
+      }
+      return next;
+    });
+  }, [notes]);
+
+  useEffect(() => {
+    setUseDeepWiki(articleRepos.length > 0);
+  }, [articleRepos.length]);
+
+  const loadActiveRewrite = useCallback(async () => {
+    const response = await fetch(`/api/articles/${encodeURIComponent(slug)}/rewrite/`);
+    if (!response.ok) return;
+    const data = (await response.json()) as { job: Job | null };
+    if (data.job) setRewriteJob(data.job);
+  }, [slug]);
+
+  useEffect(() => {
+    if (!local || !open) return;
+    void loadActiveRewrite();
+  }, [loadActiveRewrite, local, open]);
+
+  const rewriteJobActive = rewriteJob?.status === "queued" || rewriteJob?.status === "running";
+  useEffect(() => {
+    if (!local || !rewriteJobActive) return;
+    const timer = setInterval(async () => {
+      const response = await fetch("/api/jobs/");
+      if (!response.ok) return;
+      const data = (await response.json()) as { jobs: Job[] };
+      const latest = data.jobs.find((job) => {
+        if (job.type !== "rewrite_article") return false;
+        try {
+          return (JSON.parse(job.payloadJson) as { slug?: string }).slug === slug;
+        } catch {
+          return false;
+        }
+      });
+      if (latest) setRewriteJob(latest);
+    }, 4000);
+    return () => clearInterval(timer);
+  }, [local, rewriteJobActive, slug]);
 
   const hasQueuedNotes = notes.some((n) => n.status === "queued");
   useEffect(() => {
@@ -84,6 +257,43 @@ export function ArticleWorkbench({ slug, html }: { slug: string; html: string })
     setFocusTarget(null);
     setOpen(false);
   };
+
+  const clearCloseTimer = () => {
+    if (closeTimerRef.current !== null) window.clearTimeout(closeTimerRef.current);
+    closeTimerRef.current = null;
+  };
+
+  const closeBubble = useCallback((restoreFocus = false) => {
+    clearCloseTimer();
+    composerReturnFocusRef.current = null;
+    setBubble(null);
+    setBubbleLayout(null);
+    setInlineBody("");
+    setBubbleError("");
+    setCopied(false);
+    const trigger = bubbleTriggerRef.current;
+    bubbleTriggerRef.current = null;
+    if (restoreFocus && trigger?.isConnected) trigger.focus();
+  }, []);
+
+  const openBubble = useCallback((anchor: SelectionState, rect: RectSnapshot, source: "selection" | "block", trigger: HTMLElement | null) => {
+    clearCloseTimer();
+    bubbleTriggerRef.current = trigger;
+    composerReturnFocusRef.current = null;
+    setBubbleLayout(null);
+    setInlineBody("");
+    setBubbleError("");
+    setCopied(false);
+    const documentRect = {
+      left: rect.left + window.scrollX,
+      top: rect.top + window.scrollY,
+      width: rect.width,
+      height: rect.height,
+    };
+    setBubble({ source, anchor, rect: documentRect, mode: "toolbar", composerKind: "note" });
+  }, []);
+
+  useEffect(() => () => clearCloseTimer(), []);
 
   useEffect(() => {
     if (!open || !focusTarget) return;
@@ -122,44 +332,165 @@ export function ArticleWorkbench({ slug, html }: { slug: string; html: string })
   }, [local, open, selection]);
 
   useEffect(() => {
-    if (!local) return;
-    const onMouseUp = () => {
+    const captureSelection = () => {
       const root = proseRef.current;
       const sel = window.getSelection();
-      if (!root || !sel || sel.isCollapsed || !root.contains(sel.anchorNode)) return;
+      if (!root || !sel || sel.isCollapsed || !sel.anchorNode || !sel.focusNode) return;
+      if (!root.contains(sel.anchorNode) || !root.contains(sel.focusNode)) return;
       const text = sel.toString().replace(/\s+/g, " ").trim();
       if (!text) return;
-      const element = sel.anchorNode instanceof Element ? sel.anchorNode : sel.anchorNode?.parentElement;
+      let rect: RectSnapshot | null = null;
+      if (sel.rangeCount > 0) {
+        const range = sel.getRangeAt(0);
+        const bounds = range.getBoundingClientRect();
+        const first = range.getClientRects()[0];
+        const source = bounds.width || bounds.height ? bounds : first;
+        if (source) rect = rectSnapshot(source);
+      }
+      if (!rect) return;
+      const element = sel.anchorNode instanceof Element ? sel.anchorNode : sel.anchorNode.parentElement;
       const block = element?.closest("[data-block-id]");
       const blockText = block ? textWithoutControls(block) : "";
       const exact = text.slice(0, 500);
       const index = exact ? blockText.indexOf(exact) : -1;
-      setSelection({
+      openBubble({
         blockId: block?.getAttribute("data-block-id") ?? undefined,
         quoteExact: exact,
         quotePrefix: index >= 0 ? blockText.slice(Math.max(0, index - 32), index) : undefined,
         quoteSuffix: index >= 0 ? blockText.slice(index + exact.length, index + exact.length + 32) : undefined,
         text,
-      });
-      openDrawer(null, "composer");
+      }, rect, "selection", null);
+    };
+    const onMouseUp = (event: MouseEvent) => {
+      if (event.target instanceof Node && bubbleRef.current?.contains(event.target)) return;
+      captureSelection();
+    };
+    const onKeyUp = (event: KeyboardEvent) => {
+      if (event.key === "Escape") return;
+      if (event.target instanceof Node && bubbleRef.current?.contains(event.target)) return;
+      captureSelection();
     };
     document.addEventListener("mouseup", onMouseUp);
-    return () => document.removeEventListener("mouseup", onMouseUp);
-  }, [local]);
+    document.addEventListener("keyup", onKeyUp);
+    return () => {
+      document.removeEventListener("mouseup", onMouseUp);
+      document.removeEventListener("keyup", onKeyUp);
+    };
+  }, [openBubble]);
+
+  const collapseComposer = useCallback(() => {
+    setBubble((current) => {
+      if (!current) return current;
+      composerReturnFocusRef.current = current.composerKind;
+      return { ...current, mode: "toolbar" };
+    });
+    setInlineBody("");
+    setBubbleError("");
+  }, []);
+
+  useEffect(() => {
+    if (!bubble) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (event.target instanceof Node && bubbleRef.current?.contains(event.target)) return;
+      closeBubble(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (bubble.mode === "composer") collapseComposer();
+      else closeBubble(true);
+    };
+    const onResize = () => closeBubble(false);
+    const onSelectionChange = () => {
+      if (bubble.source !== "selection" || bubble.mode !== "toolbar") return;
+      const sel = window.getSelection();
+      if (!sel || sel.isCollapsed) closeBubble(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown, true);
+    document.addEventListener("selectionchange", onSelectionChange);
+    window.addEventListener("resize", onResize);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown, true);
+      document.removeEventListener("selectionchange", onSelectionChange);
+      window.removeEventListener("resize", onResize);
+    };
+  }, [bubble, closeBubble, collapseComposer]);
+
+  useEffect(() => {
+    if (!bubble) return;
+    const element = bubbleRef.current;
+    const container = workbenchRef.current;
+    if (!element || !container) return;
+    const updatePosition = () => {
+      const anchor = {
+        left: bubble.rect.left - window.scrollX,
+        top: bubble.rect.top - window.scrollY,
+        width: bubble.rect.width,
+        height: bubble.rect.height,
+      };
+      const position = computeBubblePosition(
+        anchor,
+        { width: window.innerWidth, height: window.innerHeight },
+        { width: element.offsetWidth, height: element.offsetHeight },
+      );
+      const containerRect = container.getBoundingClientRect();
+      const next = {
+        left: position.left - containerRect.left,
+        top: position.top - containerRect.top,
+        placement: position.placement,
+        caretLeft: position.caretLeft,
+      };
+      setBubbleLayout((current) => (
+        current &&
+        Math.abs(current.left - next.left) < 0.5 &&
+        Math.abs(current.top - next.top) < 0.5 &&
+        Math.abs(current.caretLeft - next.caretLeft) < 0.5 &&
+        current.placement === next.placement
+          ? current
+          : next
+      ));
+    };
+    updatePosition();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(updatePosition);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [bubble, bubbleError, copied]);
+
+  useEffect(() => {
+    if (!bubble) return;
+    if (bubble.mode === "composer") {
+      inlineComposerRef.current?.focus();
+      return;
+    }
+    const targetKind = composerReturnFocusRef.current;
+    if (!targetKind) return;
+    composerReturnFocusRef.current = null;
+    const target = targetKind === "question" ? questionActionRef.current : noteActionRef.current;
+    target?.focus();
+  }, [bubble]);
+
+  const postNote = async (noteKind: "note" | "question", noteBody: string, anchor: SelectionState) => {
+    const response = await fetch(`/api/articles/${encodeURIComponent(slug)}/notes/`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-knowledge-sea-mutation": "1" },
+      body: JSON.stringify({ kind: noteKind, body: noteBody, ...anchor }),
+    });
+    const data = (await response.json()) as { note?: Note; error?: string };
+    if (!response.ok || !data.note) throw new Error(data.error ?? "保存失败");
+    return data.note;
+  };
 
   const submitNote = async () => {
     if (!body.trim()) return;
     setBusy(true); setError(""); setStatus("");
     try {
-      const response = await fetch(`/api/articles/${encodeURIComponent(slug)}/notes/`, {
-        method: "POST",
-        headers: { "content-type": "application/json", "x-knowledge-sea-mutation": "1" },
-        body: JSON.stringify({ kind, body, ...(selection ?? {}) }),
-      });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error ?? "保存失败");
+      const note = await postNote(kind, body, selection ?? {});
       setBody(""); setSelection(null);
-      if (kind === "question") await ask(data.note.id);
+      if (kind === "question") await ask(note.id);
       else await load();
       setStatus(kind === "question" ? "已保存问题，正在生成回答" : "已保存笔记");
     } catch (e) { setError(errorMessage(e, "保存失败")); }
@@ -170,6 +501,62 @@ export function ArticleWorkbench({ slug, html }: { slug: string; html: string })
     const response = await fetch(`/api/notes/${encodeURIComponent(noteId)}/ask/`, { method: "POST", headers: { "x-knowledge-sea-mutation": "1" } });
     if (!response.ok) throw new Error((await response.json()).error ?? "提问失败");
     await load();
+  };
+
+  const copyAnchor = async () => {
+    if (!bubble) return;
+    const text = (bubble.anchor.text ?? bubble.anchor.quoteExact ?? "").trim();
+    if (!text) return;
+    setBubbleError("");
+    try {
+      await copyText(text);
+      setCopied(true);
+      setStatus("已复制");
+      clearCloseTimer();
+      closeTimerRef.current = window.setTimeout(() => closeBubble(false), 650);
+    } catch {
+      setBubbleError("复制失败，请手动复制");
+    }
+  };
+
+  const quickHighlight = async () => {
+    if (!bubble || busy) return;
+    const quote = (bubble.anchor.text ?? bubble.anchor.quoteExact ?? "").replace(/\s+/g, " ").trim();
+    if (!quote) return;
+    setBusy(true); setBubbleError(""); setStatus("");
+    try {
+      await postNote("note", `划线：${quote.slice(0, 120)}`, bubble.anchor);
+      await load();
+      setStatus("已划线保存");
+      closeBubble(false);
+    } catch (e) { setBubbleError(errorMessage(e, "划线保存失败")); }
+    finally { setBusy(false); }
+  };
+
+  const openInlineComposer = (composerKind: "note" | "question") => {
+    setInlineBody("");
+    setBubbleError("");
+    setBubble((current) => current ? { ...current, mode: "composer", composerKind } : current);
+  };
+
+  const submitInline = async () => {
+    if (!bubble || !inlineBody.trim() || busy) return;
+    setBusy(true); setBubbleError(""); setStatus("");
+    try {
+      const note = await postNote(bubble.composerKind, inlineBody.trim(), bubble.anchor);
+      if (bubble.composerKind === "question") await ask(note.id);
+      else await load();
+      setStatus(bubble.composerKind === "question" ? "已保存问题，正在生成回答" : "已保存笔记");
+      closeBubble(false);
+    } catch (e) { setBubbleError(errorMessage(e, bubble.composerKind === "question" ? "提问失败" : "保存失败")); }
+    finally { setBusy(false); }
+  };
+
+  const openDrawerFromBubble = () => {
+    if (!bubble) return;
+    setSelection(bubble.anchor);
+    openDrawer(bubbleTriggerRef.current, "panel");
+    closeBubble(false);
   };
 
   const followUp = async (note: Note, input: HTMLTextAreaElement) => {
@@ -232,17 +619,16 @@ export function ArticleWorkbench({ slug, html }: { slug: string; html: string })
       button.setAttribute("aria-label", "为此段落添加笔记或提问");
       button.onclick = () => {
         const text = textWithoutControls(block);
-        setSelection({
+        openBubble({
           blockId: block.getAttribute("data-block-id") ?? undefined,
           quoteExact: text.slice(0, 120),
           text: text.slice(0, 240),
-        });
-        openDrawer(button, "composer");
+        }, rectSnapshot(button.getBoundingClientRect()), "block", button);
       };
       block.appendChild(button);
     }
     return () => { root.querySelectorAll(".block-anchor-action").forEach((x) => x.remove()); };
-  }, [html, local]);
+  }, [html, local, openBubble]);
 
   useEffect(() => {
     const root = proseRef.current;
@@ -266,20 +652,66 @@ export function ArticleWorkbench({ slug, html }: { slug: string; html: string })
     return () => { root.querySelectorAll(".note-marker").forEach((x) => x.remove()); };
   }, [notes, html, local]);
 
-  const mutateNote = async (note: Note, patch: { body?: string; status?: Note["status"] }) => {
-    setError(""); setStatus("");
+  const mutateNote = async (note: Note, patch: { body?: string; status?: Note["status"] }): Promise<boolean> => {
+    if (noteMutationId === note.id) return false;
+    setNoteMutationId(note.id); setError(""); setStatus("");
     try {
       const response = await fetch(`/api/notes/${encodeURIComponent(note.id)}/`, {
         method: "PATCH", headers: { "content-type": "application/json", "x-knowledge-sea-mutation": "1" }, body: JSON.stringify(patch),
       });
-      if (!response.ok) throw new Error((await response.json()).error ?? "更新失败");
+      const data = await response.json().catch(() => null) as { error?: string } | null;
+      if (!response.ok) throw new Error(data?.error ?? "更新失败");
       await load();
-      setStatus(patch.status === "resolved" ? "已标记为解决" : "笔记已更新");
-    } catch (e) { setError(errorMessage(e, "更新失败")); }
+      setStatus(patch.status === "resolved" ? "已标记为解决" : patch.status ? "笔记状态已更新" : "笔记已更新");
+      return true;
+    } catch (e) {
+      const message = errorMessage(e, "更新失败");
+      if (patch.body === undefined) setError(message);
+      else setEditError(message);
+      return false;
+    } finally {
+      setNoteMutationId((current) => current === note.id ? null : current);
+    }
   };
-  const editNote = async (note: Note) => {
-    const next = window.prompt("编辑笔记 / 问题", note.body);
-    if (next?.trim()) await mutateNote(note, { body: next.trim() });
+
+  const startEdit = (note: Note) => {
+    setEditError("");
+    setEditingNoteId(note.id);
+    setEditingBody(noteDisplayBody(note));
+  };
+
+  useEffect(() => {
+    if (!editingNoteId) return;
+    const frame = requestAnimationFrame(() => editTextareaRef.current?.focus());
+    return () => cancelAnimationFrame(frame);
+  }, [editingNoteId]);
+
+  const finishEdit = (noteId: string, restoreFocus: boolean) => {
+    setEditingNoteId(null);
+    setEditingBody("");
+    setEditError("");
+    if (restoreFocus) {
+      requestAnimationFrame(() => editButtonRefs.current.get(noteId)?.focus());
+    }
+  };
+
+  const cancelEdit = (note: Note) => finishEdit(note.id, true);
+
+  const saveEdit = async (note: Note) => {
+    const next = editingBody.trim();
+    if (!next || editingBusyId === note.id) return;
+    setEditingBusyId(note.id); setEditError("");
+    try {
+      if (await mutateNote(note, { body: next })) finishEdit(note.id, true);
+    } finally {
+      setEditingBusyId((current) => current === note.id ? null : current);
+    }
+  };
+
+  const toggleResolved = async (note: Note) => {
+    await mutateNote(note, {
+      status: note.status === "resolved" ? (noteReplies(note.id).length > 0 ? "answered" : "open") : "resolved",
+    });
   };
   const removeNote = async (note: Note) => {
     if (!window.confirm("删除这条笔记或整个问答线程？")) return;
@@ -302,6 +734,51 @@ export function ArticleWorkbench({ slug, html }: { slug: string; html: string })
   };
 
   const noteReplies = (id: string) => replies.filter((r) => r.noteId === id);
+  const markedNotes = notes.filter((note) => rewriteMarks[note.id]);
+  const markAll = (value: boolean) => {
+    setRewriteMarks((current) => {
+      const next = { ...current };
+      for (const note of notes) next[note.id] = value;
+      return next;
+    });
+  };
+  const markUnresolvedOnly = () => {
+    setRewriteMarks((current) => {
+      const next = { ...current };
+      for (const note of notes) next[note.id] = note.status !== "resolved";
+      return next;
+    });
+  };
+  const appendRewritePreset = (text: string) => {
+    setRewriteInstruction((current) => current.trim() ? `${current.trimEnd()}\n${text}` : text);
+  };
+  const submitRewrite = async () => {
+    const noteIds = markedNotes.map((note) => note.id);
+    if (rewriteBusy || (!rewriteInstruction.trim() && noteIds.length === 0)) return;
+    setRewriteBusy(true); setRewriteError(""); setStatus("");
+    try {
+      const response = await fetch(`/api/articles/${encodeURIComponent(slug)}/rewrite/`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-knowledge-sea-mutation": "1" },
+        body: JSON.stringify({
+          instruction: rewriteInstruction.trim(),
+          noteIds,
+          includeReplies: true,
+          useDeepWiki,
+          markNotesResolved,
+        }),
+      });
+      const data = await response.json().catch(() => null) as { job?: Job; deduplicated?: boolean; error?: string } | null;
+      if (!response.ok || !data?.job) throw new Error(data?.error ?? "提交改写任务失败");
+      setRewriteJob(data.job);
+      setStatus(data.deduplicated ? "已有进行中的改写任务" : "改写任务已提交");
+    } catch (e) {
+      setRewriteError(errorMessage(e, "提交改写任务失败"));
+    } finally {
+      setRewriteBusy(false);
+    }
+  };
+
   const scrollToNote = (note: Note) => {
     const block = locateBlock(note);
     if (!(block instanceof HTMLElement)) {
@@ -315,16 +792,95 @@ export function ArticleWorkbench({ slug, html }: { slug: string; html: string })
     setStatus("已定位到锚定段落");
   };
 
-  if (!local) return <div className="prose" ref={proseRef} dangerouslySetInnerHTML={{ __html: html }} />;
+  const bubbleQuote = bubble ? (bubble.anchor.text ?? bubble.anchor.quoteExact ?? "") : "";
+  const composerLabel = bubble?.composerKind === "question" ? "AI 提问" : "写笔记";
+  const bubbleStyle = {
+    left: `${bubbleLayout?.left ?? 0}px`,
+    top: `${bubbleLayout?.top ?? 0}px`,
+    visibility: bubbleLayout ? "visible" : "hidden",
+    "--caret-x": `${bubbleLayout?.caretLeft ?? 24}px`,
+  } as CSSProperties;
+  const preventSelectionLoss = (event: React.MouseEvent) => event.preventDefault();
 
   return (
-    <div className="workbench">
+    <div className="workbench" ref={workbenchRef}>
       <div className="prose" ref={proseRef} dangerouslySetInnerHTML={{ __html: html }} />
       <p className="sr-only" role="status" aria-live="polite" aria-atomic="true">{status}</p>
-      <button type="button" className="drawer-toggle" ref={toggleRef} onClick={() => open ? closeDrawer(false) : openDrawer(toggleRef.current, "composer")} aria-expanded={open} aria-controls="note-drawer">
-        {open ? "收起笔记" : `笔记 / 问答（${notes.length}）`}
-      </button>
-      {open && (
+      {bubble && (
+        <div
+          ref={bubbleRef}
+          className={`selection-bubble ${bubbleLayout?.placement ?? "below"} ${bubble.mode === "composer" ? "expanded" : ""}`}
+          style={bubbleStyle}
+        >
+          {bubble.mode === "toolbar" ? (
+            <div className="bubble-actions" role="toolbar" aria-label="选区快捷操作">
+              <button type="button" className="bubble-action" onMouseDown={preventSelectionLoss} onClick={() => void copyAnchor()} aria-label="复制所选文本">
+                <BubbleIcon>
+                  {copied ? <path d="m5 10.5 3.2 3.2L15 6.8" /> : <><rect x="6.5" y="5.5" width="9" height="11" rx="2" /><path d="M4.5 13.5v-8a2 2 0 0 1 2-2h7" /></>}
+                </BubbleIcon>
+                <span>{copied ? "已复制" : "复制"}</span>
+              </button>
+              {local && (
+                <>
+                  <button type="button" className="bubble-action" disabled={busy} onMouseDown={preventSelectionLoss} onClick={() => void quickHighlight()} aria-label="划线并保存所选文本">
+                    <BubbleIcon><path d="M4 15.5h12" /><path d="m5.5 11.8 6.7-6.7a1.6 1.6 0 0 1 2.3 2.3l-6.7 6.7-3.1.8z" /></BubbleIcon>
+                    <span>划线</span>
+                  </button>
+                  <button type="button" className="bubble-action" ref={noteActionRef} onMouseDown={preventSelectionLoss} onClick={() => openInlineComposer("note")} aria-label="为所选文本写笔记">
+                    <BubbleIcon><path d="M5 4.5h10v11H5z" /><path d="M7.5 8h5M7.5 11h3.5" /><path d="m12.8 15.8 2.7-2.7" /></BubbleIcon>
+                    <span>写笔记</span>
+                  </button>
+                  <button type="button" className="bubble-action" ref={questionActionRef} onMouseDown={preventSelectionLoss} onClick={() => openInlineComposer("question")} aria-label="针对所选文本向 AI 提问">
+                    <BubbleIcon><path d="M8.2 7.2a2.1 2.1 0 1 1 3 2.4c-.8.6-1.2 1-1.2 2" /><path d="M10 14.5h.01" /><path d="M10 17.5a7.5 7.5 0 1 0 0-15 7.5 7.5 0 0 0 0 15Z" /></BubbleIcon>
+                    <span>AI 提问</span>
+                  </button>
+                  <button type="button" className="bubble-action" onMouseDown={preventSelectionLoss} onClick={openDrawerFromBubble} aria-label="打开全部笔记面板">
+                    <BubbleIcon><path d="M5 5.5h10M5 10h10M5 14.5h6" /><path d="M15.5 14.5h.01" /></BubbleIcon>
+                    <span>面板{notes.length > 0 ? ` ${notes.length}` : ""}</span>
+                  </button>
+                </>
+              )}
+            </div>
+          ) : (
+            <div className="bubble-composer" role="dialog" aria-label={composerLabel}>
+              <blockquote>{bubbleQuote.slice(0, 160)}</blockquote>
+              {bubble.composerKind === "question" && (
+                <div className="prompt-chips" aria-label="快捷提问">
+                  <button type="button" className="prompt-chip" onMouseDown={preventSelectionLoss} onClick={() => { setInlineBody("解释这段"); inlineComposerRef.current?.focus(); }}>解释这段</button>
+                </div>
+              )}
+              <textarea
+                ref={inlineComposerRef}
+                value={inlineBody}
+                onChange={(e) => setInlineBody(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+                    e.preventDefault();
+                    void submitInline();
+                  }
+                }}
+                rows={3}
+                placeholder={bubble.composerKind === "question" ? "针对这段内容提问…" : "记录此刻想法…"}
+                aria-label={bubble.composerKind === "question" ? "输入问题" : "输入笔记"}
+                aria-describedby="selection-composer-hint"
+              />
+              <small id="selection-composer-hint" className="hint">按 Ctrl/Cmd + Enter {bubble.composerKind === "question" ? "保存并提问" : "保存笔记"}，Esc 返回</small>
+              {bubbleError && <p className="error" role="alert">{bubbleError}</p>}
+              <div className="actions bubble-composer-actions">
+                <button type="button" disabled={busy || !inlineBody.trim()} aria-busy={busy} onClick={() => void submitInline()}>{busy ? "保存中…" : bubble.composerKind === "question" ? "保存并提问" : "保存笔记"}</button>
+                <button type="button" className="bubble-cancel" onClick={collapseComposer}>取消</button>
+              </div>
+            </div>
+          )}
+          {bubble.mode === "toolbar" && bubbleError && <p className="error bubble-error" role="alert">{bubbleError}</p>}
+        </div>
+      )}
+      {local && (
+        <button type="button" className="drawer-toggle" ref={toggleRef} onClick={() => open ? closeDrawer(false) : openDrawer(toggleRef.current, "composer")} aria-expanded={open} aria-controls="note-drawer">
+          {open ? "收起笔记" : `笔记 / 问答（${notes.length}）`}
+        </button>
+      )}
+      {local && open && (
         <aside className="note-drawer" id="note-drawer" ref={drawerRef} tabIndex={-1} aria-labelledby="note-drawer-title">
           <header className="note-drawer-header">
             <h2 id="note-drawer-title">文章笔记与问答</h2>
@@ -359,20 +915,106 @@ export function ArticleWorkbench({ slug, html }: { slug: string; html: string })
               <button type="button" disabled={busy || !body.trim()} aria-busy={busy} onClick={() => void submitNote()}>{busy ? "保存中…" : kind === "question" ? "保存并提问" : "保存笔记"}</button>
               {selection && <button type="button" className="secondary" onClick={() => { setSelection(null); setStatus("已清除选区"); }}>清除选区</button>}
             </div>
-            {error && <p className="error" role="alert">{error}</p>}
+            {error && !editingNoteId && <p className="error" role="alert">{error}</p>}
+          </section>
+          <section className="rewrite-panel" aria-labelledby="rewrite-panel-title">
+            <h3 id="rewrite-panel-title">改写本文</h3>
+            {rewriteJob && (
+              <div className={`rewrite-status ${rewriteJob.status}`} role="status" aria-live="polite">
+                {rewriteJobActive && <span>正在改写本文…</span>}
+                {rewriteJob.status === "done" && (
+                  <>
+                    <span>改写完成，点击刷新查看最新版</span>
+                    <button type="button" className="secondary" onClick={() => window.location.reload()}>刷新文章</button>
+                  </>
+                )}
+                {rewriteJob.status === "failed" && <span>改写失败{rewriteJob.error ? `：${rewriteJob.error}` : ""}</span>}
+                {rewriteJob.status === "cancelled" && <span>改写任务已取消</span>}
+                <a href="/queue/">查看队列</a>
+              </div>
+            )}
+            <div className="prompt-chips rewrite-presets" aria-label="常用改写指令">
+              {["图解化密集段落", "补充核心源码片段", "融入笔记与问答结论", "精简重构"].map((preset) => (
+                <button key={preset} type="button" className="prompt-chip" onClick={() => appendRewritePreset(preset)}>{preset}</button>
+              ))}
+            </div>
+            <label htmlFor="rewrite-instruction">改写指令</label>
+            <textarea
+              id="rewrite-instruction"
+              value={rewriteInstruction}
+              onChange={(e) => setRewriteInstruction(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+                  e.preventDefault();
+                  void submitRewrite();
+                }
+              }}
+              rows={4}
+              placeholder="说明想如何改写；也可以只勾选下方笔记与问答。"
+              aria-describedby="rewrite-submit-hint"
+            />
+            <p className="hint">已选 {markedNotes.length} / {notes.length} 条笔记与问答</p>
+            <div className="actions rewrite-selection-actions" role="group" aria-label="批量选择纳入改写的笔记">
+              <button type="button" className="linklike" onClick={() => markAll(true)}>全选</button>
+              <button type="button" className="linklike" onClick={markUnresolvedOnly}>仅未解决</button>
+              <button type="button" className="linklike" onClick={() => markAll(false)}>清空</button>
+            </div>
+            {articleRepos.length > 0 && (
+              <label className="check"><input type="checkbox" checked={useDeepWiki} onChange={(e) => setUseDeepWiki(e.target.checked)} />结合仓库源码核对 (DeepWiki)</label>
+            )}
+            <label className="check"><input type="checkbox" checked={markNotesResolved} onChange={(e) => setMarkNotesResolved(e.target.checked)} />改写后将纳入的笔记标为已解决</label>
+            {rewriteError && <p className="error" role="alert">{rewriteError}</p>}
+            <div className="actions">
+              <button type="button" disabled={rewriteBusy || rewriteJobActive || (!rewriteInstruction.trim() && markedNotes.length === 0)} aria-busy={rewriteBusy || rewriteJobActive} onClick={() => void submitRewrite()}>{rewriteBusy ? "提交中…" : rewriteJobActive ? "改写进行中…" : "提交改写任务"}</button>
+            </div>
+            <small id="rewrite-submit-hint" className="hint">按 Ctrl/Cmd + Enter 提交；同一文章同时只允许一个改写任务。</small>
           </section>
           <section>
             <h3>全部笔记</h3>
-            {notes.length === 0 ? <p className="hint">还没有笔记。选中正文文字即可创建锚定笔记或提问。</p> : notes.map((note) => (
-              <article key={note.id} className={`note ${note.kind}`}>
+            {notes.length === 0 ? <p className="hint">还没有笔记。选中正文文字即可创建锚定笔记或提问。</p> : notes.map((note) => {
+              const displayBody = noteDisplayBody(note);
+              const editing = editingNoteId === note.id;
+              const mutationBusy = noteMutationId === note.id || editingBusyId === note.id;
+              return (
+              <article key={note.id} className={`note ${note.kind}`} aria-busy={mutationBusy}>
                 <header>
                   <strong>{note.kind === "question" ? "问题" : "笔记"}</strong>
                   <span className="status-badge">{note.status}</span>
                   {locatedIds.has(note.id) && <button type="button" className="linklike" aria-label={`定位到笔记：${noteExcerpt(note)}`} onClick={() => scrollToNote(note)}>定位</button>}
                   {!locatedIds.has(note.id) && <span className="status-badge">未定位</span>}
                 </header>
-                <p>{note.body}</p>
                 {note.quoteExact && <blockquote>{note.quoteExact}</blockquote>}
+                {editing ? (
+                  <div className="note-editor" aria-busy={editingBusyId === note.id}>
+                    <label className="sr-only" htmlFor={`edit-note-${note.id}`}>编辑{note.kind === "question" ? "问题" : "笔记"}</label>
+                    <textarea
+                      id={`edit-note-${note.id}`}
+                      ref={editTextareaRef}
+                      value={editingBody}
+                      onChange={(e) => setEditingBody(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+                          e.preventDefault();
+                          void saveEdit(note);
+                        } else if (e.key === "Escape") {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          cancelEdit(note);
+                        }
+                      }}
+                      rows={5}
+                      placeholder={note.quoteExact ? "在保留上方摘录的同时补充你的评论…" : "编辑笔记或问题…"}
+                      aria-describedby={`edit-note-hint-${note.id}`}
+                      disabled={editingBusyId === note.id}
+                    />
+                    <small id={`edit-note-hint-${note.id}`} className="hint">按 Ctrl/Cmd + Enter 保存，Esc 仅取消编辑{note.quoteExact ? "；上方摘录会保留" : ""}</small>
+                    {editError && <p className="error" role="alert">{editError}</p>}
+                    <div className="actions note-editor-actions">
+                      <button type="button" disabled={editingBusyId === note.id || !editingBody.trim()} aria-busy={editingBusyId === note.id} onClick={() => void saveEdit(note)}>{editingBusyId === note.id ? "保存中…" : "保存"}</button>
+                      <button type="button" className="secondary" disabled={editingBusyId === note.id} onClick={() => cancelEdit(note)}>取消</button>
+                    </div>
+                  </div>
+                ) : displayBody && <p>{displayBody}</p>}
                 {noteReplies(note.id).map((reply) => (
                   <div key={reply.id} className={`reply ${reply.author}`}>
                     <strong>{reply.author === "user" ? "你" : "AI"}</strong>
@@ -385,9 +1027,17 @@ export function ArticleWorkbench({ slug, html }: { slug: string; html: string })
                     })()}
                   </div>
                 ))}
+                <label className="check rewrite-mark"><input type="checkbox" checked={Boolean(rewriteMarks[note.id])} onChange={(e) => setRewriteMarks((current) => ({ ...current, [note.id]: e.target.checked }))} />纳入改写</label>
                 <div className="actions note-actions">
-                  <button type="button" className="linklike" aria-label={`编辑笔记：${noteExcerpt(note)}`} onClick={() => void editNote(note)}>编辑</button>
-                  {note.status !== "resolved" && <button type="button" className="linklike" aria-label={`标记已解决：${noteExcerpt(note)}`} onClick={() => void mutateNote(note, { status: "resolved" })}>标记已解决</button>}
+                  <button type="button" className="linklike" ref={(element) => {
+                    if (element) editButtonRefs.current.set(note.id, element);
+                    else editButtonRefs.current.delete(note.id);
+                  }} disabled={mutationBusy} aria-label={`编辑笔记：${noteExcerpt(note)}`} onClick={() => startEdit(note)}>编辑</button>
+                  {note.status !== "resolved" ? (
+                    <button type="button" className="linklike" disabled={mutationBusy} aria-busy={noteMutationId === note.id} aria-label={`标记已解决：${noteExcerpt(note)}`} onClick={() => void toggleResolved(note)}>标记已解决</button>
+                  ) : (
+                    <button type="button" className="linklike" disabled={mutationBusy} aria-busy={noteMutationId === note.id} aria-label={`重新打开：${noteExcerpt(note)}`} onClick={() => void toggleResolved(note)}>重新打开</button>
+                  )}
                   {note.kind === "question" && <button type="button" className="linklike" aria-label={`升格为主题：${noteExcerpt(note)}`} onClick={() => void promote(note)}>升格为主题</button>}
                   <button type="button" className="linklike danger" aria-label={`删除笔记：${noteExcerpt(note)}`} onClick={() => void removeNote(note)}>删除</button>
                 </div>
@@ -410,7 +1060,8 @@ export function ArticleWorkbench({ slug, html }: { slug: string; html: string })
                   </div>
                 )}
               </article>
-            ))}
+              );
+            })}
           </section>
         </aside>
       )}

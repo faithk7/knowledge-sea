@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import type { Job, JobLog } from "../../lib/store/types";
 
-function parseJobData(json: string | null): { title?: unknown; slug?: unknown; prompt?: unknown } | null {
+function parseJobData(json: string | null): { title?: unknown; slug?: unknown; prompt?: unknown; instruction?: unknown } | null {
   try { return JSON.parse(json ?? "null"); } catch { return null; }
 }
 
@@ -123,11 +123,16 @@ export function QueueView({ articleTitles }: { articleTitles: Record<string, str
         <div className="list">{jobs.map((job) => {
           const result = job.status === "done" ? parseJobData(job.resultJson) : null;
           const slug = typeof result?.slug === "string" ? result.slug : "";
-          const requestedTitle = parseJobData(job.payloadJson)?.title;
+          const payloadData = parseJobData(job.payloadJson);
+          const requestedTitle = payloadData?.title;
           const publishedTitle = Object.hasOwn(articleTitles, slug) ? articleTitles[slug] : result?.title;
+          const rewriteSlug = typeof payloadData?.slug === "string" ? payloadData.slug : "";
+          const rewriteTitle = rewriteSlug && Object.hasOwn(articleTitles, rewriteSlug) ? articleTitles[rewriteSlug] : rewriteSlug;
           const title = job.type === "generate_article"
             ? (typeof publishedTitle === "string" && publishedTitle.trim()) || (typeof requestedTitle === "string" && requestedTitle.trim()) || "生成文章"
-            : job.type;
+            : job.type === "rewrite_article"
+              ? `改写：${rewriteTitle || (typeof publishedTitle === "string" && publishedTitle.trim()) || "文章"}`
+              : job.type;
           const jobBusy = pending?.startsWith(`${job.id}:`) ?? false;
           const pendingKey = (key: string) => pending === `${job.id}:${key}`;
           const isExpanded = expanded === job.id;
