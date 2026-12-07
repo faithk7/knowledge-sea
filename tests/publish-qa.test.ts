@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parse as parseYaml } from "yaml";
 import type { Article } from "../src/lib/content/load";
 import { DeepSeekHarnessAdapter, buildDshPatchYaml } from "../src/lib/harness/deepseek";
+import { articleSystemPrompt } from "../src/lib/harness/prompts";
 import { callMcpTool } from "../src/lib/harness/mcp";
 import { getProfile } from "../src/lib/harness/profiles";
 import { buildQuestionContext } from "../src/lib/qa/context";
@@ -424,6 +425,17 @@ process.stdin.on("end", () => setTimeout(() => {
     const [firstResult, secondResult] = await Promise.all([first, second]);
     expect(firstResult).toContain("任务已取消或超时");
     expect(secondResult.outputText).toBe("survivor");
+  });
+
+  it("instructs generated articles to include concise, source-grounded code snippets", () => {
+    const prompt = articleSystemPrompt({
+      topics: [{ id: "agents", label: "编程 Agent" }],
+      tags: [{ id: "workflow", label: "工作流" }],
+    });
+    expect(prompt).toContain("用精炼的代码片段讲清核心机制");
+    expect(prompt).toContain("5–25 行");
+    expect(prompt).toContain("源码路径与关键符号");
+    expect(prompt).toContain("严禁虚构不存在的 API");
   });
 
 });

@@ -286,7 +286,7 @@ async function deepWikiContext(req: HarnessRequest): Promise<{ text: string; cit
       req.onLog("info", `DeepWiki：读取 ${repo} 仓库上下文`);
       const question =
         req.jobType === "generate_article"
-          ? `为技术文章「${req.articleTitle ?? repo}」梳理系统整体架构与关键实现。先给出组件职责、目录到运行组件的映射、依赖方向、进程或服务边界、状态与存储及外部依赖。再按场景从真实入口追踪多条独立的跨组件链路，涵盖适用的初始化、请求响应、流式事件、工具回调或失败恢复。逐条列出参与组件、关键函数、调用与返回顺序、跨边界数据和状态变化。指出关键机制所用的协议或数据结构及有证据的设计取舍。为主要关系附上源码路径、符号或文档链接，标明不确定之处。用中文给出可用于绘制架构图、时序图或状态图的证据要点。`
+          ? `为技术文章「${req.articleTitle ?? repo}」梳理系统整体架构与关键实现。先给出组件职责、目录到运行组件的映射、依赖方向、进程或服务边界、状态与存储及外部依赖。再按场景从真实入口追踪多条独立的跨组件链路，涵盖适用的初始化、请求响应、流式事件、工具回调或失败恢复。逐条列出参与组件、关键函数、调用与返回顺序、跨边界数据和状态变化。指出关键机制所用的协议或数据结构及有证据的设计取舍。为主要关系附上源码路径、符号、关键类型/函数签名或 5–20 行的核心源码摘录及文档链接，标明不确定之处。用中文给出可用于绘制架构图、时序图或状态图并撰写源码级解析的证据要点。`
           : req.userPrompt.slice(0, 2000);
       const text = await callMcpTool(server.url, "ask_wiki_question", { repoName: repo, question }, req.signal);
       if (!text.trim()) return null;
