@@ -746,3 +746,72 @@ async fn unknown_type_and_bad_payload_fail_permanently() {
     assert_eq!(failed.status, JobStatus::Failed);
     assert!(failed.error.unwrap().contains("payload"));
 }
+
+#[test]
+fn generate_article_matches_labels_and_infers_topics_and_tags_from_content() {
+    use knowledge_sea_lib::domain::{Taxonomy, TaxonomyTerm};
+    use knowledge_sea_lib::worker::generate_article::{
+        normalize_generated_markdown, GenerateArticlePayload,
+    };
+
+    let term = |id: &str, label: &str| TaxonomyTerm {
+        id: id.into(),
+        label: label.into(),
+        description: None,
+    };
+    let taxonomy = Taxonomy {
+        topics: vec![
+            term("kimi-code", "Kimi Code"),
+            term("mcp", "MCP 与工具协议"),
+            term("agent-ui", "Agent UI 与交互协议"),
+        ],
+        tags: vec![
+            term("setup", "安装配置"),
+            term("protocol", "协议规范"),
+            term("sandbox", "沙箱与安全"),
+            term("typescript", "TypeScript"),
+        ],
+    };
+
+    let label_matched = normalize_generated_markdown(
+        "---\nslug: mcp-labels\ntitle: MCP 标签匹配\nsummary: 摘要\ntopics: [MCP 与工具协议, ghost-topic]\ntags: [协议规范, TypeScript, ghost-tag]\n---\n\n正文。\n",
+        &GenerateArticlePayload {
+            topic_id: "t1".into(),
+            title: "MCP 标签匹配".into(),
+            prompt: "研究".into(),
+            repos: vec![],
+            suggested_topics: vec![],
+            suggested_tags: vec![],
+        },
+        "deep-research-default",
+        &taxonomy,
+        &[],
+    )
+    .expect("normalize");
+    assert!(label_matched.contains("topics:\n- mcp"), "{label_matched}");
+    assert!(
+        label_matched.contains("tags:\n- protocol\n- typescript"),
+        "{label_matched}"
+    );
+
+    let inferred = normalize_generated_markdown(
+        "---\nslug: mcp-inferred\ntitle: MCP Apps Sandbox\nsummary: TypeScript MCP protocol sandbox\ntopics: [ghost-topic]\ntags: [ghost-tag]\n---\n\n基于 TypeScript 的 MCP protocol 与 sandbox 隔离实现。\n",
+        &GenerateArticlePayload {
+            topic_id: "t2".into(),
+            title: "MCP Apps Sandbox".into(),
+            prompt: "研究".into(),
+            repos: vec!["https://github.com/modelcontextprotocol/ext-apps".into()],
+            suggested_topics: vec![],
+            suggested_tags: vec![],
+        },
+        "deep-research-default",
+        &taxonomy,
+        &[],
+    )
+    .expect("normalize");
+    assert!(inferred.contains("topics:\n- mcp"), "{inferred}");
+    assert!(!inferred.contains("kimi-code"), "{inferred}");
+    assert!(inferred.contains("- protocol"), "{inferred}");
+    assert!(inferred.contains("- sandbox"), "{inferred}");
+    assert!(inferred.contains("- typescript"), "{inferred}");
+}

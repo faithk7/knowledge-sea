@@ -216,6 +216,10 @@ describe("rewrite prompt", () => {
     expect(prompt).toContain("节点文案 ≤ 12 个汉字");
     expect(prompt).toContain("分支标签 ≤ 6 个字");
     expect(prompt).toContain("同一个判断节点不要挂 5 个以上分支");
+    expect(prompt).toContain("deep-research-sources");
+    expect(prompt).toContain("相关高星 GitHub 仓库");
+    expect(prompt).toContain("相关深度文章与官方资料");
+    expect(prompt).toContain("必须严格从上述已有清单的 ID 中精确选择");
     expect(prompt).toContain("stateDiagram-v2");
     expect(prompt).toContain("可视化配可复现的核心代码片段");
     expect(prompt).toContain("8–30 行");
@@ -532,6 +536,10 @@ process.stdin.on("end", () => setTimeout(() => {
     expect(prompt).toContain("节点文案 ≤ 12 个汉字");
     expect(prompt).toContain("分支标签 ≤ 6 个字");
     expect(prompt).toContain("同一个判断节点不要挂 5 个以上分支");
+    expect(prompt).toContain("deep-research-sources");
+    expect(prompt).toContain("相关高星 GitHub 仓库");
+    expect(prompt).toContain("相关深度文章与官方资料");
+    expect(prompt).toContain("必须严格从上述已有清单的 ID 中精确选择");
     expect(prompt).toContain("stateDiagram-v2");
     expect(prompt).toContain("状态矩阵表");
     expect(prompt).toContain("材料未说明");

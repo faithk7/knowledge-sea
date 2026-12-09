@@ -2,6 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { removeArticleFromApiCache } from "../desktop/api";
 
 export const ARTICLE_DELETED_EVENT = "knowledge-sea:article-deleted";
 
@@ -77,10 +78,11 @@ export function DeleteArticleButton({
         } catch {}
         throw new Error(message);
       }
+      removeArticleFromApiCache(slug);
       window.dispatchEvent(new CustomEvent(ARTICLE_DELETED_EVENT, { detail: { slug } }));
       onDeleted?.();
       if (redirectTo) router.push(redirectTo);
-      router.refresh();
+      if (typeof (router as { prefetch?: unknown }).prefetch === "function") router.refresh();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "删除失败");
       setBusy(false);

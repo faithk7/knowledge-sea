@@ -11,6 +11,7 @@ import type { HarnessAdapter } from "../src/lib/harness/types";
 import { QueueStore } from "../src/lib/store/queue";
 import { StateStore } from "../src/lib/store/state";
 import { createWorkerLoop, runJob, syncJobSideEffects } from "../src/lib/worker/runner";
+import { matchTaxonomyTerms, normalizeGeneratedMarkdown, resolveTaxonomyTerms, taxonomyCorpus } from "../src/lib/worker/handlers/generate-article";
 
 let mockDelayMs = 0;
 let activeMockJobs = 0;
@@ -435,5 +436,44 @@ published_at: 2026-09-15
     expect(state.getNote(note.id)?.status).toBe("resolved");
   });
 
+  it("matches normalized labels/case and falls back to content-scored topics and tags instead of defaulting blindly", () => {
+    const taxonomy = {
+      topics: [
+        { id: "kimi-code", label: "Kimi Code" },
+        { id: "mcp", label: "MCP 与工具协议" },
+        { id: "agent-ui", label: "Agent UI 与交互协议" },
+      ],
+      tags: [
+        { id: "setup", label: "安装配置" },
+        { id: "protocol", label: "协议规范" },
+        { id: "sandbox", label: "沙箱与安全" },
+        { id: "typescript", label: "TypeScript" },
+      ],
+    };
+
+    expect(matchTaxonomyTerms(["MCP 与工具协议", "agent_ui", "ghost-topic"], taxonomy.topics)).toEqual(["mcp", "agent-ui"]);
+    expect(matchTaxonomyTerms(["协议规范", "TypeScript", "ghost-tag"], taxonomy.tags)).toEqual(["protocol", "typescript"]);
+
+    const corpus = taxonomyCorpus(
+      "MCP Apps Sandbox Transport",
+      "基于 TypeScript 实现的 MCP 协议与沙箱中继",
+      ["https://github.com/modelcontextprotocol/ext-apps"],
+      "PostMessageTransport 负责 protocol 校验与 sandbox 隔离。",
+    );
+    expect(resolveTaxonomyTerms(["ghost-topic"], [], taxonomy.topics, corpus, 2, 2, true)).toEqual(["mcp"]);
+    expect(resolveTaxonomyTerms(["ghost-tag"], [], taxonomy.tags, corpus, 3, 5, false)).toEqual(["sandbox", "typescript", "protocol"]);
+
+    const normalized = normalizeGeneratedMarkdown(
+      `---\nslug: mcp-ext-apps\ntitle: MCP Apps Architecture\nsummary: MCP protocol sandbox runtime\ntopics: [ghost-topic]\ntags: [ghost-tag]\n---\n\n## 核心结论\n\n基于 TypeScript 的 MCP protocol 与 sandbox 设计。\n`,
+      { topicId: "t1", title: "MCP Apps Architecture", prompt: "研究", repos: ["https://github.com/modelcontextprotocol/ext-apps"], suggestedTopics: [], suggestedTags: [] },
+      "deep-research-default",
+      taxonomy,
+    );
+    expect(normalized).toContain("topics:\n  - mcp");
+    expect(normalized).not.toContain("kimi-code");
+    expect(normalized).toContain("- protocol");
+    expect(normalized).toContain("- sandbox");
+    expect(normalized).toContain("- typescript");
+  });
 
 });

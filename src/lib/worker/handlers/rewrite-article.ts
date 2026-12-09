@@ -9,6 +9,7 @@ import { buildRewriteContext } from "../../rewrite/context";
 import { ArticleStore } from "../../store/articles";
 import { publishStagedArticle, taxonomySummary, withContentPublishLock } from "../../store/publish";
 import type { JobHandler } from "../types";
+import { resolveTaxonomyTerms, taxonomyCorpus } from "./generate-article";
 
 const payloadSchema = z.object({
   slug: z.string().min(1),
@@ -25,7 +26,7 @@ function stripFence(text: string): string {
   return match?.[1]?.trim() ?? trimmed;
 }
 
-function normalizeRewriteMarkdown(
+export function normalizeRewriteMarkdown(
   output: string,
   article: NonNullable<Awaited<ReturnType<ArticleStore["getArticle"]>>>,
   profileId: string,
@@ -45,11 +46,12 @@ function normalizeRewriteMarkdown(
     }
   }
   const strings = (value: unknown) => Array.isArray(value) ? value.filter((x): x is string => typeof x === "string") : [];
-  const validTopics = new Set(taxonomy.topics.map((t) => t.id));
-  const validTags = new Set(taxonomy.tags.map((t) => t.id));
-  const modelTopics = strings(fm.topics).filter((id) => validTopics.has(id));
-  const modelTags = strings(fm.tags).filter((id) => validTags.has(id));
   const oldSource = article.source ?? undefined;
+  const title = typeof fm.title === "string" && fm.title.trim() ? fm.title.trim() : article.title;
+  const summary = typeof fm.summary === "string" && fm.summary.trim() ? fm.summary.trim().slice(0, 300) : article.summary;
+  const corpus = taxonomyCorpus(title, summary, oldSource?.repos ?? [], body);
+  const topics = resolveTaxonomyTerms(strings(fm.topics), [], taxonomy.topics, corpus, 2, 2, true);
+  const tags = resolveTaxonomyTerms(strings(fm.tags), [], taxonomy.tags, corpus, 3, 5, false);
   const modelSource = typeof fm.source === "object" && fm.source !== null ? (fm.source as Record<string, unknown>) : {};
   const generatedReferences = citations.map((c) => c.url).filter((x): x is string => typeof x === "string" && /^https?:\/\//.test(x));
   const source = {
@@ -61,10 +63,10 @@ function normalizeRewriteMarkdown(
   };
   const normalized = {
     slug: article.slug,
-    title: typeof fm.title === "string" && fm.title.trim() ? fm.title.trim() : article.title,
-    summary: typeof fm.summary === "string" && fm.summary.trim() ? fm.summary.trim().slice(0, 300) : article.summary,
-    topics: modelTopics.length > 0 ? [...new Set(modelTopics)].slice(0, 3) : article.topics,
-    tags: modelTags.length > 0 ? [...new Set(modelTags)].slice(0, 5) : article.tags,
+    title,
+    summary,
+    topics,
+    tags,
     language: fm.language === "en" ? "en" : article.language,
     status: "published",
     access: "free",

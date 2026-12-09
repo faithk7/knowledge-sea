@@ -116,6 +116,22 @@ fn mutation(client: &reqwest::Client, method: Method, url: String) -> reqwest::R
         .header("x-knowledge-sea-mutation", "1")
 }
 
+#[cfg(unix)]
+fn restore_mtime(path: &Path, modified: std::time::SystemTime) {
+    use std::os::unix::ffi::OsStrExt;
+    let duration = modified
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("mtime after epoch");
+    let c_path = std::ffi::CString::new(path.as_os_str().as_bytes()).expect("path bytes");
+    let time = libc::timespec {
+        tv_sec: duration.as_secs() as _,
+        tv_nsec: duration.subsec_nanos() as _,
+    };
+    let times = [time, time];
+    let result = unsafe { libc::utimensat(libc::AT_FDCWD, c_path.as_ptr(), times.as_ptr(), 0) };
+    assert_eq!(result, 0, "failed to restore mtime for {}", path.display());
+}
+
 #[tokio::test]
 async fn read_endpoints_match_desktop_contract() {
     let server = spawn_test_server().await;
@@ -664,6 +680,88 @@ async fn topics_jobs_and_actions_round_trip() {
         .await
         .unwrap();
     assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+
+    server.handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn delete_article_prunes_warm_content_cache_and_search_index() {
+    let server = spawn_test_server().await;
+    write_article(server.root.path(), "delete-me", "待删除正文");
+    let client = reqwest::Client::new();
+    let list_url = format!("{}/api/articles/", server.url);
+
+    let warmed = client.get(&list_url).send().await.unwrap();
+    assert_eq!(warmed.status(), StatusCode::OK);
+    let warmed = body_json(warmed).await;
+    for slug in ["existing", "delete-me"] {
+        assert!(warmed["articles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|article| article["slug"] == slug));
+    }
+    let warm_search = client
+        .get(format!("{}/api/search/", server.url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(warm_search.status(), StatusCode::OK);
+
+    let deleted = mutation(
+        &client,
+        Method::DELETE,
+        format!("{}/api/articles/delete-me/", server.url),
+    )
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(deleted.status(), StatusCode::OK);
+
+    #[cfg(unix)]
+    {
+        let survivor_path = server
+            .root
+            .path()
+            .join("content/articles/existing/index.md");
+        let original = fs::read_to_string(&survivor_path).unwrap();
+        let modified = fs::metadata(&survivor_path).unwrap().modified().unwrap();
+        fs::write(&survivor_path, "x".repeat(original.len())).unwrap();
+        restore_mtime(&survivor_path, modified);
+    }
+
+    let list = client.get(&list_url).send().await.unwrap();
+    assert_eq!(list.status(), StatusCode::OK);
+    let list = body_json(list).await;
+    let articles = list["articles"].as_array().unwrap();
+    assert!(articles.iter().any(|article| article["slug"] == "existing"));
+    assert!(articles
+        .iter()
+        .all(|article| article["slug"] != "delete-me"));
+
+    let deleted_q =
+        url::form_urlencoded::byte_serialize("摘要 delete-me".as_bytes()).collect::<String>();
+    let deleted_search = client
+        .get(format!("{}/api/search/?q={deleted_q}", server.url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(deleted_search.status(), StatusCode::OK);
+    let deleted_search = body_json(deleted_search).await;
+    assert_eq!(deleted_search["total"], 0);
+    assert_eq!(deleted_search["items"].as_array().unwrap().len(), 0);
+
+    let survivor_q =
+        url::form_urlencoded::byte_serialize("摘要 existing".as_bytes()).collect::<String>();
+    let survivor_search = client
+        .get(format!("{}/api/search/?q={survivor_q}", server.url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(survivor_search.status(), StatusCode::OK);
+    let survivor_search = body_json(survivor_search).await;
+    assert_eq!(survivor_search["total"], 1);
+    assert_eq!(survivor_search["items"][0]["slug"], "existing");
 
     server.handle.shutdown().await;
 }

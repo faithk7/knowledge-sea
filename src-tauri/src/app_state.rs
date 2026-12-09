@@ -211,6 +211,29 @@ impl AppState {
         *write_lock(&self.last_synced_fp) = None;
     }
 
+    pub fn remove_article_from_cache(&self, slug: &str) {
+        let mut cache = write_lock(&self.content_cache);
+        let Some(entry) = cache.as_ref() else {
+            drop(cache);
+            *write_lock(&self.last_synced_fp) = None;
+            return;
+        };
+        let old_fingerprint = entry.fingerprint.clone();
+        let mut updated = entry.content.as_ref().clone();
+        updated.articles.retain(|article| article.slug != slug);
+        let new_fingerprint = content_fingerprint(&self.workspace_root);
+        *cache = Some(CachedContent {
+            fingerprint: new_fingerprint.clone(),
+            content: Arc::new(updated),
+        });
+        drop(cache);
+
+        let mut last_synced = write_lock(&self.last_synced_fp);
+        if last_synced.as_deref() == Some(old_fingerprint.as_str()) {
+            *last_synced = Some(new_fingerprint);
+        }
+    }
+
     fn ensure_search_index_synced(
         &self,
         articles: &[Article],

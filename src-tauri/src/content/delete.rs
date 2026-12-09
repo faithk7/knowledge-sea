@@ -38,32 +38,45 @@ pub fn active_job_targets_slug(db: &SharedDb, slug: &str) -> DomainResult<bool> 
         })?
         .collect::<Result<Vec<_>, _>>()?;
     drop(stmt);
+    if rows.is_empty() {
+        return Ok(false);
+    }
 
     let mut note_slugs = HashMap::new();
-    let mut note_stmt = conn.prepare("SELECT id, slug FROM notes")?;
-    for row in note_stmt
-        .query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        })?
-        .collect::<Result<Vec<_>, _>>()?
+    if rows
+        .iter()
+        .any(|(job_type, _)| job_type == "answer_question")
     {
-        note_slugs.insert(row.0, row.1);
+        let mut note_stmt = conn.prepare("SELECT id, slug FROM notes")?;
+        for row in note_stmt
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?
+        {
+            note_slugs.insert(row.0, row.1);
+        }
+        drop(note_stmt);
     }
-    drop(note_stmt);
 
     let mut topic_slugs = HashMap::new();
-    let mut topic_stmt = conn.prepare("SELECT id, result_slug FROM topics")?;
-    for row in topic_stmt
-        .query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
-        })?
-        .collect::<Result<Vec<_>, _>>()?
+    if rows
+        .iter()
+        .any(|(job_type, _)| job_type == "generate_article")
     {
-        if let Some(result_slug) = row.1 {
-            topic_slugs.insert(row.0, result_slug);
+        let mut topic_stmt = conn.prepare("SELECT id, result_slug FROM topics")?;
+        for row in topic_stmt
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?
+        {
+            if let Some(result_slug) = row.1 {
+                topic_slugs.insert(row.0, result_slug);
+            }
         }
+        drop(topic_stmt);
     }
-    drop(topic_stmt);
 
     for (job_type, payload_json) in rows {
         let Ok(payload) = serde_json::from_str::<serde_json::Value>(&payload_json) else {

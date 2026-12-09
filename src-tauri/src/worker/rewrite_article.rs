@@ -1,5 +1,6 @@
 use super::generate_article::{
-    nonempty_or_none, split_frontmatter, strings_from_yaml, strip_fence, yaml_document,
+    nonempty_or_none, resolve_taxonomy_terms, split_frontmatter, strings_from_yaml, strip_fence,
+    taxonomy_corpus, yaml_document,
 };
 use super::{domain_err, find_article, io_err, prepare_staging, taxonomy_summary, JobContext};
 use crate::content::load::load_content;
@@ -88,21 +89,21 @@ pub fn normalize_rewrite_markdown(
 ) -> Result<String, HarnessError> {
     let text = strip_fence(output);
     let (fm, body) = split_frontmatter(&text);
-    let valid_topics: HashSet<_> = taxonomy.topics.iter().map(|t| t.id.as_str()).collect();
-    let valid_tags: HashSet<_> = taxonomy.tags.iter().map(|t| t.id.as_str()).collect();
-    let model_topics: Vec<_> = strings_from_yaml(
+    let model_topics = strings_from_yaml(
         super::generate_article::yaml_get(&fm, "topics").unwrap_or(&serde_yaml::Value::Null),
-    )
-    .into_iter()
-    .filter(|id| valid_topics.contains(id.as_str()))
-    .collect();
-    let model_tags: Vec<_> = strings_from_yaml(
+    );
+    let model_tags = strings_from_yaml(
         super::generate_article::yaml_get(&fm, "tags").unwrap_or(&serde_yaml::Value::Null),
-    )
-    .into_iter()
-    .filter(|id| valid_tags.contains(id.as_str()))
-    .collect();
+    );
     let old_source = article.source.clone().unwrap_or_default();
+    let title = nonempty_or_none(super::generate_article::yaml_get(&fm, "title"))
+        .unwrap_or_else(|| article.title.clone());
+    let summary = nonempty_or_none(super::generate_article::yaml_get(&fm, "summary"))
+        .map(|s| s.chars().take(300).collect())
+        .unwrap_or_else(|| article.summary.clone());
+    let corpus = taxonomy_corpus(&title, &summary, &old_source.repos, &body);
+    let topics = resolve_taxonomy_terms(model_topics, &[], &taxonomy.topics, &corpus, 2, 2, true);
+    let tags = resolve_taxonomy_terms(model_tags, &[], &taxonomy.tags, &corpus, 3, 5, false);
     let model_refs = strings_from_yaml(
         super::generate_article::yaml_get(
             super::generate_article::yaml_get(&fm, "source").unwrap_or(&serde_yaml::Value::Null),
@@ -124,31 +125,12 @@ pub fn normalize_rewrite_markdown(
         .filter(|v| reference_seen.insert(v.clone()))
         .take(50)
         .collect::<Vec<_>>();
-    let dedupe = |values: Vec<String>, cap: usize| {
-        let mut seen = HashSet::new();
-        values
-            .into_iter()
-            .filter(|v| seen.insert(v.clone()))
-            .take(cap)
-            .collect::<Vec<_>>()
-    };
     let normalized = RewriteFrontmatter {
         slug: article.slug.clone(),
-        title: nonempty_or_none(super::generate_article::yaml_get(&fm, "title"))
-            .unwrap_or_else(|| article.title.clone()),
-        summary: nonempty_or_none(super::generate_article::yaml_get(&fm, "summary"))
-            .map(|s| s.chars().take(300).collect())
-            .unwrap_or_else(|| article.summary.clone()),
-        topics: if model_topics.is_empty() {
-            article.topics.clone()
-        } else {
-            dedupe(model_topics, 3)
-        },
-        tags: if model_tags.is_empty() {
-            article.tags.clone()
-        } else {
-            dedupe(model_tags, 5)
-        },
+        title,
+        summary,
+        topics,
+        tags,
         language: if super::generate_article::yaml_get(&fm, "language").and_then(|v| v.as_str())
             == Some("en")
         {

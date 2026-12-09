@@ -83,12 +83,13 @@ function cachedGet<T>(key: string, signal?: AbortSignal): Promise<T> {
   let request = inflightRequests.get(key) as Promise<T> | undefined;
   if (!request) {
     const epoch = cacheEpoch;
-    request = apiFetch<T>(key).then((data) => {
-      if (epoch === cacheEpoch) apiCache.set(key, data);
+    let current!: Promise<T>;
+    current = apiFetch<T>(key).then((data) => {
+      if (epoch === cacheEpoch && inflightRequests.get(key) === current) apiCache.set(key, data);
       return data;
     });
+    request = current;
     inflightRequests.set(key, request);
-    const current = request;
     void request.finally(() => {
       if (inflightRequests.get(key) === current) inflightRequests.delete(key);
     }).catch(() => {});
@@ -99,6 +100,24 @@ function cachedGet<T>(key: string, signal?: AbortSignal): Promise<T> {
 
 function articleKey(slug: string) {
   return `/api/articles/${encodeURIComponent(slug)}/`;
+}
+
+export function removeArticleFromApiCache(slug: string): void {
+  apiCache.delete(articleKey(slug));
+  inflightRequests.delete(articleKey(slug));
+  inflightRequests.delete("/api/articles/");
+
+  const articles = apiCache.get("/api/articles/") as ArticlesResponse | undefined;
+  if (articles) {
+    articles.articles = articles.articles.filter((article) => article.slug !== slug);
+  }
+  for (const [key, value] of apiCache) {
+    if (!key.startsWith("/api/articles/") || key === "/api/articles/") continue;
+    const response = value as { related?: ArticleMeta[] };
+    if (Array.isArray(response.related)) {
+      response.related = response.related.filter((item) => item.slug !== slug);
+    }
+  }
 }
 
 export function fetchArticles(signal?: AbortSignal) {

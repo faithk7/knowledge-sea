@@ -1,13 +1,13 @@
 use super::{domain_err, io_err, prepare_staging, taxonomy_summary, JobContext};
 use crate::content::load::load_content;
 use crate::content::publish::{publish_staged_article, with_content_publish_lock, PublishOptions};
-use crate::domain::{Taxonomy, TopicStatus};
+use crate::domain::{Taxonomy, TaxonomyTerm, TopicStatus};
 use crate::harness::{prompts, HarnessError, HarnessRequest};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 
 #[derive(Clone, Debug, Deserialize)]
@@ -119,6 +119,126 @@ pub(crate) fn nonempty_or_none(value: Option<&serde_yaml::Value>) -> Option<Stri
         .filter(|s| !s.is_empty())
         .map(str::to_string)
 }
+
+fn normalize_lookup_key(value: &str) -> String {
+    let mut out = String::new();
+    let mut dash = false;
+    for ch in value.trim().to_lowercase().chars() {
+        if ch == '_' || ch.is_whitespace() {
+            if !dash {
+                out.push('-');
+                dash = true;
+            }
+        } else {
+            out.push(ch);
+            dash = false;
+        }
+    }
+    out.trim_matches('-').to_string()
+}
+
+pub(crate) fn match_taxonomy_terms(values: Vec<String>, terms: &[TaxonomyTerm]) -> Vec<String> {
+    let mut lookup = HashMap::<String, String>::new();
+    for term in terms {
+        for key in [&term.id, &term.label] {
+            let normalized = normalize_lookup_key(key);
+            if !normalized.is_empty() {
+                lookup.entry(normalized).or_insert_with(|| term.id.clone());
+            }
+        }
+    }
+    let mut seen = HashSet::new();
+    values
+        .into_iter()
+        .filter_map(|value| lookup.get(&normalize_lookup_key(&value)).cloned())
+        .filter(|id| seen.insert(id.clone()))
+        .collect()
+}
+
+fn count_phrase(corpus: &str, phrase: &str) -> usize {
+    let needle = phrase.trim().to_lowercase();
+    if needle.is_empty() {
+        return 0;
+    }
+    let bounded = needle.is_ascii();
+    let mut count = 0usize;
+    let mut start = 0usize;
+    while let Some(relative) = corpus.get(start..).and_then(|text| text.find(&needle)) {
+        let index = start + relative;
+        let end = index + needle.len();
+        let before = corpus[..index].chars().next_back();
+        let after = corpus[end..].chars().next();
+        let ascii_boundary = !before.is_some_and(|ch| ch.is_ascii_alphanumeric())
+            && !after.is_some_and(|ch| ch.is_ascii_alphanumeric());
+        if !bounded || ascii_boundary {
+            count += 1;
+        }
+        start = end;
+    }
+    count
+}
+
+fn score_taxonomy_term(corpus: &str, term: &TaxonomyTerm) -> usize {
+    let id = term.id.to_lowercase();
+    let spaced_id = id.replace('-', " ");
+    count_phrase(corpus, &id) * 3
+        + if spaced_id == id {
+            0
+        } else {
+            count_phrase(corpus, &spaced_id) * 3
+        }
+        + count_phrase(corpus, &term.label) * 2
+}
+
+pub(crate) fn infer_taxonomy_terms(
+    corpus: &str,
+    terms: &[TaxonomyTerm],
+    cap: usize,
+) -> Vec<String> {
+    let mut scored = terms
+        .iter()
+        .enumerate()
+        .map(|(index, term)| (score_taxonomy_term(corpus, term), index, term.id.clone()))
+        .filter(|(score, _, _)| *score > 0)
+        .collect::<Vec<_>>();
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    scored.into_iter().take(cap).map(|(_, _, id)| id).collect()
+}
+
+pub(crate) fn resolve_taxonomy_terms(
+    model_values: Vec<String>,
+    suggested_values: &[String],
+    terms: &[TaxonomyTerm],
+    corpus: &str,
+    infer_cap: usize,
+    cap: usize,
+    fallback_first: bool,
+) -> Vec<String> {
+    let model = match_taxonomy_terms(model_values, terms);
+    if !model.is_empty() {
+        return model.into_iter().take(cap).collect();
+    }
+    let suggested = match_taxonomy_terms(suggested_values.to_vec(), terms);
+    if !suggested.is_empty() {
+        return suggested.into_iter().take(cap).collect();
+    }
+    let inferred = infer_taxonomy_terms(corpus, terms, infer_cap);
+    if !inferred.is_empty() {
+        return inferred.into_iter().take(cap).collect();
+    }
+    if fallback_first {
+        terms
+            .first()
+            .map(|term| vec![term.id.clone()])
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    }
+}
+
+pub(crate) fn taxonomy_corpus(title: &str, summary: &str, repos: &[String], body: &str) -> String {
+    format!("{title}\n{summary}\n{}\n{body}", repos.join("\n")).to_lowercase()
+}
 fn valid_http_urls(values: impl IntoIterator<Item = String>) -> Vec<String> {
     let mut seen = HashSet::new();
     values
@@ -166,59 +286,9 @@ pub fn normalize_generated_markdown(
     let text = strip_fence(output);
     let (fm, body) = split_frontmatter(&text);
     let title = nonempty_or_none(yaml_get(&fm, "title")).unwrap_or_else(|| payload.title.clone());
-    let valid_topics: HashSet<_> = taxonomy.topics.iter().map(|t| t.id.as_str()).collect();
-    let valid_tags: HashSet<_> = taxonomy.tags.iter().map(|t| t.id.as_str()).collect();
-    let model_topics: Vec<_> =
-        strings_from_yaml(yaml_get(&fm, "topics").unwrap_or(&serde_yaml::Value::Null))
-            .into_iter()
-            .filter(|id| valid_topics.contains(id.as_str()))
-            .collect();
-    let model_tags: Vec<_> =
-        strings_from_yaml(yaml_get(&fm, "tags").unwrap_or(&serde_yaml::Value::Null))
-            .into_iter()
-            .filter(|id| valid_tags.contains(id.as_str()))
-            .collect();
-    let fallback_topics: Vec<_> = payload
-        .suggested_topics
-        .iter()
-        .filter(|id| valid_topics.contains(id.as_str()))
-        .cloned()
-        .collect();
-    let fallback_tags: Vec<_> = payload
-        .suggested_tags
-        .iter()
-        .filter(|id| valid_tags.contains(id.as_str()))
-        .cloned()
-        .collect();
-    let first_topic = taxonomy
-        .topics
-        .first()
-        .map(|t| t.id.clone())
-        .unwrap_or_default();
-    let raw_topics = if !model_topics.is_empty() {
-        model_topics
-    } else if !fallback_topics.is_empty() {
-        fallback_topics
-    } else {
-        vec![first_topic]
-    };
-    let raw_tags = if !model_tags.is_empty() {
-        model_tags
-    } else {
-        fallback_tags
-    };
-    let mut topic_seen = HashSet::new();
-    let topics = raw_topics
-        .into_iter()
-        .filter(|v| topic_seen.insert(v.clone()))
-        .take(3)
-        .collect::<Vec<_>>();
-    let mut tag_seen = HashSet::new();
-    let tags = raw_tags
-        .into_iter()
-        .filter(|v| tag_seen.insert(v.clone()))
-        .take(5)
-        .collect::<Vec<_>>();
+    let model_topics =
+        strings_from_yaml(yaml_get(&fm, "topics").unwrap_or(&serde_yaml::Value::Null));
+    let model_tags = strings_from_yaml(yaml_get(&fm, "tags").unwrap_or(&serde_yaml::Value::Null));
     let summary = nonempty_or_none(yaml_get(&fm, "summary"))
         .map(|s| s.chars().take(300).collect())
         .unwrap_or_else(|| {
@@ -234,6 +304,25 @@ pub fn normalize_generated_markdown(
                 fallback
             }
         });
+    let corpus = taxonomy_corpus(&title, &summary, &payload.repos, &body);
+    let topics = resolve_taxonomy_terms(
+        model_topics,
+        &payload.suggested_topics,
+        &taxonomy.topics,
+        &corpus,
+        2,
+        2,
+        true,
+    );
+    let tags = resolve_taxonomy_terms(
+        model_tags,
+        &payload.suggested_tags,
+        &taxonomy.tags,
+        &corpus,
+        3,
+        5,
+        false,
+    );
     let now = crate::store::db::now_iso();
     let normalized = GeneratedFrontmatter {
         slug: nonempty_or_none(yaml_get(&fm, "slug")).unwrap_or_else(|| slugify(&title)),

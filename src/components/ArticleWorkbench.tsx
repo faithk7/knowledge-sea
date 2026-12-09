@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, ReactNode } from "react";
 import type { Job, Note, NoteReply } from "../lib/store/types";
 import { renderArticleDiagrams } from "./article-diagrams";
+import { highlightCodeBlocks } from "./code-highlight";
 
 
 function textWithoutControls(element: Element): string {
@@ -878,7 +879,9 @@ export function ArticleWorkbench({ slug, html }: { slug: string; html: string })
 
   useEffect(() => {
     const root = proseRef.current;
-    if (!root || !local) return;
+    if (!root) return;
+    highlightCodeBlocks(root);
+    if (!local) return;
     unwrapNoteHighlights(root);
     root.querySelectorAll(".note-marker").forEach((x) => x.remove());
     const found = new Set<string>();

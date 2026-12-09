@@ -243,12 +243,17 @@ fn article_prompt_contains_visualization_and_code_requirements() {
     assert!(article.contains("同一个判断节点不要挂 5 个以上分支"));
     assert!(article.contains("状态矩阵表"));
     assert!(article.contains("材料未说明"));
+    assert!(article.contains("deep-research-sources"));
+    assert!(article.contains("相关高星 GitHub 仓库"));
+    assert!(article.contains("相关深度文章与官方资料"));
+    assert!(article.contains("必须严格从上述已有清单的 ID 中精确选择"));
     assert!(article.contains("代码片段"));
     assert!(article.contains("机制：名称"));
     let rewrite = knowledge_sea_lib::harness::prompts::rewrite_system_prompt(&taxonomy);
     assert!(rewrite.contains("改写专用规则"));
     assert!(rewrite.contains("严格保留原文章的 slug"));
     assert!(rewrite.contains("单张图节点 ≤ 8 个"));
+    assert!(rewrite.contains("相关高星 GitHub 仓库"));
 }
 
 #[test]

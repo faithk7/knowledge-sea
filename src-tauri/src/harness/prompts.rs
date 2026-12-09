@@ -4,12 +4,21 @@ use std::path::Path;
 
 const EMBEDDED_DIAGRAM_SKILL: &str =
     include_str!("../../../config/dsh-skills/mermaid-diagram-specialist.md");
+const EMBEDDED_RESEARCH_SKILL: &str =
+    include_str!("../../../config/dsh-skills/deep-research-sources.md");
 
 fn diagram_skill(root: Option<&Path>) -> String {
     root.and_then(|root| {
         fs::read_to_string(root.join("config/dsh-skills/mermaid-diagram-specialist.md")).ok()
     })
     .unwrap_or_else(|| EMBEDDED_DIAGRAM_SKILL.to_string())
+}
+
+fn research_skill(root: Option<&Path>) -> String {
+    root.and_then(|root| {
+        fs::read_to_string(root.join("config/dsh-skills/deep-research-sources.md")).ok()
+    })
+    .unwrap_or_else(|| EMBEDDED_RESEARCH_SKILL.to_string())
 }
 
 pub fn article_system_prompt(taxonomy: &Taxonomy) -> String {
@@ -30,10 +39,11 @@ pub fn article_system_prompt_with_root(taxonomy: &Taxonomy, root: Option<&Path>)
         .collect::<Vec<_>>()
         .join("；");
     let diagram_skill = diagram_skill(root);
+    let research_skill = research_skill(root);
     format!(
         r#"你是 Knowledge Sea 的深度研究作者。只输出一份可发布的 Markdown 文件全文，不要用代码围栏包住整篇文章。
 
-文件必须以 YAML frontmatter 开头并严格包含：slug、title、summary、topics、tags、language、status、access、published_at、source。status 必须是 published，access 必须是 free。slug 只能含小写字母数字连字符。优先复用这些已有主题：{topics}；已有标签：{tags}。若确实需要新词，也必须使用小写字母数字连字符。
+文件必须以 YAML frontmatter 开头并严格包含：slug、title、summary、topics、tags、language、status、access、published_at、source。status 必须是 published，access 必须是 free。slug 只能含小写字母数字连字符。可用主题清单：{topics}；可用标签清单：{tags}。topics（1–2 个）与 tags（2–5 个）必须严格从上述已有清单的 ID 中精确选择（写英文 ID，不写中文 label，不编造清单外的新词）。严禁随意套用不相关的默认主题或标签（例如只有文章真正围绕 Kimi Code / Codex 时才选 kimi-code / codex；只有以安装配置为主时才选 setup）。必须依据目标仓库与正文的核心技术领域精准标注。
 
 frontmatter 的 source 示例：
 source:
@@ -59,9 +69,14 @@ source:
 2. 每段代码前后标明对应的源码路径与关键符号（例如 `src/core/engine.ts` 中的 `dispatch`），用简短要点解释它保障了什么不变量、防住了什么竞态/边界问题，让读者能直接迁移到自己的工程实现中。
 3. 代码必须基于已核对的源码或官方文档，严禁虚构不存在的 API 或实现；如为突出核心逻辑做了裁剪或抽象，需用注释明确标注（如 `// 简化示意`）。
 
+按以下 deep-research-sources 技能说明检索、核验并组织参考来源，技能元数据仅供参考：
+
+{}
+
 按以下 mermaid-diagram-specialist 技能说明绘图，技能元数据仅供参考：
 
 {}"#,
+        research_skill.trim(),
         diagram_skill.trim()
     )
 }

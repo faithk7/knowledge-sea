@@ -1,12 +1,58 @@
 topics:
+  - id: ai-coding
+    label: AI 编程 Agent
+  - id: agent-ui
+    label: Agent UI 与交互协议
+  - id: agent-orchestration
+    label: 多 Agent 编排与运行时
+  - id: mcp
+    label: MCP 与工具协议
+  - id: computer-use
+    label: 桌面与浏览器操控
+  - id: open-source
+    label: 开源架构导读
   - id: kimi-code
     label: Kimi Code
   - id: codex
     label: Codex
 tags:
-  - id: setup
-    label: 安装配置
+  - id: architecture
+    label: 系统架构
+  - id: protocol
+    label: 协议规范
+  - id: runtime
+    label: 运行时
+  - id: sandbox
+    label: 沙箱与安全
+  - id: streaming
+    label: 流式传输
+  - id: state-machine
+    label: 状态机
+  - id: orchestration
+    label: 任务编排
+  - id: multi-agent
+    label: 多代理协同
+  - id: ag-ui
+    label: AG-UI
+  - id: mcp-apps
+    label: MCP Apps
+  - id: gui-agent
+    label: GUI 操控
+  - id: sdk
+    label: SDK 与扩展
+  - id: react
+    label: React 前端
+  - id: rust
+    label: Rust
+  - id: typescript
+    label: TypeScript
+  - id: cli
+    label: 命令行工具
   - id: coding-agent
     label: 编程 Agent
   - id: workflow
     label: 工作流
+  - id: setup
+    label: 安装配置
+  - id: troubleshooting
+    label: 排障与选型

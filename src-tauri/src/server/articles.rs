@@ -124,7 +124,7 @@ pub async fn delete_article(
     Path(slug): Path<String>,
 ) -> Result<Response, ApiError> {
     let result = delete_article_by_slug(&slug, &state.workspace_root, &state.state, &state.queue)?;
-    state.invalidate_content_cache();
+    state.remove_article_from_cache(&slug);
     Ok(json_response(StatusCode::OK, result))
 }
 

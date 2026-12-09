@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { act, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { clearApiCache, fetchArticle, fetchArticles, prefetchRoute, useApi } from "../src/desktop/api";
+import { clearApiCache, fetchArticle, fetchArticles, fetchTaxonomy, getCached, prefetchRoute, useApi, type ArticleResponse, type ArticlesResponse, type TaxonomyResponse } from "../src/desktop/api";
 import Link from "../src/desktop/compat/next-link";
 import { usePathname, useSearchParams } from "../src/desktop/compat/next-navigation";
 import { App } from "../src/desktop/App";
@@ -205,6 +205,51 @@ describe("desktop pages", () => {
     expect(container.textContent).toContain("精选");
     expect(container.textContent).toContain("桌面文章");
     expect(document.title).toBe("KS");
+  });
+
+  it("removes a deleted article from HomePage without nuking unrelated cache entries", async () => {
+    vi.stubEnv("NEXT_PUBLIC_LOCAL_SERVICE", "1");
+    const otherMeta = { ...meta, slug: "other", title: "保留文章", recommended: false };
+    const otherArticle = { ...article, slug: "other", title: "保留文章" };
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      if (url === "/api/articles/" && method === "GET") return json({ articles: [meta, otherMeta], redirects: {} });
+      if (url === "/api/taxonomy/") return json(taxonomy);
+      if (url === "/api/articles/article/" && method === "GET") return json({ article, related: [otherMeta], starred: false });
+      if (url === "/api/articles/other/" && method === "GET") return json({ article: otherArticle, related: [meta], starred: false });
+      if (url === "/api/articles/article/" && method === "DELETE") return json({ slug: "article", deleted: true, trashPath: "trash" });
+      return json({ error: "not found" }, 404);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    await Promise.all([fetchArticles(), fetchArticle("article"), fetchArticle("other"), fetchTaxonomy()]);
+    const listBefore = getCached<ArticlesResponse>("/api/articles/");
+    const taxonomyBefore = getCached<TaxonomyResponse>("/api/taxonomy/");
+    expect(listBefore?.articles.map((item) => item.slug)).toEqual(["article", "other"]);
+
+    const container = await render(<HomePage />);
+    expect(container.textContent).toContain("桌面文章");
+    expect(container.textContent).toContain("保留文章");
+    const listCalls = () => fetchMock.mock.calls.filter(([input, init]) => String(input) === "/api/articles/" && !(init?.method)).length;
+    const taxonomyCalls = () => fetchMock.mock.calls.filter(([input]) => String(input) === "/api/taxonomy/").length;
+    const listCallsBeforeDelete = listCalls();
+    const taxonomyCallsBeforeDelete = taxonomyCalls();
+
+    await click(container.querySelector('button[aria-label="删除文章：桌面文章"]'));
+    await click(container.querySelector('button[aria-label="确认删除文章：桌面文章"]'));
+
+    expect(fetchMock.mock.calls.some(([input, init]) => String(input) === "/api/articles/article/" && init?.method === "DELETE")).toBe(true);
+    expect(container.textContent).not.toContain("桌面文章");
+    expect(container.textContent).toContain("保留文章");
+    const cachedList = getCached<ArticlesResponse>("/api/articles/");
+    expect(cachedList).not.toBe(listBefore);
+    expect(cachedList?.articles.map((item) => item.slug)).toEqual(["other"]);
+    expect(getCached<ArticleResponse>("/api/articles/article/")).toBeUndefined();
+    const otherResponse = getCached<ArticleResponse>("/api/articles/other/");
+    expect(otherResponse && "related" in otherResponse ? otherResponse.related : undefined).toEqual([]);
+    expect(getCached<TaxonomyResponse>("/api/taxonomy/")).toBe(taxonomyBefore);
+    expect(listCalls()).toBe(listCallsBeforeDelete);
+    expect(taxonomyCalls()).toBe(taxonomyCallsBeforeDelete);
   });
 
   it("follows article redirects with replace and renders the target article", async () => {
