@@ -1,6 +1,6 @@
 mod common;
 
-use common::{setup_root, write_file};
+use common::{setup_root, write_article, write_file};
 use knowledge_sea_lib::app_state::AppState;
 use knowledge_sea_lib::content::blocks::extract_blocks;
 use knowledge_sea_lib::server::{start_server, ServerHandle};
@@ -8,12 +8,15 @@ use reqwest::{Method, StatusCode};
 use serde_json::{json, Value};
 use std::fs;
 use std::path::Path;
+use std::sync::Arc;
+use std::time::Instant;
 use tempfile::TempDir;
 use tokio_util::sync::CancellationToken;
 
 struct TestServer {
     url: String,
     root: TempDir,
+    state: AppState,
     handle: ServerHandle,
 }
 
@@ -71,12 +74,13 @@ async fn spawn_test_server() -> TestServer {
     )
     .expect("app state");
     state.sync_search_index().expect("sync search");
-    let handle = start_server(state, CancellationToken::new())
+    let handle = start_server(state.clone(), CancellationToken::new())
         .await
         .expect("start server");
     TestServer {
         url: format!("http://{}", handle.addr),
         root,
+        state,
         handle,
     }
 }
@@ -161,6 +165,11 @@ async fn read_endpoints_match_desktop_contract() {
         .unwrap()
         .iter()
         .all(|article| article["starred"].is_boolean()));
+    assert!(articles["articles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|article| article.get("plainText").is_none()));
     assert_eq!(articles["redirects"]["old-existing"], "existing");
 
     let detail = client
@@ -210,6 +219,107 @@ async fn read_endpoints_match_desktop_contract() {
         .await
         .unwrap();
     assert_eq!(no_slash.status(), StatusCode::OK);
+
+    server.handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn repeated_article_reads_hit_the_content_cache() {
+    let server = spawn_test_server().await;
+    for index in 0..80 {
+        write_article(
+            server.root.path(),
+            &format!("cache-{index}"),
+            &format!("缓存正文 {index}"),
+        );
+    }
+    let client = reqwest::Client::new();
+    let detail_url = format!("{}/api/articles/existing/", server.url);
+    let list_url = format!("{}/api/articles/", server.url);
+
+    let first_detail = client.get(&detail_url).send().await.unwrap();
+    assert_eq!(first_detail.status(), StatusCode::OK);
+    let first_detail = body_json(first_detail).await;
+    let first_list = client.get(&list_url).send().await.unwrap();
+    assert_eq!(first_list.status(), StatusCode::OK);
+    let first_list = body_json(first_list).await;
+    let cached_content = server.state.load_content().unwrap();
+
+    let started = Instant::now();
+    for _ in 0..10 {
+        let detail = client.get(&detail_url).send().await.unwrap();
+        assert_eq!(detail.status(), StatusCode::OK);
+        assert_eq!(body_json(detail).await, first_detail);
+        let list = client.get(&list_url).send().await.unwrap();
+        assert_eq!(list.status(), StatusCode::OK);
+        assert_eq!(body_json(list).await, first_list);
+    }
+    assert!(Arc::ptr_eq(
+        &cached_content,
+        &server.state.load_content().unwrap()
+    ));
+    assert!(
+        started.elapsed().as_millis() < 1_000,
+        "20 cached article requests took {:?}",
+        started.elapsed()
+    );
+    server.handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn article_filesystem_changes_invalidate_the_content_cache() {
+    let server = spawn_test_server().await;
+    let client = reqwest::Client::new();
+    let detail_url = format!("{}/api/articles/existing/", server.url);
+    let detail = client.get(&detail_url).send().await.unwrap();
+    assert_eq!(detail.status(), StatusCode::OK);
+    assert_eq!(body_json(detail).await["article"]["title"], "标题 existing");
+
+    let index_path = server
+        .root
+        .path()
+        .join("content/articles/existing/index.md");
+    let original = fs::read_to_string(&index_path).unwrap();
+    let updated =
+        original.replace("标题 existing", "标题 existing 已更新") + "\n长度变化的新正文\n";
+    fs::write(&index_path, updated).unwrap();
+    let detail = client.get(&detail_url).send().await.unwrap();
+    assert_eq!(detail.status(), StatusCode::OK);
+    let detail = body_json(detail).await;
+    assert_eq!(detail["article"]["title"], "标题 existing 已更新");
+    assert!(detail["article"]["plainText"]
+        .as_str()
+        .unwrap()
+        .contains("长度变化的新正文"));
+
+    write_article(server.root.path(), "newly-added", "新增正文");
+    let added_url = format!("{}/api/articles/newly-added/", server.url);
+    let added = client.get(&added_url).send().await.unwrap();
+    assert_eq!(added.status(), StatusCode::OK);
+    let list = client
+        .get(format!("{}/api/articles/", server.url))
+        .send()
+        .await
+        .unwrap();
+    assert!(body_json(list).await["articles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|article| article["slug"] == "newly-added"));
+
+    fs::remove_dir_all(server.root.path().join("content/articles/newly-added")).unwrap();
+    let removed = client.get(&added_url).send().await.unwrap();
+    assert_eq!(removed.status(), StatusCode::NOT_FOUND);
+    let list = client
+        .get(format!("{}/api/articles/", server.url))
+        .send()
+        .await
+        .unwrap();
+    assert!(body_json(list).await["articles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|article| article["slug"] != "newly-added"));
 
     server.handle.shutdown().await;
 }

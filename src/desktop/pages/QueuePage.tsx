@@ -3,7 +3,7 @@ import { QueueView } from "../../app/queue/QueueView";
 import { fetchArticles, useApi } from "../api";
 
 export function QueuePage() {
-  const { data, error, loading } = useApi((signal) => fetchArticles(signal), []);
+  const { data, error, loading } = useApi((signal) => fetchArticles(signal), [], { cacheKey: "/api/articles/" });
 
   useEffect(() => {
     document.title = "任务队列 · KS";

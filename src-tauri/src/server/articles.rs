@@ -1,6 +1,7 @@
 use super::{json_response, parse_json, validate_text, ApiError};
 use crate::app_state::AppState;
-use crate::content::{delete::delete_article_by_slug, recommend::related_to};
+use crate::content::{delete::delete_article_by_slug, recommend::RELATED_LIMIT};
+use crate::domain::{Article, ArticleMeta};
 use axum::{
     body::Bytes,
     extract::{Path, State},
@@ -9,6 +10,64 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::json;
+use std::collections::{HashMap, HashSet};
+
+fn article_meta(article: &Article) -> ArticleMeta {
+    ArticleMeta {
+        slug: article.slug.clone(),
+        title: article.title.clone(),
+        summary: article.summary.clone(),
+        topics: article.topics.clone(),
+        tags: article.tags.clone(),
+        language: article.language,
+        published_at: article.published_at.clone(),
+        recommended: article.recommended,
+        related: article.related.clone(),
+        updated_at: article.updated_at.clone(),
+        source: article.source.clone(),
+        starred: None,
+        plain_text: None,
+    }
+}
+
+fn related_from_newest_index(article: &ArticleMeta, index: &[ArticleMeta]) -> Vec<ArticleMeta> {
+    let by_slug: HashMap<&str, &ArticleMeta> = index
+        .iter()
+        .map(|item| (item.slug.as_str(), item))
+        .collect();
+    let mut chosen = Vec::new();
+    let mut chosen_slugs = HashSet::new();
+    for slug in &article.related {
+        if let Some(candidate) = by_slug.get(slug.as_str()) {
+            if candidate.slug != article.slug && chosen_slugs.insert(candidate.slug.clone()) {
+                chosen.push((*candidate).clone());
+            }
+        }
+    }
+
+    let shared = |candidate: &ArticleMeta| {
+        candidate
+            .topics
+            .iter()
+            .filter(|topic| article.topics.contains(topic))
+            .count()
+            + candidate
+                .tags
+                .iter()
+                .filter(|tag| article.tags.contains(tag))
+                .count()
+    };
+    let mut filler = index
+        .iter()
+        .filter(|item| item.slug != article.slug && !chosen_slugs.contains(&item.slug))
+        .map(|item| (shared(item), item.clone()))
+        .filter(|(score, _)| *score > 0)
+        .collect::<Vec<_>>();
+    filler.sort_by(|(left, _), (right, _)| right.cmp(left));
+    chosen.extend(filler.into_iter().map(|(_, item)| item));
+    chosen.truncate(RELATED_LIMIT);
+    chosen
+}
 
 pub async fn list_articles(State(state): State<AppState>) -> Result<Response, ApiError> {
     let content = super::api::load_content(&state)?;
@@ -17,7 +76,7 @@ pub async fn list_articles(State(state): State<AppState>) -> Result<Response, Ap
         .articles
         .iter()
         .map(|article| {
-            let mut meta = article.to_meta();
+            let mut meta = article_meta(article);
             meta.starred = Some(starred.contains(&article.slug));
             meta
         })
@@ -43,17 +102,13 @@ pub async fn get_article(
     let index = content
         .articles
         .iter()
-        .map(|article| article.to_meta())
+        .map(article_meta)
         .collect::<Vec<_>>();
-    let Some(article) = content
-        .articles
-        .into_iter()
-        .find(|article| article.slug == slug)
-    else {
+    let Some(article) = content.articles.iter().find(|article| article.slug == slug) else {
         return Err(ApiError::not_found("文章不存在"));
     };
-    let meta = article.to_meta();
-    let mut related = related_to(&meta, &index, None);
+    let meta = article_meta(article);
+    let mut related = related_from_newest_index(&meta, &index);
     for item in &mut related {
         item.starred = Some(starred_slugs.contains(&item.slug));
     }
@@ -69,6 +124,7 @@ pub async fn delete_article(
     Path(slug): Path<String>,
 ) -> Result<Response, ApiError> {
     let result = delete_article_by_slug(&slug, &state.workspace_root, &state.state, &state.queue)?;
+    state.invalidate_content_cache();
     Ok(json_response(StatusCode::OK, result))
 }
 

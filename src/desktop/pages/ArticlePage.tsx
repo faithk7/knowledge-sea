@@ -5,14 +5,20 @@ import { ArticleWorkbench } from "../../components/ArticleWorkbench";
 import { DeleteArticleButton } from "../../components/DeleteArticleButton";
 import { StarButton } from "../../components/StarButton";
 import { formatDate } from "../../lib/format";
-import { fetchArticle, fetchTaxonomy, useApi } from "../api";
+import { fetchArticle, fetchTaxonomy, getCached, useApi, type ArticleResponse, type TaxonomyResponse } from "../api";
 import { navigate } from "../router";
 
 export function ArticlePage({ slug }: { slug: string }) {
   const { data, error, loading } = useApi(async (signal) => {
     const [articleResponse, taxonomy] = await Promise.all([fetchArticle(slug, signal), fetchTaxonomy(signal)]);
     return { articleResponse, taxonomy };
-  }, [slug]);
+  }, [slug], {
+    initialData: () => {
+      const articleResponse = getCached<ArticleResponse>(`/api/articles/${encodeURIComponent(slug)}/`);
+      const taxonomy = getCached<TaxonomyResponse>("/api/taxonomy/");
+      return articleResponse && taxonomy ? { articleResponse, taxonomy } : undefined;
+    },
+  });
 
   const response = data?.articleResponse;
 

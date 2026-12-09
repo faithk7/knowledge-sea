@@ -2,15 +2,16 @@ use super::{json_response, ApiError};
 use crate::app_state::AppState;
 use crate::content::load::Content;
 use crate::domain::DomainError;
-use crate::store::search::{search_server, SearchQuery};
+use crate::store::search::SearchQuery;
 use axum::{
     extract::State,
     http::{StatusCode, Uri},
     response::Response,
 };
 use serde_json::json;
+use std::sync::Arc;
 
-pub fn load_content(state: &AppState) -> Result<Content, ApiError> {
+pub fn load_content(state: &AppState) -> Result<Arc<Content>, ApiError> {
     state.load_content().map_err(ApiError::from)
 }
 
@@ -23,9 +24,8 @@ pub async fn profiles(State(state): State<AppState>) -> Result<Response, ApiErro
 }
 
 pub async fn taxonomy(State(state): State<AppState>) -> Result<Response, ApiError> {
-    let taxonomy =
-        crate::content::publish::taxonomy_summary(&state.workspace_root).map_err(ApiError::from)?;
-    Ok(json_response(StatusCode::OK, taxonomy))
+    let content = load_content(&state)?;
+    Ok(json_response(StatusCode::OK, &content.taxonomy))
 }
 
 pub async fn search(State(state): State<AppState>, uri: Uri) -> Result<Response, ApiError> {
@@ -41,7 +41,7 @@ pub async fn search(State(state): State<AppState>, uri: Uri) -> Result<Response,
             _ => {}
         }
     }
-    let results = search_server(&query, &state.workspace_root, &state.state).map_err(|error| {
+    let results = state.search(&query).map_err(|error| {
         if matches!(error, DomainError::Internal(_)) {
             ApiError::internal(error)
         } else {

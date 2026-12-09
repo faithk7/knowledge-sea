@@ -3,10 +3,12 @@
 import { readFileSync } from "node:fs";
 import { act, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { clearApiCache, fetchArticle, fetchArticles, prefetchRoute, useApi } from "../src/desktop/api";
 import Link from "../src/desktop/compat/next-link";
 import { usePathname, useSearchParams } from "../src/desktop/compat/next-navigation";
 import { App } from "../src/desktop/App";
+import { navigate, refresh } from "../src/desktop/router";
 import { HomePage } from "../src/desktop/pages/HomePage";
 import { ArticleWorkbench } from "../src/components/ArticleWorkbench";
 import { QueueView } from "../src/app/queue/QueueView";
@@ -50,6 +52,16 @@ async function click(element: Element | null | undefined) {
 
 function json(body: unknown, status = 200) {
   return { ok: status >= 200 && status < 300, status, json: async () => body } as Response;
+}
+
+function deferred<T>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((resolvePromise, rejectPromise) => {
+    resolve = resolvePromise;
+    reject = rejectPromise;
+  });
+  return { promise, reject, resolve };
 }
 
 const meta = {
@@ -114,6 +126,10 @@ function jobFixture(): Job {
     finishedAt: null,
   };
 }
+
+beforeEach(() => {
+  clearApiCache();
+});
 
 afterEach(async () => {
   while (mounted.length > 0) {
@@ -209,6 +225,215 @@ describe("desktop pages", () => {
     expect(container.textContent).toContain("桌面文章");
     expect(container.textContent).toContain("目录");
     expect(document.title).toBe("桌面文章 · KS");
+  });
+});
+
+describe("desktop instant navigation cache", () => {
+  it("renders a prefetched article without a loading flash while revalidating", async () => {
+    vi.stubEnv("NEXT_PUBLIC_LOCAL_SERVICE", "0");
+    vi.spyOn(window, "scrollTo").mockImplementation(() => {});
+    window.history.replaceState(null, "", "/articles/article/");
+    let revalidating = false;
+    const revalidation = deferred<Response>();
+    const fetchMock = vi.fn((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "/api/articles/article/") {
+        if (!revalidating) return Promise.resolve(json({ article, related: [], starred: false }));
+        return revalidation.promise;
+      }
+      if (url === "/api/articles/") return Promise.resolve(json({ articles: [meta], redirects: {} }));
+      if (url === "/api/taxonomy/") return Promise.resolve(json(taxonomy));
+      return Promise.resolve(json({ error: "not found" }, 404));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const articleCalls = () => fetchMock.mock.calls.filter(([input]) => String(input) === "/api/articles/article/").length;
+
+    prefetchRoute("/articles/article/");
+    await settle();
+    expect(articleCalls()).toBe(1);
+
+    revalidating = true;
+    const container = await render(<App />);
+    expect(container.textContent).toContain("桌面文章");
+    expect(container.textContent).not.toContain("加载中…");
+    expect(articleCalls()).toBe(2);
+
+    await act(async () => {
+      revalidation.resolve(json({ article: { ...article, title: "桌面文章新版" }, related: [], starred: false }));
+      await settle();
+    });
+    expect(container.textContent).toContain("桌面文章新版");
+  });
+
+  it("prefetches article and taxonomy data when internal article links are hovered or focused", async () => {
+    const fetchMock = vi.fn((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (/^\/api\/articles\/[^/]+\/$/.test(url)) return Promise.resolve(json({ article, related: [], starred: false }));
+      if (url === "/api/taxonomy/") return Promise.resolve(json(taxonomy));
+      return Promise.resolve(json({ error: "not found" }, 404));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const callsFor = (path: string) => fetchMock.mock.calls.filter(([input]) => String(input) === path).length;
+    const container = await render(
+      <>
+        <Link href="/articles/article/">hover article</Link>
+        <Link href="/articles/focused/">focus article</Link>
+      </>,
+    );
+    const hovered = container.querySelector<HTMLAnchorElement>("a[href='/articles/article/']")!;
+    const focused = container.querySelector<HTMLAnchorElement>("a[href='/articles/focused/']")!;
+
+    await act(async () => {
+      hovered.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+      await settle();
+    });
+    expect(callsFor("/api/articles/article/")).toBe(1);
+    expect(callsFor("/api/taxonomy/")).toBe(1);
+    expect(callsFor("/api/articles/focused/")).toBe(0);
+
+    await act(async () => {
+      focused.dispatchEvent(new Event("focusin", { bubbles: true }));
+      await settle();
+    });
+    expect(callsFor("/api/articles/focused/")).toBe(1);
+    expect(callsFor("/api/taxonomy/")).toBe(2);
+  });
+
+  it("deduplicates concurrent article list and article detail requests", async () => {
+    const articlesRequest = deferred<Response>();
+    const articleRequest = deferred<Response>();
+    const articlesBody = { articles: [meta], redirects: {} };
+    const articleBody = { article, related: [], starred: false };
+    const fetchMock = vi.fn((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "/api/articles/") return articlesRequest.promise;
+      if (url === "/api/articles/article/") return articleRequest.promise;
+      return Promise.resolve(json({ error: "not found" }, 404));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const callsFor = (path: string) => fetchMock.mock.calls.filter(([input]) => String(input) === path).length;
+
+    const firstArticles = fetchArticles();
+    const secondArticles = fetchArticles();
+    const firstArticle = fetchArticle("article");
+    const secondArticle = fetchArticle("article");
+
+    expect(callsFor("/api/articles/")).toBe(1);
+    expect(callsFor("/api/articles/article/")).toBe(1);
+    articlesRequest.resolve(json(articlesBody));
+    articleRequest.resolve(json(articleBody));
+    await expect(firstArticles).resolves.toEqual(articlesBody);
+    await expect(secondArticles).resolves.toEqual(articlesBody);
+    await expect(firstArticle).resolves.toEqual(articleBody);
+    await expect(secondArticle).resolves.toEqual(articleBody);
+  });
+
+  it("does not keep the previous article visible while an uncached article loads", async () => {
+    vi.stubEnv("NEXT_PUBLIC_LOCAL_SERVICE", "0");
+    vi.spyOn(window, "scrollTo").mockImplementation(() => {});
+    const articleA = { ...article, slug: "a", title: "文章 A" };
+    const articleB = { ...article, slug: "b", title: "文章 B" };
+    const requestB = deferred<Response>();
+    const fetchMock = vi.fn((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "/api/articles/a/") return Promise.resolve(json({ article: articleA, related: [], starred: false }));
+      if (url === "/api/articles/b/") return requestB.promise;
+      if (url === "/api/articles/") return Promise.resolve(json({ articles: [meta], redirects: {} }));
+      if (url === "/api/taxonomy/") return Promise.resolve(json(taxonomy));
+      return Promise.resolve(json({ error: "not found" }, 404));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    window.history.replaceState(null, "", "/articles/a/");
+
+    const container = await render(<App />);
+    expect(container.textContent).toContain("文章 A");
+    await act(async () => {
+      navigate("/articles/b/");
+      await settle(2);
+    });
+    expect(container.textContent).not.toContain("文章 A");
+    expect(container.textContent).not.toContain("加载中…");
+
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 130));
+    });
+    expect(container.textContent).toContain("加载中…");
+    await act(async () => {
+      requestB.resolve(json({ article: articleB, related: [], starred: false }));
+      await settle();
+    });
+    expect(container.textContent).toContain("文章 B");
+    expect(container.textContent).not.toContain("文章 A");
+  });
+
+  function LoadingProbe({ states }: { states: boolean[] }) {
+    const { data, loading } = useApi((signal) => fetchArticles(signal), [], { cacheKey: "/api/articles/" });
+    states.push(loading);
+    return <p>{loading ? "加载中…" : data ? "loaded" : "waiting"}</p>;
+  }
+
+  it("does not flash the loading indicator for cold fetches faster than 120ms", async () => {
+    const request = deferred<Response>();
+    vi.stubGlobal("fetch", vi.fn(() => request.promise));
+    const states: boolean[] = [];
+
+    const container = await render(<LoadingProbe states={states} />);
+    expect(container.textContent).toBe("waiting");
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      request.resolve(json({ articles: [meta], redirects: {} }));
+      await settle();
+    });
+
+    expect(container.textContent).toBe("loaded");
+    expect(states).not.toContain(true);
+  });
+
+  it("shows the loading indicator when a cold fetch takes longer than 120ms", async () => {
+    const request = deferred<Response>();
+    vi.stubGlobal("fetch", vi.fn(() => request.promise));
+    const states: boolean[] = [];
+
+    const container = await render(<LoadingProbe states={states} />);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 140));
+    });
+    expect(container.textContent).toBe("加载中…");
+    expect(states).toContain(true);
+
+    await act(async () => {
+      request.resolve(json({ articles: [meta], redirects: {} }));
+      await settle();
+    });
+    expect(container.textContent).toBe("loaded");
+  });
+
+  it("invalidates cached article data when refresh is triggered", async () => {
+    vi.stubEnv("NEXT_PUBLIC_LOCAL_SERVICE", "0");
+    vi.spyOn(window, "scrollTo").mockImplementation(() => {});
+    window.history.replaceState(null, "", "/articles/article/");
+    let title = "刷新前";
+    const fetchMock = vi.fn((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "/api/articles/article/") return Promise.resolve(json({ article: { ...article, title }, related: [], starred: false }));
+      if (url === "/api/articles/") return Promise.resolve(json({ articles: [meta], redirects: {} }));
+      if (url === "/api/taxonomy/") return Promise.resolve(json(taxonomy));
+      return Promise.resolve(json({ error: "not found" }, 404));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const articleCalls = () => fetchMock.mock.calls.filter(([input]) => String(input) === "/api/articles/article/").length;
+
+    const container = await render(<App />);
+    expect(container.textContent).toContain("刷新前");
+    const callsBeforeRefresh = articleCalls();
+    title = "刷新后";
+    await act(async () => {
+      refresh();
+      await settle();
+    });
+
+    expect(articleCalls()).toBeGreaterThan(callsBeforeRefresh);
+    expect(container.textContent).toContain("刷新后");
   });
 });
 

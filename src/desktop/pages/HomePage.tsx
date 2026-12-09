@@ -3,7 +3,7 @@ import { useEffect } from "react";
 import { ArticleCard } from "../../components/ArticleCard";
 import { SearchForm } from "../../components/SearchForm";
 import { featured } from "../../lib/recommend";
-import { fetchArticles, fetchTaxonomy, useApi } from "../api";
+import { fetchArticles, fetchTaxonomy, getCachedArticlesAndTaxonomy, useApi } from "../api";
 
 const LATEST_LIMIT = 10;
 
@@ -11,7 +11,7 @@ export function HomePage() {
   const { data, error, loading } = useApi(async (signal) => {
     const [articles, taxonomy] = await Promise.all([fetchArticles(signal), fetchTaxonomy(signal)]);
     return { articles, taxonomy };
-  }, []);
+  }, [], { initialData: getCachedArticlesAndTaxonomy });
 
   useEffect(() => {
     document.title = "KS";

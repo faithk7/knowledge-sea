@@ -1,7 +1,9 @@
 import Link from "next/link";
+import { useEffect, useRef } from "react";
 import { SiteNav } from "../components/SiteNav";
 import { ThemeToggle } from "../components/ThemeToggle";
 import "../app/globals.css";
+import { invalidateApiCacheForRefresh, prefetchRoute } from "./api";
 import { ArticlePage } from "./pages/ArticlePage";
 import { ExplorePage } from "./pages/ExplorePage";
 import { HomePage } from "./pages/HomePage";
@@ -32,7 +34,20 @@ function NotFound() {
 
 export function App() {
   useScrollRestoration();
-  const { pathname } = useLocation();
+  const { pathname, refreshVersion } = useLocation();
+  invalidateApiCacheForRefresh(refreshVersion);
+  const lastRefreshVersion = useRef(refreshVersion);
+
+  useEffect(() => {
+    prefetchRoute("/");
+  }, []);
+
+  useEffect(() => {
+    if (lastRefreshVersion.current === refreshVersion) return;
+    lastRefreshVersion.current = refreshVersion;
+    prefetchRoute(pathname);
+  }, [pathname, refreshVersion]);
+
   const normalized = pathname.length > 1 ? pathname.replace(/\/+$/, "") : pathname;
   const slug = articleSlug(normalized);
   const page = normalized === "/"

@@ -1,12 +1,12 @@
 import { useEffect } from "react";
 import { SearchView } from "../../app/search/SearchView";
-import { fetchArticles, fetchTaxonomy, useApi } from "../api";
+import { fetchArticles, fetchTaxonomy, getCachedArticlesAndTaxonomy, useApi } from "../api";
 
 export function SearchPage() {
   const { data, error, loading } = useApi(async (signal) => {
     const [articles, taxonomy] = await Promise.all([fetchArticles(signal), fetchTaxonomy(signal)]);
     return { articles, taxonomy };
-  }, []);
+  }, [], { initialData: getCachedArticlesAndTaxonomy });
 
   useEffect(() => {
     document.title = "文章库 · KS";
