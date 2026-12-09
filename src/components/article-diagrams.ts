@@ -20,8 +20,19 @@ export function renderArticleDiagrams(root: HTMLElement) {
   let renderId = 0;
   let theme = documentTheme(window);
 
+  const clearRendered = () => {
+    for (const [code, image] of rendered) {
+      code.hidden = false;
+      code.parentElement?.removeAttribute("tabindex");
+      image.remove();
+    }
+    rendered.clear();
+  };
+
   const createFrame = () => {
+    renderId += 1;
     frame?.remove();
+    clearRendered();
     frameReady = false;
     frame = document.createElement("iframe");
     frame.className = "diagram-renderer";
@@ -100,10 +111,6 @@ export function renderArticleDiagrams(root: HTMLElement) {
     window.removeEventListener("message", receive);
     window.removeEventListener(THEME_CHANGE_EVENT, themeChanged);
     frame?.remove();
-    for (const [code, image] of rendered) {
-      code.hidden = false;
-      code.parentElement?.removeAttribute("tabindex");
-      image.remove();
-    }
+    clearRendered();
   };
 }

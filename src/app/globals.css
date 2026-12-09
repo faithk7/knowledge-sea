@@ -21,6 +21,12 @@
   --star-fg: #765000;
   --star-bg: #fff1c9;
   --star-line: #d1a83e;
+  --note-highlight-bg: #fff1a8;
+  --note-highlight-hover: #ffe38a;
+  --note-highlight-edge: #b98612;
+  --question-highlight-bg: #dff1f0;
+  --question-highlight-hover: #cbe8e7;
+  --question-highlight-edge: #397c89;
   --success-bg: #e2f3e7;
   --success-fg: #21633a;
   --info-bg: #e0edf7;
@@ -67,6 +73,12 @@
   --star-fg: #f3ca68;
   --star-bg: #342a16;
   --star-line: #765d22;
+  --note-highlight-bg: #4d3c12;
+  --note-highlight-hover: #634d17;
+  --note-highlight-edge: #d2a83e;
+  --question-highlight-bg: #173940;
+  --question-highlight-hover: #1d4b53;
+  --question-highlight-edge: #65b6c8;
   --success-bg: #143022;
   --success-fg: #94d8ad;
   --info-bg: #152d3e;
@@ -104,6 +116,12 @@
     --star-fg: #f3ca68;
     --star-bg: #342a16;
     --star-line: #765d22;
+    --note-highlight-bg: #4d3c12;
+    --note-highlight-hover: #634d17;
+    --note-highlight-edge: #d2a83e;
+    --question-highlight-bg: #173940;
+    --question-highlight-hover: #1d4b53;
+    --question-highlight-edge: #65b6c8;
     --success-bg: #143022;
     --success-fg: #94d8ad;
     --info-bg: #152d3e;
@@ -636,12 +654,12 @@ article > header .chips { margin-top: .85rem; }
 .prose .article-diagram {
   display: block;
   box-sizing: border-box;
-  max-width: max(100%, 620px);
+  max-width: none;
   margin: auto;
   padding: .45rem;
   border-radius: 8px;
 }
-.diagram-renderer { position: fixed; width: 960px; height: 0; visibility: hidden; pointer-events: none; border: 0; }
+.diagram-renderer { position: fixed; left: -10000px; top: 0; width: 960px; height: 600px; pointer-events: none; border: 0; }
 .prose blockquote {
   margin: 1.55rem 0;
   padding: .85rem 1.05rem;
@@ -846,6 +864,27 @@ article > header .chips { margin-top: .85rem; }
   background: var(--star-bg);
   border: 1px solid var(--star-line);
   border-radius: 999px;
+}
+.prose mark.note-highlight {
+  padding: .03em .08em;
+  color: inherit;
+  background: var(--note-highlight-bg);
+  border-bottom: 2px solid var(--note-highlight-edge);
+  border-radius: 3px;
+  cursor: pointer;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+  transition: background-color 160ms var(--ease), border-color 160ms var(--ease);
+}
+.prose mark.note-highlight:hover {
+  background: var(--note-highlight-hover);
+}
+.prose mark.note-highlight.question {
+  background: var(--question-highlight-bg);
+  border-bottom: 2px dashed var(--question-highlight-edge);
+}
+.prose mark.note-highlight.question:hover {
+  background: var(--question-highlight-hover);
 }
 .prose [data-block-id] { position: relative; }
 .block-anchor-action {

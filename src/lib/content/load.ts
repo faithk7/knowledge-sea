@@ -23,7 +23,7 @@ export type Article = ArticleMeta & {
 };
 
 export type Content = {
-  /** 仅含公开发布的文章，按发布时间降序、slug 升序 */
+  /** 仅含公开发布的文章，按最近更新降序、slug 升序 */
   articles: Article[];
   taxonomy: Taxonomy;
   redirects: Redirects;

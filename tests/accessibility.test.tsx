@@ -8,6 +8,7 @@ import { ArticleWorkbench, computeBubblePosition } from "../src/components/Artic
 import { SearchForm } from "../src/components/SearchForm";
 import { StarButton } from "../src/components/StarButton";
 import type { Query } from "../src/lib/search";
+import type { Note } from "../src/lib/store/types";
 
 const query: Query = { q: "agent", topics: ["agents"], tags: [], starred: false, includeNotes: false, page: 1 };
 const mounted: Array<{ root: Root; container: HTMLElement }> = [];
@@ -33,6 +34,54 @@ async function renderWorkbench() {
   });
   mounted.push({ root, container });
   return container;
+}
+
+function noteFixture(overrides: Partial<Note>): Note {
+  return {
+    id: "n-highlight",
+    slug: "article",
+    kind: "note",
+    status: "open",
+    blockId: "b",
+    quoteExact: "关键短语",
+    quotePrefix: null,
+    quoteSuffix: null,
+    body: "划线：关键短语",
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+    ...overrides,
+  };
+}
+
+async function renderWorkbenchWithNotes(notes: Note[], html: string) {
+  vi.stubEnv("NEXT_PUBLIC_LOCAL_SERVICE", "1");
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const method = init?.method ?? "GET";
+    if (String(input).includes("/api/articles/article/notes/") && method === "GET") {
+      return { ok: true, json: async () => ({ notes, replies: [] }) };
+    }
+    return { ok: true, json: async () => ({}) };
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  await act(async () => {
+    root.render(<ArticleWorkbench slug="article" html={html} />);
+    await flush();
+    await flush();
+  });
+  const mountedItem = { root, container };
+  mounted.push(mountedItem);
+  const unmount = async () => {
+    const index = mounted.indexOf(mountedItem);
+    if (index >= 0) mounted.splice(index, 1);
+    await act(async () => {
+      root.unmount();
+      await flush();
+    });
+  };
+  return { container, unmount };
 }
 
 async function selectParagraphText(container: HTMLElement) {
@@ -96,6 +145,170 @@ describe("accessibility markup", () => {
     expect(html).toContain('aria-busy="false"');
     expect(html).toContain('aria-label="取消星标（当前已星标）"');
     expect(html).toContain('<span aria-hidden="true">★</span>');
+  });
+});
+
+describe("inline note highlights", () => {
+  it("wraps the quoted text in an interactive mark and never renders the 笔 marker", async () => {
+    const note = noteFixture({
+      quoteExact: "关键短语",
+      quotePrefix: "这里有 ",
+      quoteSuffix: " 需要理解。",
+    });
+    const { container } = await renderWorkbenchWithNotes([note], '<p data-block-id="b">这里有 关键短语 需要理解。</p>');
+    const mark = container.querySelector<HTMLElement>(".prose mark.note-highlight");
+    expect(mark).not.toBeNull();
+    expect(mark?.textContent).toBe("关键短语");
+    expect(mark?.dataset.noteId).toBe(note.id);
+    expect(mark?.dataset.noteKind).toBe("note");
+    expect(mark?.getAttribute("role")).toBe("button");
+    expect(mark?.tabIndex).toBe(0);
+    expect(mark?.title).toBe(note.body);
+    expect(mark?.getAttribute("aria-label")).toBe(`打开笔记：${note.body}`);
+    expect(container.querySelector(".note-marker")).toBeNull();
+    expect(container.querySelector(".prose")?.textContent).not.toContain("笔");
+  });
+
+  it("highlights questions inline with the question style instead of a fallback marker", async () => {
+    const question = noteFixture({
+      id: "q1",
+      kind: "question",
+      quoteExact: "关键短语",
+      body: "为什么这里成立？",
+    });
+    const { container } = await renderWorkbenchWithNotes([question], '<p data-block-id="b">这里有 关键短语 需要理解。</p>');
+    const mark = container.querySelector<HTMLElement>("mark.note-highlight.question");
+    expect(mark?.textContent).toBe("关键短语");
+    expect(mark?.getAttribute("aria-label")).toContain("打开问题：");
+    expect(container.querySelector(".note-marker")).toBeNull();
+  });
+
+  it("wraps matches across inline code and strong elements, then unwraps cleanly on unmount", async () => {
+    const note = noteFixture({ quoteExact: "alpha 然后 beta" });
+    const html = '<p data-block-id="b">先说 <code>alpha</code> 然后 <strong>beta</strong> 结尾</p>';
+    const { container, unmount } = await renderWorkbenchWithNotes([note], html);
+    const block = container.querySelector("[data-block-id='b']");
+    const marks = [...container.querySelectorAll<HTMLElement>("mark.note-highlight")];
+    expect(marks.length).toBe(3);
+    expect(marks[0]?.tabIndex).toBe(0);
+    expect(marks.slice(1).every((mark) => mark.tabIndex === -1)).toBe(true);
+    expect(block?.querySelector("code > mark.note-highlight")?.textContent).toBe("alpha");
+    expect(block?.querySelector("strong > mark.note-highlight")?.textContent).toBe("beta");
+    expect(marks.some((mark) => mark.textContent === " 然后 ")).toBe(true);
+    expect(block?.querySelector("code")).not.toBeNull();
+    expect(block?.querySelector("strong")).not.toBeNull();
+
+    await unmount();
+    expect(container.querySelector("mark.note-highlight")).toBeNull();
+    expect(block?.textContent).toBe("先说 alpha 然后 beta 结尾");
+  });
+
+  it("opens the note drawer from mouse and keyboard activation", async () => {
+    const { container } = await renderWorkbenchWithNotes([noteFixture({})], '<p data-block-id="b">这里有 关键短语 需要理解。</p>');
+    const mark = container.querySelector<HTMLElement>("mark.note-highlight")!;
+    await act(async () => {
+      mark.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      await flush();
+    });
+    expect(container.querySelector("#note-drawer")).not.toBeNull();
+
+    await act(async () => {
+      [...container.querySelectorAll<HTMLButtonElement>("#note-drawer button")].find((button) => button.textContent === "关闭面板")?.click();
+      await flush();
+    });
+    expect(container.querySelector("#note-drawer")).toBeNull();
+
+    await act(async () => {
+      mark.click();
+      await flush();
+    });
+    expect(container.querySelector("#note-drawer")).not.toBeNull();
+  });
+
+  it("uses quote prefix and suffix to highlight the correct repeated occurrence", async () => {
+    const note = noteFixture({
+      quoteExact: "重复",
+      quotePrefix: "alpha 重复 中间 ",
+      quoteSuffix: " omega",
+    });
+    const { container } = await renderWorkbenchWithNotes([note], '<p data-block-id="b">alpha 重复 中间 重复 omega</p>');
+    const marks = [...container.querySelectorAll<HTMLElement>("mark.note-highlight")];
+    expect(marks.length).toBe(1);
+    const mark = marks[0]!;
+    expect(mark.previousSibling?.textContent?.endsWith("中间 ")).toBe(true);
+    expect(mark.nextSibling?.textContent?.startsWith(" omega")).toBe(true);
+  });
+
+  it("keeps overlapping highlights and normalized whitespace matches intact", async () => {
+    const first = noteFixture({ id: "n-overlap-a", quoteExact: "cdef" });
+    const second = noteFixture({ id: "n-overlap-b", quoteExact: "defg" });
+    const whitespace = noteFixture({ id: "n-space", blockId: "w", quoteExact: "需要 理解" });
+    const { container } = await renderWorkbenchWithNotes(
+      [first, second, whitespace],
+      '<p data-block-id="b">abcdefgh</p><p data-block-id="w">alpha 需要\n   理解 omega</p>',
+    );
+    const block = container.querySelector("[data-block-id='b']");
+    expect(container.querySelector('mark[data-note-id="n-overlap-a"]')).not.toBeNull();
+    expect(container.querySelector('mark[data-note-id="n-overlap-b"]')).not.toBeNull();
+    const clone = block?.cloneNode(true) as Element;
+    clone.querySelectorAll("button").forEach((button) => button.remove());
+    expect(clone.textContent).toBe("abcdefgh");
+    const whitespaceMark = container.querySelector<HTMLElement>('mark[data-note-id="n-space"]');
+    expect(whitespaceMark?.textContent?.replace(/\s+/g, " ").trim()).toBe("需要 理解");
+  });
+
+  it("captures prefix and suffix for the actual repeated selection before saving a highlight", async () => {
+    vi.stubEnv("NEXT_PUBLIC_LOCAL_SERVICE", "1");
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const method = init?.method ?? "GET";
+      if (String(input).includes("/api/articles/article/notes/") && method === "POST") {
+        const payload = JSON.parse(String(init?.body)) as Partial<Note>;
+        return { ok: true, json: async () => ({ note: noteFixture({ id: "created", ...payload, blockId: payload.blockId ?? null }) }) };
+      }
+      return { ok: true, json: async () => ({ notes: [], replies: [] }) };
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    await act(async () => {
+      root.render(<ArticleWorkbench slug="article" html='<p data-block-id="b">alpha 重复 中间 重复 omega</p>' />);
+      await flush();
+    });
+    mounted.push({ root, container });
+
+    const textNode = container.querySelector("[data-block-id='b']")?.firstChild;
+    expect(textNode).toBeInstanceOf(Text);
+    const text = (textNode as Text).data;
+    const first = text.indexOf("重复");
+    const start = text.indexOf("重复", first + 1);
+    vi.spyOn(Range.prototype, "getBoundingClientRect").mockReturnValue({
+      left: 120, top: 180, width: 40, height: 22, right: 160, bottom: 202, x: 120, y: 180, toJSON: () => ({}),
+    } as DOMRect);
+    const range = document.createRange();
+    range.setStart(textNode as Text, start);
+    range.setEnd(textNode as Text, start + "重复".length);
+    const selection = window.getSelection();
+    selection?.removeAllRanges();
+    selection?.addRange(range);
+    await act(async () => {
+      document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+      await flush();
+    });
+    const highlightButton = [...container.querySelectorAll<HTMLButtonElement>('[role="toolbar"] button')]
+      .find((button) => button.textContent?.includes("划线"))!;
+    await act(async () => {
+      highlightButton.click();
+      await flush();
+    });
+    const post = fetchMock.mock.calls.find(([url, init]) => String(url).includes("/api/articles/article/notes/") && init?.method === "POST");
+    expect(post).toBeDefined();
+    expect(JSON.parse(String(post?.[1]?.body))).toMatchObject({
+      blockId: "b",
+      quoteExact: "重复",
+      quotePrefix: "alpha 重复 中间 ",
+      quoteSuffix: " omega",
+    });
   });
 });
 

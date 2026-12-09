@@ -41,6 +41,52 @@ describe("search", () => {
     expect(r.items.map((x) => x.slug)).toEqual(["c", "a", "b"]);
   });
 
+  it("ranks an older article with newer updatedAt ahead of newer published-only articles", () => {
+    const r = searchArticles([
+      a("published-newer", { publishedAt: "2026-06-10T00:00:00.000Z" }),
+      a("updated-older", { publishedAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-06-11T00:00:00.000Z" }),
+      a("null-updated", { publishedAt: "2026-06-09T00:00:00.000Z", updatedAt: null }),
+      a("stale-update", { publishedAt: "2026-06-08T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z" }),
+    ], q(""));
+    expect(r.items.map((x) => x.slug)).toEqual(["updated-older", "published-newer", "null-updated", "stale-update"]);
+  });
+
+  it("normalizes date-only publishedAt before comparing with ISO timestamps", () => {
+    const r = searchArticles([
+      a("z-date", { publishedAt: "2026-12-05" }),
+      a("a-iso", { publishedAt: "2026-12-05T00:00:00.000Z" }),
+      a("same-day-later", { publishedAt: "2026-12-05T10:00:00.000Z" }),
+    ], q(""));
+    expect(r.items.map((x) => x.slug)).toEqual(["same-day-later", "a-iso", "z-date"]);
+  });
+
+  it("uses publishedAt to break ties between an update and another article's publication", () => {
+    const generated = (generated_at: string) => ({ origin: "generated" as const, repos: [], references: [], generated_at });
+    const r = searchArticles([
+      a("updated-old", {
+        publishedAt: "2026-06-01T00:00:00.000Z",
+        updatedAt: "2026-06-10T00:00:00.000Z",
+        source: generated("2026-06-10T12:00:00.000Z"),
+      }),
+      a("published-new", {
+        publishedAt: "2026-06-10T00:00:00.000Z",
+        source: generated("2026-06-09T12:00:00.000Z"),
+      }),
+    ], q(""));
+    expect(r.items.map((x) => x.slug)).toEqual(["published-new", "updated-old"]);
+  });
+
+  it("breaks same-day ties by source.generated_at and then slug", () => {
+    const generated = (generated_at?: string) => ({ origin: "generated" as const, repos: [], references: [], generated_at });
+    const publishedAt = "2026-12-07T00:00:00.000Z";
+    const r = searchArticles([
+      a("z-early", { publishedAt, source: generated("2026-12-07T07:59:43.489Z") }),
+      a("a-no-generated", { publishedAt }),
+      a("b-late", { publishedAt, source: generated("2026-12-07T09:58:09.465Z") }),
+    ], q(""));
+    expect(r.items.map((x) => x.slug)).toEqual(["b-late", "z-early", "a-no-generated"]);
+  });
+
   it("filters stars and searches body text when present", () => {
     const withBody = index.map((x) => ({ ...x, starred: x.slug === "kimi", plainText: x.slug === "codex" ? "正文包含 token-budget" : "普通正文" }));
     expect(searchArticles(withBody, q("starred=1")).items.map((x) => x.slug)).toEqual(["kimi"]);
@@ -75,6 +121,16 @@ describe("recommendations", () => {
     expect(r).toHaveLength(6);
     expect(r[0]).toBe("old-pick");
     expect(r[1]).toBe("n7");
+  });
+
+  it("keeps recommended first while ordering each group by effective update time", () => {
+    const r = featured([
+      a("stale-pick", { recommended: true, publishedAt: "2025-06-01T00:00:00.000Z" }),
+      a("refreshed-pick", { recommended: true, publishedAt: "2025-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z" }),
+      a("new-published", { publishedAt: "2026-05-01T00:00:00.000Z" }),
+      a("newly-updated", { publishedAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-06-01T00:00:00.000Z" }),
+    ], 4).map((x) => x.slug);
+    expect(r).toEqual(["refreshed-pick", "stale-pick", "newly-updated", "new-published"]);
   });
 
   it("uses explicit related first, then shared terms by overlap and recency, excluding self and duplicates", () => {

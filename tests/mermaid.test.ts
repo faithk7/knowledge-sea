@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { Window } from "happy-dom";
 import { prepareMermaid, mermaidTitle } from "../src/lib/content/mermaid";
 
@@ -9,6 +9,7 @@ type RendererApi = {
   withSemanticClassDefs(source: string, theme: string): string;
   diagramCss(kind: string, theme: string): string;
   decorateSvg(svg: string, source: string, theme: string): string;
+  postRendererReady(win: { setTimeout: typeof setTimeout; parent: { postMessage(message: unknown, targetOrigin: string): void } }): void;
 };
 
 function rendererApi(): RendererApi {
@@ -104,6 +105,59 @@ describe("prepareMermaid", () => {
     const mermaid = await mermaidApi();
     await expect(mermaid.parse(light)).resolves.toMatchObject({ diagramType: "flowchart-v2" });
     await expect(mermaid.parse(dark)).resolves.toMatchObject({ diagramType: "flowchart-v2" });
+  });
+
+  it("defers the renderer-ready signal so sandboxed SVG layout is measurable", () => {
+    vi.useFakeTimers();
+    try {
+      const api = rendererApi();
+      const messages: unknown[] = [];
+      const win = {
+        setTimeout,
+        parent: { postMessage: (message: unknown, targetOrigin: string) => messages.push([message, targetOrigin]) },
+      };
+      api.postRendererReady(win);
+      expect(messages).toEqual([]);
+      vi.runAllTimers();
+      expect(messages).toEqual([[{ type: "mermaid-renderer-ready" }, "*"]]);
+      expect(readFileSync("public/mermaid-renderer.js", "utf8")).not.toContain("SVGGraphicsElement.prototype.getBBox");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps the renderer frame measurable and lets wide diagrams scroll instead of squeezing them", () => {
+    const css = readFileSync("src/app/globals.css", "utf8");
+    const frameRule = /\.diagram-renderer\s*\{([^}]+)\}/.exec(css)?.[1] ?? "";
+    expect(frameRule).toContain("width: 960px");
+    expect(frameRule).toContain("height: 600px");
+    expect(frameRule).not.toContain("height: 0");
+    expect(frameRule).toContain("left: -10000px");
+    expect(frameRule).not.toContain("visibility: hidden");
+    const imageRule = /\.prose \.article-diagram\s*\{([^}]+)\}/.exec(css)?.[1] ?? "";
+    expect(imageRule).toContain("max-width: none");
+  });
+
+  it("lets Mermaid 12.4.1 parse the multiline CJK repository-map flowchart", async () => {
+    const source = `flowchart LR
+  accTitle: 仓库目录到运行组件
+  PATCH["cordis.patch.yml<br/>插件与 preset"] --> IDX["src/index.ts<br/>插件入口"]
+  IDX --> RT["src/app/runtime.ts<br/>组合根"]
+  RT --> CORE["src/core<br/>Engine 与领域规则"]
+  RT --> APP["src/app<br/>Store / Effects / Passes / Outbox / Sessions"]
+  RT --> SRC["src/sources<br/>SourceKind / Registry / GitHub / Feishu"]
+  RT --> EXE["src/executor/dsh.ts<br/>Worker 执行"]
+  APP --> DB[("SQLite")]
+  CLI["src/client<br/>管理面板"] --> HTTP["src/app/http.ts<br/>本地 API"]
+  HTTP --> RT
+  PROMPT["prompts / skills<br/>模型指令"] --> APP
+  INFRA["src/infra<br/>CLI / 环境 / health"] --> SRC
+  INFRA --> EXE
+`;
+    const prepared = prepareMermaid(source);
+    expect(prepared).toBe(source.trimEnd());
+    const mermaid = await mermaidApi();
+    await expect(mermaid.parse(prepared!)).resolves.toMatchObject({ diagramType: "flowchart-v2" });
   });
 
   it("adds fixed diagram-type accents without changing the sandbox output contract", () => {

@@ -46,6 +46,20 @@ describe("loadContent", () => {
     expect(c.articles[0]!.html).not.toContain("<h1");
   });
 
+  it("orders articles by effective update time with generated_at tie-breaking", async () => {
+    article("updated-older", "", "x", { published_at: "2026-12-05", updated_at: "2026-12-08T09:00:00Z" });
+    article("newer-published", "", "x", { published_at: "2026-12-07T10:00:00Z" });
+    article("gen-early", `source:
+  origin: generated
+  generated_at: 2026-12-07T07:59:43.489Z`, "x", { published_at: "2026-12-07T00:00:00Z" });
+    article("gen-late", `source:
+  origin: generated
+  generated_at: 2026-12-07T09:58:09.465Z`, "x", { published_at: "2026-12-07T00:00:00Z" });
+    const c = await loadContent(root);
+    expect(c.errors).toEqual([]);
+    expect(c.articles.map((a) => a.slug)).toEqual(["updated-older", "newer-published", "gen-late", "gen-early"]);
+  });
+
   it("keeps drafts, archived and their assets out of the public result", async () => {
     article("pub");
     article("draft", "", "![x](./assets/d.svg)", { status: "draft" });

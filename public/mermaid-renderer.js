@@ -1,24 +1,5 @@
-// Chrome can omit layout in opaque sandboxed frames; use canvas text metrics only there.
-if (typeof SVGGraphicsElement !== "undefined" && typeof document !== "undefined") {
-const nativeGetBBox = SVGGraphicsElement.prototype.getBBox;
-const measureCanvas = document.createElement("canvas").getContext("2d");
-SVGGraphicsElement.prototype.getBBox = function getBBox() {
-  const box = nativeGetBBox.call(this);
-  if (box.width !== 0 || box.height !== 0 || !(this instanceof SVGTextContentElement)) return box;
-  const style = getComputedStyle(this);
-  const fontSize = parseFloat(style.fontSize) || 16;
-  measureCanvas.font = `${style.fontWeight} ${fontSize}px ${style.fontFamily}`;
-  const lines = String(this.textContent || " ").split("\n");
-  let width = 1;
-  for (const line of lines) width = Math.max(width, measureCanvas.measureText(line || "\u200b").width);
-  const firstX = this.firstElementChild?.getAttribute("x") ?? this.getAttribute("x") ?? "0";
-  const baseX = parseFloat(firstX) || 0;
-  const baseY = parseFloat(this.getAttribute("y") ?? "0") || 0;
-  const anchor = style.textAnchor || this.getAttribute("text-anchor") || "start";
-  const x = anchor === "middle" ? baseX - width / 2 : anchor === "end" ? baseX - width : baseX;
-  const ascent = fontSize * 1.15;
-  return new DOMRect(x, baseY - ascent, width, fontSize * 1.4 * lines.length);
-};
+function postRendererReady(win) {
+  win.setTimeout(() => win.parent.postMessage({ type: "mermaid-renderer-ready" }, "*"), 0);
 }
 
 const semanticRoles = {
@@ -119,7 +100,7 @@ function decorateSvg(svg, source, theme) {
   return svg.replace(/<svg([^>]*)>/, `<svg$1><style>${css}</style>`);
 }
 
-globalThis.KnowledgeSeaMermaid = { semanticClassDefs, withSemanticClassDefs, diagramCss, decorateSvg };
+globalThis.KnowledgeSeaMermaid = { semanticClassDefs, withSemanticClassDefs, diagramCss, decorateSvg, postRendererReady };
 
 const shared = {
   fontFamily: 'system-ui, "PingFang SC", "Microsoft YaHei", sans-serif',
@@ -165,7 +146,7 @@ if (typeof window !== "undefined") {
           startOnLoad: false, securityLevel: "strict", htmlLabels: false, theme: "base",
           suppressErrorRendering: true, maxTextSize: maxSize, maxEdges: 40,
           themeVariables: theme === "dark" ? darkPalette : lightPalette,
-          flowchart: { useMaxWidth: false, nodeSpacing: 38, rankSpacing: 44 },
+          flowchart: { useMaxWidth: false, nodeSpacing: 50, rankSpacing: 56, wrappingWidth: 180, diagramPadding: 12 },
           sequence: { useMaxWidth: false, actorMargin: 42, messageMargin: 32, mirrorActors: false },
           state: { useMaxWidth: false }, er: { useMaxWidth: false }, class: { useMaxWidth: false },
         });
@@ -183,5 +164,5 @@ if (typeof window !== "undefined") {
       if (token === renderToken) window.parent.postMessage({ renderId, diagrams }, "*");
     })();
   });
-  window.parent.postMessage({ type: "mermaid-renderer-ready" }, "*");
+  postRendererReady(window);
 }

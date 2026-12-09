@@ -12,6 +12,175 @@ function textWithoutControls(element: Element): string {
   return (clone.textContent ?? "").replace(/\s+/g, " ").trim();
 }
 
+function normalizeQuoteText(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
+}
+
+type TextPoint = { node: Text; offset: number };
+type TextNodeIndex = { node: Text; offsets: number[]; start: number };
+type IndexedBlockText = { text: string; positions: TextPoint[]; nodes: TextNodeIndex[]; byNode: Map<Text, TextNodeIndex> };
+type TextSlice = { node: Text; start: number; end: number };
+
+function indexBlockText(element: Element): IndexedBlockText {
+  const positions: TextPoint[] = [];
+  const nodes: TextNodeIndex[] = [];
+  let text = "";
+  let lastWasSpace = true;
+  const walker = element.ownerDocument.createTreeWalker(element, NodeFilter.SHOW_TEXT, {
+    acceptNode(node) {
+      const textNode = node as Text;
+      if (!textNode.data) return NodeFilter.FILTER_REJECT;
+      const parent = textNode.parentElement;
+      if (!parent || parent.closest("button, script, style, .block-anchor-action")) return NodeFilter.FILTER_REJECT;
+      return NodeFilter.FILTER_ACCEPT;
+    },
+  });
+  for (let current = walker.nextNode(); current; current = walker.nextNode()) {
+    const node = current as Text;
+    const offsets = [text.length];
+    for (let offset = 0; offset < node.data.length; offset += 1) {
+      const char = node.data.charAt(offset);
+      if (/\s/.test(char)) {
+        if (!lastWasSpace) {
+          text += " ";
+          positions.push({ node, offset });
+          lastWasSpace = true;
+        }
+      } else {
+        text += char;
+        positions.push({ node, offset });
+        lastWasSpace = false;
+      }
+      offsets.push(text.length);
+    }
+    nodes.push({ node, offsets, start: offsets[0] ?? 0 });
+  }
+  if (text.endsWith(" ")) {
+    text = text.slice(0, -1);
+    positions.pop();
+  }
+  return { text, positions, nodes, byNode: new Map(nodes.map((entry) => [entry.node, entry])) };
+}
+
+function indexedBoundary(indexed: IndexedBlockText, container: Node, offset: number): number {
+  const limit = indexed.text.length;
+  const clamp = (value: number) => Math.min(value, limit);
+  if (container instanceof Text) {
+    const entry = indexed.byNode.get(container);
+    if (entry) return clamp(entry.offsets[Math.max(0, Math.min(offset, entry.offsets.length - 1))] ?? limit);
+  }
+  if (!(container instanceof Element)) return 0;
+  if (offset < container.childNodes.length) {
+    const reference = container.childNodes[offset];
+    if (reference) {
+      for (const entry of indexed.nodes) {
+        if (reference === entry.node || reference.contains(entry.node) || (reference.compareDocumentPosition(entry.node) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0) {
+          return clamp(entry.start);
+        }
+      }
+    }
+    return limit;
+  }
+  for (const entry of indexed.nodes) {
+    if (container.contains(entry.node)) continue;
+    if ((container.compareDocumentPosition(entry.node) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0) return clamp(entry.start);
+  }
+  return limit;
+}
+
+function quoteIndexInText(text: string, exact: string, prefix: string | null, suffix: string | null): number {
+  const quote = normalizeQuoteText(exact);
+  if (!quote) return -1;
+  const indices: number[] = [];
+  for (let from = 0; from <= text.length - quote.length;) {
+    const index = text.indexOf(quote, from);
+    if (index < 0) break;
+    indices.push(index);
+    from = index + 1;
+  }
+  if (indices.length === 0) return -1;
+  const contextPrefix = (prefix ?? "").replace(/\s+/g, " ");
+  const contextSuffix = (suffix ?? "").replace(/\s+/g, " ");
+  const contextual = indices.find((index) => (
+    (!contextPrefix || text.slice(Math.max(0, index - 32), index).endsWith(contextPrefix.slice(-32))) &&
+    (!contextSuffix || text.slice(index + quote.length, index + quote.length + 32).startsWith(contextSuffix.slice(0, 32)))
+  ));
+  if (contextual !== undefined) return contextual;
+  return contextPrefix || contextSuffix ? -1 : indices[0] ?? -1;
+}
+
+function quoteRangeInBlock(block: Element, note: Note): { indexed: IndexedBlockText; index: number; quote: string } {
+  const indexed = indexBlockText(block);
+  const quote = normalizeQuoteText(note.quoteExact ?? "");
+  return { indexed, index: quoteIndexInText(indexed.text, quote, note.quotePrefix, note.quoteSuffix), quote };
+}
+
+function slicesForQuote(indexed: IndexedBlockText, start: number, end: number): TextSlice[] {
+  const slices: TextSlice[] = [];
+  for (let position = start; position < end; position += 1) {
+    const point = indexed.positions[position];
+    if (!point) continue;
+    const previous = slices[slices.length - 1];
+    if (previous?.node === point.node && /^\s*$/.test(point.node.data.slice(previous.end, point.offset))) {
+      previous.end = point.offset + 1;
+    } else {
+      slices.push({ node: point.node, start: point.offset, end: point.offset + 1 });
+    }
+  }
+  return slices;
+}
+
+function unwrapNoteHighlights(root: HTMLElement) {
+  for (const mark of root.querySelectorAll("mark.note-highlight")) {
+    const parent = mark.parentNode;
+    if (!parent) continue;
+    while (mark.firstChild) parent.insertBefore(mark.firstChild, mark);
+    parent.removeChild(mark);
+  }
+  root.normalize();
+}
+
+function highlightNoteInBlock(block: Element, note: Note, open: (trigger: HTMLElement) => void): boolean {
+  const { indexed, index, quote } = quoteRangeInBlock(block, note);
+  if (!quote || index < 0) return false;
+  const slices = slicesForQuote(indexed, index, index + quote.length);
+  const marks: Array<HTMLElement | undefined> = [];
+  for (let sliceIndex = slices.length - 1; sliceIndex >= 0; sliceIndex -= 1) {
+    const slice = slices[sliceIndex];
+    if (!slice) continue;
+    if (!slice.node.parentNode) continue;
+    if (slice.end < slice.node.data.length) slice.node.splitText(slice.end);
+    const target = slice.start > 0 ? slice.node.splitText(slice.start) : slice.node;
+    const mark = block.ownerDocument.createElement("mark");
+    target.parentNode?.replaceChild(mark, target);
+    mark.appendChild(target);
+    marks[sliceIndex] = mark;
+  }
+  const created = marks.filter((mark): mark is HTMLElement => Boolean(mark));
+  const excerpt = noteExcerpt(note);
+  for (const [markIndex, mark] of created.entries()) {
+    mark.className = `note-highlight ${note.kind}`;
+    mark.dataset.noteId = note.id;
+    mark.dataset.noteKind = note.kind;
+    mark.setAttribute("role", "button");
+    mark.tabIndex = markIndex === 0 ? 0 : -1;
+    mark.title = note.body.replace(/\s+/g, " ").trim().slice(0, 120);
+    mark.setAttribute("aria-label", `打开${note.kind === "question" ? "问题" : "笔记"}：${excerpt}`);
+    const activate = (event: Event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      const trigger = event.currentTarget;
+      open(trigger instanceof HTMLElement ? trigger : mark);
+    };
+    mark.addEventListener("click", activate);
+    mark.addEventListener("keydown", (event) => {
+      const key = (event as KeyboardEvent).key;
+      if (key === "Enter" || key === " ") activate(event);
+    });
+  }
+  return created.length > 0;
+}
+
 function noteExcerpt(note: Note): string {
   return note.body.replace(/\s+/g, " ").trim().slice(0, 40) || note.id;
 }
@@ -357,14 +526,27 @@ export function ArticleWorkbench({ slug, html }: { slug: string; html: string })
       if (!rect) return;
       const element = sel.anchorNode instanceof Element ? sel.anchorNode : sel.anchorNode.parentElement;
       const block = element?.closest("[data-block-id]");
-      const blockText = block ? textWithoutControls(block) : "";
-      const exact = text.slice(0, 500);
-      const index = exact ? blockText.indexOf(exact) : -1;
+      let exact = text.slice(0, 500);
+      let quotePrefix: string | undefined;
+      let quoteSuffix: string | undefined;
+      if (block && sel.rangeCount > 0) {
+        const range = sel.getRangeAt(0);
+        const indexed = indexBlockText(block);
+        let start = indexedBoundary(indexed, range.startContainer, range.startOffset);
+        let end = indexedBoundary(indexed, range.endContainer, range.endOffset);
+        while (start < end && indexed.text[start] === " ") start += 1;
+        while (end > start && indexed.text[end - 1] === " ") end -= 1;
+        if (end > start) {
+          exact = indexed.text.slice(start, end).slice(0, 500);
+          quotePrefix = indexed.text.slice(Math.max(0, start - 32), start);
+          quoteSuffix = indexed.text.slice(start + exact.length, start + exact.length + 32);
+        }
+      }
       openBubble({
         blockId: block?.getAttribute("data-block-id") ?? undefined,
         quoteExact: exact,
-        quotePrefix: index >= 0 ? blockText.slice(Math.max(0, index - 32), index) : undefined,
-        quoteSuffix: index >= 0 ? blockText.slice(index + exact.length, index + exact.length + 32) : undefined,
+        quotePrefix,
+        quoteSuffix,
         text,
       }, rect, "selection", null);
     };
@@ -595,22 +777,13 @@ export function ArticleWorkbench({ slug, html }: { slug: string; html: string })
   const locateBlock = (note: Note): Element | null => {
     const root = proseRef.current;
     if (!root) return null;
-    if (note.blockId) {
-      const byId = root.querySelector(`[data-block-id="${CSS.escape(note.blockId)}"]`);
-      if (byId) return byId;
-    }
+    const byId = note.blockId ? root.querySelector(`[data-block-id="${CSS.escape(note.blockId)}"]`) : null;
+    if (byId && (!note.quoteExact || quoteRangeInBlock(byId, note).index >= 0)) return byId;
     if (note.quoteExact) {
-      const candidates = [...root.querySelectorAll("[data-block-id]")].filter((block) => textWithoutControls(block).includes(note.quoteExact!));
-      if (candidates.length > 0) {
-        return candidates.find((block) => {
-          const text = textWithoutControls(block);
-          const index = text.indexOf(note.quoteExact!);
-          return (!note.quotePrefix || text.slice(Math.max(0, index - 32), index).endsWith(note.quotePrefix.slice(-32))) &&
-            (!note.quoteSuffix || text.slice(index + note.quoteExact!.length, index + note.quoteExact!.length + 32).startsWith(note.quoteSuffix.slice(0, 32)));
-        }) ?? candidates[0] ?? null;
-      }
+      const match = [...root.querySelectorAll("[data-block-id]")].find((block) => quoteRangeInBlock(block, note).index >= 0);
+      if (match) return match;
     }
-    return null;
+    return byId;
   };
 
   useEffect(() => {
@@ -640,23 +813,30 @@ export function ArticleWorkbench({ slug, html }: { slug: string; html: string })
   useEffect(() => {
     const root = proseRef.current;
     if (!root || !local) return;
+    unwrapNoteHighlights(root);
     root.querySelectorAll(".note-marker").forEach((x) => x.remove());
     const found = new Set<string>();
     for (const note of notes) {
       const block = locateBlock(note);
       if (!block) continue;
       found.add(note.id);
-      const marker = document.createElement("button");
-      marker.type = "button";
-      marker.className = "note-marker";
-      marker.textContent = note.kind === "question" ? "?" : "笔";
-      marker.title = note.body.slice(0, 120);
-      marker.setAttribute("aria-label", `打开${note.kind === "question" ? "问题" : "笔记"}：${noteExcerpt(note)}`);
-      marker.onclick = () => openDrawer(marker, "panel");
-      block.appendChild(marker);
+      const highlighted = note.quoteExact ? highlightNoteInBlock(block, note, (trigger) => openDrawer(trigger, "panel")) : false;
+      if (!highlighted && note.kind === "question") {
+        const marker = document.createElement("button");
+        marker.type = "button";
+        marker.className = "note-marker";
+        marker.textContent = "?";
+        marker.title = note.body.slice(0, 120);
+        marker.setAttribute("aria-label", `打开问题：${noteExcerpt(note)}`);
+        marker.onclick = () => openDrawer(marker, "panel");
+        block.appendChild(marker);
+      }
     }
     setLocatedIds(found);
-    return () => { root.querySelectorAll(".note-marker").forEach((x) => x.remove()); };
+    return () => {
+      unwrapNoteHighlights(root);
+      root.querySelectorAll(".note-marker").forEach((x) => x.remove());
+    };
   }, [notes, html, local]);
 
   const mutateNote = async (note: Note, patch: { body?: string; status?: Note["status"] }): Promise<boolean> => {
@@ -788,14 +968,16 @@ export function ArticleWorkbench({ slug, html }: { slug: string; html: string })
 
   const scrollToNote = (note: Note) => {
     const block = locateBlock(note);
-    if (!(block instanceof HTMLElement)) {
+    const highlighted = proseRef.current?.querySelector<HTMLElement>(`mark.note-highlight[data-note-id="${CSS.escape(note.id)}"]`);
+    const target = highlighted ?? (block instanceof HTMLElement ? block : null);
+    if (!target) {
       setStatus("未找到锚定段落");
       return;
     }
     const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    block.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "center" });
-    block.setAttribute("tabindex", "-1");
-    block.focus({ preventScroll: true });
+    target.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "center" });
+    if (!target.hasAttribute("tabindex")) target.setAttribute("tabindex", "-1");
+    target.focus({ preventScroll: true });
     setStatus("已定位到锚定段落");
   };
 
