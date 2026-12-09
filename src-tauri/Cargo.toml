@@ -1,0 +1,49 @@
+[package]
+name = "knowledge-sea"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+[lib]
+name = "knowledge_sea_lib"
+path = "src/lib.rs"
+
+[[bin]]
+name = "knowledge-sea"
+path = "src/main.rs"
+
+[dependencies]
+tauri = { version = "2", features = [] }
+axum = "0.8"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "process", "fs", "time", "sync", "io-util", "signal"] }
+tokio-util = "0.7"
+tower = "0.5"
+tower-http = { version = "0.7", features = ["fs", "trace"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml = "0.9"
+rusqlite = { version = "0.43", features = ["bundled"] }
+markdown = "1"
+ammonia = "4"
+html5ever = "0.40"
+markup5ever_rcdom = "0.40"
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
+sha2 = "0.10"
+uuid = { version = "1", features = ["v4"] }
+chrono = { version = "0.4", features = ["clock"] }
+regex = "1"
+unicode-normalization = "0.1"
+url = "2"
+mime_guess = "2"
+percent-encoding = "2"
+anyhow = "1"
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+libc = "0.2"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dev-dependencies]
+tempfile = "3"

@@ -16,6 +16,13 @@
     "start": "NEXT_BUILD_DIST=.next-build next start -H 127.0.0.1",
     "build": "tsx scripts/prepare.ts && NEXT_BUILD_DIST=.next-build next build",
     "build:static": "tsx scripts/prepare.ts && STATIC_EXPORT=1 NEXT_BUILD_DIST=.next-static next build",
+    "build:desktop": "vite build --config vite.config.ts",
+    "typecheck:desktop": "tsc --noEmit -p tsconfig.desktop.json",
+    "tauri:dev": "pnpm build:desktop && pnpm exec tauri dev",
+    "tauri:build": "pnpm build:desktop && pnpm exec tauri build --bundles app",
+    "tauri:build:debug": "pnpm build:desktop && pnpm exec tauri build --debug --bundles app",
+    "test:rust": "cargo test --manifest-path src-tauri/Cargo.toml --locked",
+    "check:rust": "cargo check --manifest-path src-tauri/Cargo.toml --locked",
     "preview": "tsx scripts/preview.ts",
     "test": "vitest run",
     "typecheck": "tsc --noEmit"
@@ -36,13 +43,16 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@tauri-apps/cli": "2.13.0",
     "@types/mdast": "^4.0.4",
     "@types/node": "^26.6.6",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "6.3.0",
     "happy-dom": "21.0.4",
     "tsx": "^4.23.15",
     "typescript": "^5.9.3",
+    "vite": "8.3.8",
     "vitest": "^5.1.0"
   }
 }

@@ -1,0 +1,403 @@
+use super::{answer_question, generate_article, rewrite_article, JobContext};
+use crate::domain::{Job, JobStatus, NoteStatus, TopicStatus};
+use crate::harness::{
+    adapter_by_id,
+    profiles::{resolve_profile, ProfileKind},
+    HarnessError, HarnessRunner,
+};
+use crate::store::{queue::QueueStore, state::StateStore};
+use serde_json::Value;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
+
+pub fn sync_job_side_effects(state: &StateStore, job: &Job, status: JobStatus) {
+    let payload: Value = serde_json::from_str(&job.payload_json).unwrap_or(Value::Null);
+    match job.job_type.as_str() {
+        "generate_article" => {
+            if let Some(topic_id) = payload.get("topicId").and_then(Value::as_str) {
+                let topic_status = match status {
+                    JobStatus::Queued => Some(TopicStatus::Queued),
+                    JobStatus::Failed | JobStatus::Cancelled => Some(TopicStatus::Failed),
+                    _ => None,
+                };
+                if topic_status.is_some() {
+                    let latest = if status == JobStatus::Queued {
+                        Some(Some(job.id.as_str()))
+                    } else {
+                        None
+                    };
+                    let _ = state.update_topic(topic_id, topic_status, None, latest);
+                }
+            }
+        }
+        "answer_question" => {
+            if let Some(note_id) = payload.get("noteId").and_then(Value::as_str) {
+                let note_status = match status {
+                    JobStatus::Queued => Some(NoteStatus::Queued),
+                    JobStatus::Failed | JobStatus::Cancelled => Some(NoteStatus::Open),
+                    _ => None,
+                };
+                if note_status.is_some() {
+                    let _ = state.update_note(note_id, None, note_status);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn validate_payload(job: &Job) -> Result<Value, HarnessError> {
+    let payload: Value = serde_json::from_str(&job.payload_json)
+        .map_err(|e| HarnessError::permanent(format!("任务 payload 不是有效 JSON：{e}")))?;
+    match job.job_type.as_str() {
+        "generate_article" => {
+            generate_article::validate_payload(&payload)?;
+        }
+        "answer_question" => {
+            answer_question::validate_payload(&payload)?;
+        }
+        "rewrite_article" => {
+            rewrite_article::validate_payload(&payload)?;
+        }
+        other => return Err(HarnessError::permanent(format!("未知任务类型：{other}"))),
+    };
+    Ok(payload)
+}
+
+async fn execute_payload(ctx: &JobContext, payload: &Value) -> Result<Value, HarnessError> {
+    match ctx.job.job_type.as_str() {
+        "generate_article" => {
+            generate_article::execute(ctx, &generate_article::validate_payload(payload)?).await
+        }
+        "answer_question" => {
+            answer_question::execute(ctx, &answer_question::validate_payload(payload)?).await
+        }
+        "rewrite_article" => {
+            rewrite_article::execute(ctx, &rewrite_article::validate_payload(payload)?).await
+        }
+        other => Err(HarnessError::permanent(format!("未知任务类型：{other}"))),
+    }
+}
+
+fn permanent_failure(
+    queue: &QueueStore,
+    state: &StateStore,
+    job: &Job,
+    owner: &str,
+    message: &str,
+) -> bool {
+    let _ = queue.finish_failed(&job.id, owner, message);
+    if let Some(latest) = queue.get_job(&job.id).ok().flatten() {
+        sync_job_side_effects(state, &latest, latest.status);
+    }
+    false
+}
+
+pub async fn run_job(
+    root: PathBuf,
+    job: Job,
+    queue: QueueStore,
+    state: StateStore,
+    adapter: Arc<dyn HarnessRunner>,
+    owner: &str,
+    worker_shutdown: CancellationToken,
+) -> bool {
+    let payload = match validate_payload(&job) {
+        Ok(payload) => payload,
+        Err(error) => return permanent_failure(&queue, &state, &job, owner, &error.message),
+    };
+    let profile = match resolve_profile(
+        &root,
+        Some(&job.profile_id),
+        ProfileKind::for_job_type(&job.job_type),
+    ) {
+        Ok(profile) if profile.adapter == adapter.id() => profile,
+        Ok(profile) => {
+            return permanent_failure(
+                &queue,
+                &state,
+                &job,
+                owner,
+                &format!("未知 Harness adapter：{}", profile.adapter),
+            )
+        }
+        Err(error) => return permanent_failure(&queue, &state, &job, owner, &error.to_string()),
+    };
+    let cancellation = CancellationToken::new();
+    let queue_cancelled = Arc::new(AtomicBool::new(false));
+    let heartbeat_stop = CancellationToken::new();
+
+    let heartbeat_task = {
+        let queue = queue.clone();
+        let job_id = job.id.clone();
+        let owner = owner.to_string();
+        let cancellation = cancellation.clone();
+        let queue_cancelled = queue_cancelled.clone();
+        let stop = heartbeat_stop.clone();
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(1));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                tokio::select! {
+                    _ = interval.tick() => {
+                        match queue.heartbeat_job(&job_id, &owner, Some(60_000)) {
+                            Ok(Some(current)) if !current.cancel_requested => {}
+                            Ok(_) => {
+                                queue_cancelled.store(true, Ordering::SeqCst);
+                                cancellation.cancel();
+                                break;
+                            }
+                            Err(_) => {
+                                queue_cancelled.store(true, Ordering::SeqCst);
+                                cancellation.cancel();
+                                break;
+                            }
+                        }
+                    }
+                    _ = stop.cancelled() => break,
+                }
+            }
+        })
+    };
+    let shutdown_link = {
+        let cancellation = cancellation.clone();
+        let stop = heartbeat_stop.clone();
+        tokio::spawn(async move {
+            tokio::select! {
+                _ = worker_shutdown.cancelled() => cancellation.cancel(),
+                _ = stop.cancelled() => {}
+            }
+        })
+    };
+
+    let log_queue = queue.clone();
+    let log_job = job.id.clone();
+    let on_log: crate::harness::LogCallback = Arc::new(move |level, message| {
+        let _ = log_queue.append_job_log(&log_job, level, message);
+    });
+    let ctx = JobContext {
+        root: root.clone(),
+        job: job.clone(),
+        profile: profile.clone(),
+        cancellation: cancellation.clone(),
+        state: state.clone(),
+        queue: queue.clone(),
+        adapter,
+        on_log,
+    };
+    ctx.log("info", &format!("任务开始执行（profile={}）", profile.id));
+
+    let timeout = Duration::from_secs(profile.timeout_sec);
+    let mut execution = Box::pin(execute_payload(&ctx, &payload));
+    let mut timed_out = false;
+    let outcome = tokio::select! {
+        result = &mut execution => result,
+        _ = tokio::time::sleep(timeout) => {
+            timed_out = true;
+            ctx.log("warn", &format!("任务超时（超过 {}s）", profile.timeout_sec));
+            cancellation.cancel();
+            execution.await
+        }
+    };
+    heartbeat_stop.cancel();
+    let _ = heartbeat_task.await;
+    let _ = shutdown_link.await;
+
+    match outcome {
+        Ok(result) => match queue.complete_job(&job.id, owner, &result) {
+            Ok(true) => {
+                ctx.log("info", "任务完成");
+                true
+            }
+            _ => {
+                let _ = queue.finish_cancelled(&job.id, owner);
+                if let Ok(Some(latest)) = queue.get_job(&job.id) {
+                    sync_job_side_effects(&state, &latest, latest.status);
+                }
+                false
+            }
+        },
+        Err(error) => {
+            let cancelled = queue_cancelled.load(Ordering::SeqCst)
+                || queue.is_cancel_requested(&job.id).unwrap_or(false);
+            let message = if timed_out && error.message == "任务已取消或超时" {
+                format!("任务超时（超过 {}s）", profile.timeout_sec)
+            } else {
+                error.message.clone()
+            };
+            if cancelled {
+                let _ = queue.finish_cancelled(&job.id, owner);
+                if let Ok(Some(latest)) = queue.get_job(&job.id) {
+                    sync_job_side_effects(&state, &latest, latest.status);
+                }
+            } else {
+                let _ = queue.fail_or_retry_job(&job.id, owner, &message, error.retryable);
+                if matches!(
+                    job.job_type.as_str(),
+                    "generate_article" | "rewrite_article"
+                ) {
+                    let _ = std::fs::remove_dir_all(super::staging_dir(&root, &job.id));
+                }
+                if let Ok(Some(latest)) = queue.get_job(&job.id) {
+                    if matches!(latest.status, JobStatus::Failed | JobStatus::Cancelled) {
+                        sync_job_side_effects(&state, &latest, latest.status);
+                    }
+                }
+            }
+            false
+        }
+    }
+}
+
+pub struct WorkerHandle {
+    stop: CancellationToken,
+    task: JoinHandle<()>,
+}
+impl WorkerHandle {
+    pub async fn shutdown(self) {
+        self.stop.cancel();
+        let _ = self.task.await;
+    }
+}
+
+fn configured_concurrency() -> usize {
+    std::env::var("KNOWLEDGE_SEA_WORKER_CONCURRENCY")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(3)
+        .clamp(1, 16)
+}
+
+fn recover_stale_jobs_with_side_effects(
+    queue: &QueueStore,
+    state: &StateStore,
+    active: &HashSet<String>,
+) {
+    let reference = crate::store::db::now_iso();
+    let stale_ids = crate::store::db::lock_db(&queue.db)
+        .ok()
+        .and_then(|conn| {
+            conn.prepare("SELECT id FROM jobs WHERE status = 'running' AND lease_expires_at < ?")
+                .ok()
+                .and_then(|mut stmt| {
+                    stmt.query_map([&reference], |row| row.get::<_, String>(0))
+                        .ok()
+                        .map(|rows| rows.filter_map(Result::ok).collect::<Vec<_>>())
+                })
+        })
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|id| !active.contains(id))
+        .collect::<Vec<_>>();
+    let _ = queue.recover_stale_jobs(None, Some(active));
+    for id in stale_ids {
+        if let Ok(Some(job)) = queue.get_job(&id) {
+            if matches!(job.status, JobStatus::Failed | JobStatus::Cancelled) {
+                sync_job_side_effects(state, &job, job.status);
+            }
+        }
+    }
+}
+
+fn cleanup_orphan_staging(root: &std::path::Path, queue: &QueueStore, active: &HashSet<String>) {
+    let staging_root = root.join(".data/staging");
+    let Ok(entries) = std::fs::read_dir(&staging_root) else {
+        return;
+    };
+    let queued_or_running = queue.active_job_ids().unwrap_or_default();
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !queued_or_running.contains(&name) && !active.contains(&name) && entry.path().is_dir() {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+pub fn start_worker(
+    root: PathBuf,
+    state: StateStore,
+    queue: QueueStore,
+    shutdown: CancellationToken,
+) -> WorkerHandle {
+    let adapter = adapter_by_id("deepseek-harness").expect("built-in adapter");
+    start_worker_with_adapter(
+        root,
+        state,
+        queue,
+        shutdown,
+        adapter,
+        configured_concurrency(),
+        Duration::from_secs(2),
+    )
+}
+
+pub fn start_worker_with_adapter(
+    root: PathBuf,
+    state: StateStore,
+    queue: QueueStore,
+    shutdown: CancellationToken,
+    adapter: Arc<dyn HarnessRunner>,
+    concurrency: usize,
+    poll_interval: Duration,
+) -> WorkerHandle {
+    let stop = CancellationToken::new();
+    let loop_stop = stop.clone();
+    let owner = format!("rust-worker-{}", uuid::Uuid::new_v4());
+    let concurrency = concurrency.clamp(1, 16);
+    let task = tokio::spawn(async move {
+        let active_ids = Arc::new(Mutex::new(HashSet::<String>::new()));
+        let mut tasks: HashMap<String, JoinHandle<bool>> = HashMap::new();
+        loop {
+            tasks.retain(|_, handle| !handle.is_finished());
+            if shutdown.is_cancelled() || loop_stop.is_cancelled() {
+                break;
+            }
+            let active_snapshot = active_ids.lock().expect("active").clone();
+            recover_stale_jobs_with_side_effects(&queue, &state, &active_snapshot);
+            cleanup_orphan_staging(&root, &queue, &active_snapshot);
+            let active_count = active_ids.lock().expect("active").len();
+            if active_count < concurrency {
+                match queue.claim_next_job(&owner, Some(60_000)) {
+                    Ok(Some(job)) => {
+                        let id = job.id.clone();
+                        active_ids.lock().expect("active").insert(id.clone());
+                        let root = root.clone();
+                        let queue2 = queue.clone();
+                        let state = state.clone();
+                        let adapter = adapter.clone();
+                        let owner = owner.clone();
+                        let job_shutdown = loop_stop.clone();
+                        let active = active_ids.clone();
+                        let id2 = id.clone();
+                        let handle = tokio::spawn(async move {
+                            let result =
+                                run_job(root, job, queue2, state, adapter, &owner, job_shutdown)
+                                    .await;
+                            active.lock().expect("active").remove(&id2);
+                            result
+                        });
+                        tasks.insert(id, handle);
+                        continue;
+                    }
+                    Ok(None) => {}
+                    Err(error) => tracing::warn!(error = %error, "worker claim failed"),
+                }
+            }
+            tokio::select! {
+                _ = tokio::time::sleep(poll_interval) => {}
+                _ = shutdown.cancelled() => break,
+                _ = loop_stop.cancelled() => break,
+            }
+        }
+        loop_stop.cancel();
+        for (_, handle) in tasks {
+            let _ = handle.await;
+        }
+    });
+    WorkerHandle { stop, task }
+}

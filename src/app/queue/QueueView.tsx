@@ -26,6 +26,7 @@ export function QueueView({ articleTitles }: { articleTitles: Record<string, str
   const [error, setError] = useState("");
   const [status, setStatus] = useState("");
   const [pending, setPending] = useState<string | null>(null);
+  const [retryEditor, setRetryEditor] = useState<{ jobId: string; profileId: string; prompt: string } | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -93,25 +94,35 @@ export function QueueView({ articleTitles }: { articleTitles: Record<string, str
       if (!response.ok) throw new Error(data?.error ?? "任务操作失败");
       await load();
       setStatus(message);
-    } catch (e) { setError(e instanceof Error ? e.message : "任务操作失败"); }
-    finally { setPending((current) => current === pendingKey ? null : current); }
+      return true;
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "任务操作失败");
+      return false;
+    } finally { setPending((current) => current === pendingKey ? null : current); }
   };
 
   const action = async (job: Job, actionName: JobAction) => {
     await runJobAction(job, actionName, { action: actionName }, actionMessages[actionName]);
   };
-  const adjustedRetry = async (job: Job) => {
+  const openAdjustedRetry = (job: Job) => {
+    setError(""); setStatus("");
+    setRetryEditor({
+      jobId: job.id,
+      profileId: job.profileId,
+      prompt: job.type === "generate_article" ? String(parseJobData(job.payloadJson)?.prompt ?? "") : "",
+    });
+  };
+
+  const submitAdjustedRetry = async (job: Job) => {
+    if (!retryEditor || retryEditor.jobId !== job.id) return;
     const body: { action: "retry"; profileId?: string; prompt?: string } = { action: "retry" };
-    const profileId = window.prompt("重试使用的 Profile（留空保持不变）", job.profileId);
-    if (profileId === null) return;
-    if (profileId.trim() && profileId.trim() !== job.profileId) body.profileId = profileId.trim();
+    const profileId = retryEditor.profileId.trim();
+    if (profileId && profileId !== job.profileId) body.profileId = profileId;
     if (job.type === "generate_article") {
       const currentPrompt = String(parseJobData(job.payloadJson)?.prompt ?? "");
-      const prompt = window.prompt("重试使用的生成提示词（留空保持不变）", currentPrompt);
-      if (prompt === null) return;
-      if (prompt.trim() && prompt !== currentPrompt) body.prompt = prompt;
+      if (retryEditor.prompt.trim() && retryEditor.prompt !== currentPrompt) body.prompt = retryEditor.prompt;
     }
-    await runJobAction(job, "adjusted-retry", body, "已按调整后的参数重新排队");
+    if (await runJobAction(job, "adjusted-retry", body, "已按调整后的参数重新排队")) setRetryEditor(null);
   };
 
   return (
@@ -151,11 +162,38 @@ export function QueueView({ articleTitles }: { articleTitles: Record<string, str
               {job.error && <p className="error" role="alert">{job.error}</p>}
               <div className="actions">
                 {(job.status === "queued" || job.status === "running") && <button type="button" className="secondary" disabled={jobBusy} aria-busy={pendingKey("cancel")} onClick={() => void action(job, "cancel")}>{pendingKey("cancel") ? "处理中…" : "取消"}</button>}
-                {(job.status === "failed" || job.status === "cancelled") && <><button type="button" disabled={jobBusy} aria-busy={pendingKey("retry")} onClick={() => void action(job, "retry")}>{pendingKey("retry") ? "处理中…" : "重试"}</button><button type="button" className="secondary" disabled={jobBusy} aria-busy={pendingKey("adjusted-retry")} onClick={() => void adjustedRetry(job)}>{pendingKey("adjusted-retry") ? "处理中…" : "调整后重试"}</button></>}
+                {(job.status === "failed" || job.status === "cancelled") && <><button type="button" disabled={jobBusy} aria-busy={pendingKey("retry")} onClick={() => void action(job, "retry")}>{pendingKey("retry") ? "处理中…" : "重试"}</button><button type="button" className="secondary" disabled={jobBusy} aria-busy={pendingKey("adjusted-retry")} aria-expanded={retryEditor?.jobId === job.id} aria-controls={`retry-editor-${job.id}`} onClick={() => openAdjustedRetry(job)}>{pendingKey("adjusted-retry") ? "处理中…" : "调整后重试"}</button></>}
                 {slug && <Link href={`/articles/${slug}/`}>阅读成果</Link>}
                 {job.status === "queued" && <><button type="button" className="secondary" disabled={jobBusy} aria-busy={pendingKey("up")} onClick={() => void action(job, "up")}>{pendingKey("up") ? "处理中…" : "上调"}</button><button type="button" className="secondary" disabled={jobBusy} aria-busy={pendingKey("down")} onClick={() => void action(job, "down")}>{pendingKey("down") ? "处理中…" : "下调"}</button></>}
                 <button type="button" className="secondary" id={toggleId} aria-expanded={isExpanded} aria-controls={logsId} onClick={() => setExpanded(isExpanded ? null : job.id)}>{isExpanded ? "收起日志" : "运行日志"}</button>
               </div>
+              {retryEditor?.jobId === job.id && (
+                <div className="panel retry-editor" id={`retry-editor-${job.id}`}>
+                  <label htmlFor={`retry-profile-${job.id}`}>重试使用的 Profile（留空保持不变）</label>
+                  <input
+                    id={`retry-profile-${job.id}`}
+                    value={retryEditor.profileId}
+                    disabled={jobBusy}
+                    onChange={(event) => setRetryEditor((current) => current?.jobId === job.id ? { ...current, profileId: event.target.value } : current)}
+                  />
+                  {job.type === "generate_article" && (
+                    <>
+                      <label htmlFor={`retry-prompt-${job.id}`}>重试使用的生成提示词（留空保持不变）</label>
+                      <textarea
+                        id={`retry-prompt-${job.id}`}
+                        rows={5}
+                        value={retryEditor.prompt}
+                        disabled={jobBusy}
+                        onChange={(event) => setRetryEditor((current) => current?.jobId === job.id ? { ...current, prompt: event.target.value } : current)}
+                      />
+                    </>
+                  )}
+                  <div className="actions">
+                    <button type="button" disabled={jobBusy} aria-busy={pendingKey("adjusted-retry")} onClick={() => void submitAdjustedRetry(job)}>{pendingKey("adjusted-retry") ? "提交中…" : "提交重试"}</button>
+                    <button type="button" className="secondary" disabled={jobBusy} onClick={() => setRetryEditor(null)}>取消</button>
+                  </div>
+                </div>
+              )}
               {isExpanded && <pre className="logs" id={logsId} tabIndex={0} aria-label={`任务「${title}」运行日志`}>{(logs[job.id] ?? []).map((l) => `[${l.createdAt}] ${l.level}: ${l.message}`).join("\n") || "暂无日志"}</pre>}
             </article>
           );

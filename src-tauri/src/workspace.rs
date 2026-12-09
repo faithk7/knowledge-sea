@@ -1,0 +1,94 @@
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+fn has_workspace_markers(path: &Path) -> bool {
+    path.join("content/taxonomy.yml").is_file() && path.join("config/profiles.yml").is_file()
+}
+
+fn nearest_marked_ancestor(start: PathBuf) -> Option<PathBuf> {
+    for ancestor in start.ancestors() {
+        if has_workspace_markers(ancestor) {
+            return Some(ancestor.to_path_buf());
+        }
+    }
+    None
+}
+
+fn home_dir() -> Option<PathBuf> {
+    env::var_os("HOME").map(PathBuf::from)
+}
+
+fn ensure_fallback_skeleton(root: &Path) {
+    for dir in ["content/articles", ".data", "public/media", "config"] {
+        let _ = fs::create_dir_all(root.join(dir));
+    }
+    if !root.join("content/taxonomy.yml").exists() {
+        let _ = fs::write(root.join("content/taxonomy.yml"), "topics: []\ntags: []\n");
+    }
+    if !root.join("config/profiles.yml").exists() {
+        let _ = fs::write(
+            root.join("config/profiles.yml"),
+            "profiles:\n  deep-research-default:\n    adapter: deepseek-harness\n    model: deepseek-chat\n    tools: {}\n  repo-qa-default:\n    adapter: deepseek-harness\n    model: deepseek-chat\n    tools: {}\n",
+        );
+    }
+}
+
+/// Resolve the markdown workspace in the same precedence order used by the desktop shell.
+pub fn resolve_workspace_root() -> PathBuf {
+    if let Some(configured) = env::var_os("KNOWLEDGE_SEA_ROOT") {
+        let path = PathBuf::from(configured);
+        if path.is_dir() {
+            return path;
+        }
+    }
+
+    if let Ok(cwd) = env::current_dir() {
+        if let Some(found) = nearest_marked_ancestor(cwd) {
+            return found;
+        }
+    }
+    if let Ok(exe) = env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            if let Some(found) = nearest_marked_ancestor(dir.to_path_buf()) {
+                return found;
+            }
+        }
+    }
+
+    if let Some(home) = home_dir() {
+        let developer = home.join("Developer/knowledge-sea");
+        if has_workspace_markers(&developer) {
+            return developer;
+        }
+        let fallback = home.join("Library/Application Support/Knowledge Sea");
+        ensure_fallback_skeleton(&fallback);
+        return fallback;
+    }
+
+    let fallback = PathBuf::from("Knowledge Sea");
+    ensure_fallback_skeleton(&fallback);
+    fallback
+}
+
+/// Resolve the Vite desktop bundle, preferring development output over packaged resources.
+pub fn resolve_frontend_dir(workspace_root: &Path, resource_dir: Option<&Path>) -> PathBuf {
+    if let Some(configured) = env::var_os("KNOWLEDGE_SEA_FRONTEND_DIR") {
+        return PathBuf::from(configured);
+    }
+    let dev = workspace_root.join("dist-desktop");
+    if dev.join("index.html").is_file() {
+        return dev;
+    }
+    if let Some(resource_dir) = resource_dir {
+        for candidate in [
+            resource_dir.join("dist-desktop"),
+            resource_dir.join("_up_/dist-desktop"),
+        ] {
+            if candidate.join("index.html").is_file() {
+                return candidate;
+            }
+        }
+    }
+    dev
+}

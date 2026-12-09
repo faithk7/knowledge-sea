@@ -1,0 +1,22 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "incremental": false,
+    "baseUrl": ".",
+    "paths": {
+      "next/link": ["./src/desktop/compat/next-link.tsx"],
+      "next/navigation": ["./src/desktop/compat/next-navigation.ts"]
+    }
+  },
+  "include": [
+    "src/desktop/**/*.ts",
+    "src/desktop/**/*.tsx",
+    "src/components/**/*.ts",
+    "src/components/**/*.tsx",
+    "src/lib/**/*.ts",
+    "src/app/search/SearchView.tsx",
+    "src/app/explore/ExploreView.tsx",
+    "src/app/queue/QueueView.tsx"
+  ],
+  "exclude": ["node_modules", "dist-desktop"]
+}

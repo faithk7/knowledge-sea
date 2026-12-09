@@ -1,0 +1,688 @@
+mod common;
+
+use common::{setup_root, write_file};
+use knowledge_sea_lib::app_state::AppState;
+use knowledge_sea_lib::content::blocks::extract_blocks;
+use knowledge_sea_lib::server::{start_server, ServerHandle};
+use reqwest::{Method, StatusCode};
+use serde_json::{json, Value};
+use std::fs;
+use std::path::Path;
+use tempfile::TempDir;
+use tokio_util::sync::CancellationToken;
+
+struct TestServer {
+    url: String,
+    root: TempDir,
+    handle: ServerHandle,
+}
+
+fn prepare_root() -> TempDir {
+    let root = setup_root();
+    write_file(
+        root.path(),
+        "content/redirects.yml",
+        "old-existing: existing\n",
+    );
+    write_file(
+        root.path(),
+        "dist-desktop/index.html",
+        "<!doctype html><html><body>desktop shell</body></html>",
+    );
+    write_file(
+        root.path(),
+        "dist-desktop/mermaid-renderer.js",
+        "console.log('renderer');\n",
+    );
+    write_file(
+        root.path(),
+        "dist-desktop/icon.svg",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\"/>\n",
+    );
+    write_file(
+        root.path(),
+        "dist-desktop/assets/app.js",
+        "console.log('app');\n",
+    );
+    write_file(
+        root.path(),
+        "dist-desktop/media/mermaid.min.js",
+        "console.log('mermaid');\n",
+    );
+    write_file(root.path(), "public/media/test.txt", "media body\n");
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("repo root");
+    fs::create_dir_all(root.path().join("config")).expect("config dir");
+    fs::copy(
+        repo.join("config/profiles.yml"),
+        root.path().join("config/profiles.yml"),
+    )
+    .expect("copy profiles");
+    root
+}
+
+async fn spawn_test_server() -> TestServer {
+    let root = prepare_root();
+    let state = AppState::open(
+        root.path().to_path_buf(),
+        root.path().join("dist-desktop"),
+        0,
+    )
+    .expect("app state");
+    state.sync_search_index().expect("sync search");
+    let handle = start_server(state, CancellationToken::new())
+        .await
+        .expect("start server");
+    TestServer {
+        url: format!("http://{}", handle.addr),
+        root,
+        handle,
+    }
+}
+
+async fn body_json(response: reqwest::Response) -> Value {
+    response.json::<Value>().await.expect("json response")
+}
+
+async fn raw_get_status(addr: &str, path: &str) -> u16 {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut stream = tokio::net::TcpStream::connect(addr).await.expect("connect");
+    stream
+        .write_all(
+            format!("GET {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n").as_bytes(),
+        )
+        .await
+        .expect("write request");
+    let mut response = String::new();
+    stream
+        .read_to_string(&mut response)
+        .await
+        .expect("read response");
+    response
+        .split_whitespace()
+        .nth(1)
+        .and_then(|status| status.parse().ok())
+        .expect("status code")
+}
+
+fn mutation(client: &reqwest::Client, method: Method, url: String) -> reqwest::RequestBuilder {
+    client
+        .request(method, url)
+        .header("x-knowledge-sea-mutation", "1")
+}
+
+#[tokio::test]
+async fn read_endpoints_match_desktop_contract() {
+    let server = spawn_test_server().await;
+    let client = reqwest::Client::new();
+
+    let taxonomy = client
+        .get(format!("{}/api/taxonomy/", server.url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(taxonomy.status(), StatusCode::OK);
+    let taxonomy = body_json(taxonomy).await;
+    assert!(taxonomy["topics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|term| term["id"] == "agents"));
+
+    let profiles = client
+        .get(format!("{}/api/profiles/", server.url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(profiles.status(), StatusCode::OK);
+    assert!(
+        body_json(profiles).await["profiles"]
+            .as_array()
+            .unwrap()
+            .len()
+            >= 2
+    );
+
+    let articles = client
+        .get(format!("{}/api/articles/", server.url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(articles.status(), StatusCode::OK);
+    let articles = body_json(articles).await;
+    assert!(articles["articles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|article| article["slug"] == "existing"));
+    assert!(articles["articles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|article| article["starred"].is_boolean()));
+    assert_eq!(articles["redirects"]["old-existing"], "existing");
+
+    let detail = client
+        .get(format!("{}/api/articles/existing/", server.url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(detail.status(), StatusCode::OK);
+    let detail = body_json(detail).await;
+    assert_eq!(detail["article"]["slug"], "existing");
+    assert!(detail["related"].is_array());
+    assert_eq!(detail["starred"], false);
+
+    let redirect = client
+        .get(format!("{}/api/articles/old-existing/", server.url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(redirect.status(), StatusCode::OK);
+    assert_eq!(body_json(redirect).await["redirect"]["to"], "existing");
+
+    let missing = client
+        .get(format!("{}/api/articles/missing/", server.url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+    assert_eq!(body_json(missing).await["error"], "文章不存在");
+
+    let encoded_q = url::form_urlencoded::byte_serialize("正文".as_bytes()).collect::<String>();
+    let search = client
+        .get(format!(
+            "{}/api/search/?q={}&topic=agents&topic=coding&tag=setup&starred=0&notes=1&page=1",
+            server.url, encoded_q
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(search.status(), StatusCode::OK);
+    let search = body_json(search).await;
+    assert!(search["items"].is_array());
+    assert!(search["pageCount"].is_number());
+
+    let no_slash = client
+        .get(format!("{}/api/articles", server.url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(no_slash.status(), StatusCode::OK);
+
+    server.handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn mutation_guard_and_json_errors_are_exact() {
+    let server = spawn_test_server().await;
+    let client = reqwest::Client::new();
+    let response = client
+        .post(format!("{}/api/articles/existing/star/", server.url))
+        .json(&json!({ "starred": true }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert_eq!(body_json(response).await["error"], "缺少本地变更请求头");
+
+    let malformed = mutation(
+        &client,
+        Method::POST,
+        format!("{}/api/articles/existing/star/", server.url),
+    )
+    .header("content-type", "application/json")
+    .body("{")
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(malformed.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(body_json(malformed).await["error"], "请求体必须是 JSON");
+    server.handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn star_notes_replies_ask_promote_and_rewrite_round_trip() {
+    let server = spawn_test_server().await;
+    let client = reqwest::Client::new();
+    let base = server.url.clone();
+
+    for path in [
+        format!("{base}/api/articles/existing/star/"),
+        format!("{base}/api/articles/existing/star"),
+    ] {
+        let starred = mutation(&client, Method::POST, path)
+            .json(&json!({ "starred": true }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(starred.status(), StatusCode::OK);
+        assert_eq!(body_json(starred).await["starred"], true);
+    }
+    let detail = client
+        .get(format!("{base}/api/articles/existing/"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(body_json(detail).await["starred"], true);
+
+    let invalid = mutation(
+        &client,
+        Method::POST,
+        format!("{base}/api/articles/existing/notes/"),
+    )
+    .json(&json!({ "kind": "note", "body": "bad block", "blockId": "missing" }))
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body_json(invalid).await["error"],
+        "blockId 在当前文章中不存在"
+    );
+
+    let block_id = extract_blocks("正文")[0].id.clone();
+    let created = mutation(
+        &client,
+        Method::POST,
+        format!("{base}/api/articles/existing/notes/"),
+    )
+    .json(&json!({ "kind": "question", "body": "  这里如何实现？  ", "blockId": block_id }))
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(created.status(), StatusCode::CREATED);
+    let created = body_json(created).await;
+    let note_id = created["note"]["id"].as_str().unwrap().to_string();
+    assert_eq!(created["note"]["body"], "这里如何实现？");
+
+    let listed = client
+        .get(format!("{base}/api/articles/existing/notes/"))
+        .send()
+        .await
+        .unwrap();
+    let listed = body_json(listed).await;
+    assert_eq!(listed["notes"].as_array().unwrap().len(), 1);
+    assert!(listed["replies"].is_array());
+    assert!(listed["repos"].is_array());
+
+    let patched = mutation(
+        &client,
+        Method::PATCH,
+        format!("{base}/api/notes/{note_id}/"),
+    )
+    .json(&json!({ "body": "更新后的问题", "status": "open" }))
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(patched.status(), StatusCode::OK);
+    assert_eq!(body_json(patched).await["note"]["body"], "更新后的问题");
+
+    let reply = mutation(
+        &client,
+        Method::POST,
+        format!("{base}/api/notes/{note_id}/replies/"),
+    )
+    .json(&json!({ "body": "补充上下文" }))
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(reply.status(), StatusCode::CREATED);
+    assert_eq!(body_json(reply).await["reply"]["author"], "user");
+
+    let ask_url = format!("{base}/api/notes/{note_id}/ask/");
+    let ask = mutation(&client, Method::POST, ask_url.clone())
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ask.status(), StatusCode::ACCEPTED);
+    assert_eq!(body_json(ask).await["deduplicated"], false);
+    let ask_again = mutation(&client, Method::POST, ask_url)
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ask_again.status(), StatusCode::OK);
+    assert_eq!(body_json(ask_again).await["deduplicated"], true);
+
+    let promote_url = format!("{base}/api/notes/{note_id}/promote/");
+    let promote = mutation(&client, Method::POST, promote_url.clone())
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(promote.status(), StatusCode::ACCEPTED);
+    let promote_body = body_json(promote).await;
+    assert!(promote_body["topic"]["id"].is_string());
+    assert_eq!(promote_body["deduplicated"], false);
+    let promote_again = mutation(&client, Method::POST, promote_url)
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(promote_again.status(), StatusCode::OK);
+    assert_eq!(body_json(promote_again).await["deduplicated"], true);
+
+    let rewrite_job = client
+        .get(format!("{base}/api/articles/existing/rewrite/"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(body_json(rewrite_job).await["job"], Value::Null);
+
+    let empty_rewrite = mutation(
+        &client,
+        Method::POST,
+        format!("{base}/api/articles/existing/rewrite/"),
+    )
+    .json(&json!({}))
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(empty_rewrite.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body_json(empty_rewrite).await["error"],
+        "请填写改写指令，或至少选择一条属于本文的笔记或问答"
+    );
+
+    let rewrite_url = format!("{base}/api/articles/existing/rewrite/");
+    let rewrite = mutation(&client, Method::POST, rewrite_url.clone())
+        .json(&json!({ "instruction": "精简表达" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rewrite.status(), StatusCode::ACCEPTED);
+    assert_eq!(body_json(rewrite).await["deduplicated"], false);
+    let rewrite_again = mutation(&client, Method::POST, rewrite_url)
+        .json(&json!({ "instruction": "精简表达" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rewrite_again.status(), StatusCode::OK);
+    assert_eq!(body_json(rewrite_again).await["deduplicated"], true);
+
+    let deleted = mutation(
+        &client,
+        Method::DELETE,
+        format!("{base}/api/notes/{note_id}/"),
+    )
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(deleted.status(), StatusCode::NO_CONTENT);
+    let deleted_again = mutation(
+        &client,
+        Method::DELETE,
+        format!("{base}/api/notes/{note_id}/"),
+    )
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(deleted_again.status(), StatusCode::NOT_FOUND);
+
+    server.handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn topics_jobs_and_actions_round_trip() {
+    let server = spawn_test_server().await;
+    let client = reqwest::Client::new();
+    let base = server.url.clone();
+
+    let backlog = mutation(&client, Method::POST, format!("{base}/api/topics/"))
+        .json(&json!({ "title": "研究任务", "prompt": "分析机制", "enqueue": false, "suggestedTopics": ["agents"], "suggestedTags": ["setup"] }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(backlog.status(), StatusCode::CREATED);
+    let backlog = body_json(backlog).await;
+    assert_eq!(backlog["job"], Value::Null);
+    let topic_id = backlog["topic"]["id"].as_str().unwrap().to_string();
+
+    let enqueued = mutation(
+        &client,
+        Method::POST,
+        format!("{base}/api/topics/{topic_id}/enqueue/"),
+    )
+    .json(&json!({}))
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(enqueued.status(), StatusCode::ACCEPTED);
+    let enqueued = body_json(enqueued).await;
+    assert_eq!(enqueued["deduplicated"], false);
+    let job_id = enqueued["job"]["id"].as_str().unwrap().to_string();
+
+    let invalid_enqueue = mutation(
+        &client,
+        Method::POST,
+        format!("{base}/api/topics/{topic_id}/enqueue/"),
+    )
+    .json(&json!({}))
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(invalid_enqueue.status(), StatusCode::CONFLICT);
+
+    let direct_input = json!({ "title": "直接入队", "prompt": "直接研究", "enqueue": true });
+    let direct = mutation(&client, Method::POST, format!("{base}/api/topics/"))
+        .json(&direct_input)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(direct.status(), StatusCode::ACCEPTED);
+    let direct_again = mutation(&client, Method::POST, format!("{base}/api/topics/"))
+        .json(&direct_input)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(direct_again.status(), StatusCode::OK);
+    assert_eq!(body_json(direct_again).await["deduplicated"], true);
+
+    let topics = client
+        .get(format!("{base}/api/topics/"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(topics.status(), StatusCode::OK);
+    let topics = body_json(topics).await;
+    assert!(topics["topics"].as_array().unwrap().len() >= 2);
+    assert!(topics["jobs"].as_array().unwrap().len() >= 2);
+
+    let jobs = client
+        .get(format!("{base}/api/jobs/"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(jobs.status(), StatusCode::OK);
+    assert!(body_json(jobs).await["jobs"].as_array().unwrap().len() >= 2);
+
+    let detail = client
+        .get(format!("{base}/api/jobs/{job_id}/"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(detail.status(), StatusCode::OK);
+    let detail = body_json(detail).await;
+    assert_eq!(detail["job"]["id"], job_id);
+    assert!(detail["logs"].is_array());
+
+    for action in ["up", "down"] {
+        let response = mutation(&client, Method::POST, format!("{base}/api/jobs/{job_id}/"))
+            .json(&json!({ "action": action }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    let retry_while_queued = mutation(&client, Method::POST, format!("{base}/api/jobs/{job_id}/"))
+        .json(&json!({ "action": "retry" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(retry_while_queued.status(), StatusCode::CONFLICT);
+
+    let cancelled = mutation(&client, Method::POST, format!("{base}/api/jobs/{job_id}/"))
+        .json(&json!({ "action": "cancel" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cancelled.status(), StatusCode::OK);
+    assert_eq!(body_json(cancelled).await["job"]["status"], "cancelled");
+
+    let cancel_again = mutation(&client, Method::POST, format!("{base}/api/jobs/{job_id}/"))
+        .json(&json!({ "action": "cancel" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cancel_again.status(), StatusCode::CONFLICT);
+
+    let retried = mutation(&client, Method::POST, format!("{base}/api/jobs/{job_id}/"))
+        .json(&json!({ "action": "retry", "prompt": "换一种研究角度" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(retried.status(), StatusCode::OK);
+    assert_eq!(body_json(retried).await["job"]["status"], "queued");
+
+    let missing = client
+        .get(format!("{base}/api/jobs/missing/"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+
+    server.handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn delete_article_moves_it_to_trash() {
+    let server = spawn_test_server().await;
+    let client = reqwest::Client::new();
+    let deleted = mutation(
+        &client,
+        Method::DELETE,
+        format!("{}/api/articles/existing/", server.url),
+    )
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(deleted.status(), StatusCode::OK);
+    let body = body_json(deleted).await;
+    assert_eq!(body["deleted"], true);
+    assert_eq!(body["slug"], "existing");
+    let trash_path = body["trashPath"].as_str().unwrap().to_string();
+    assert!(Path::new(&trash_path).exists());
+    assert!(!server
+        .root
+        .path()
+        .join("content/articles/existing")
+        .exists());
+
+    let missing = mutation(
+        &client,
+        Method::DELETE,
+        format!("{}/api/articles/existing/", server.url),
+    )
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+    server.handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn api_404_spa_media_and_static_assets_are_served_safely() {
+    let server = spawn_test_server().await;
+    let client = reqwest::Client::new();
+
+    let unknown = client
+        .get(format!("{}/api/missing/", server.url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        unknown
+            .headers()
+            .get("content-type")
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        "application/json"
+    );
+    assert_eq!(body_json(unknown).await["error"], "接口不存在");
+
+    let spa = client
+        .get(format!("{}/articles/some-slug/", server.url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(spa.status(), StatusCode::OK);
+    assert_eq!(
+        spa.headers().get("content-type").unwrap().to_str().unwrap(),
+        "text/html; charset=utf-8"
+    );
+    assert!(spa.text().await.unwrap().contains("desktop shell"));
+
+    let addr = server.url.trim_start_matches("http://").to_string();
+    for path in [
+        "/media/../taxonomy.yml",
+        "/media/%2e%2e/taxonomy.yml",
+        "/media/nested/..\\taxonomy.yml",
+    ] {
+        let status = raw_get_status(&addr, path).await;
+        assert!(matches!(status, 400 | 404), "{path} returned {status}");
+    }
+
+    let media = client
+        .get(format!("{}/media/test.txt", server.url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(media.status(), StatusCode::OK);
+    assert_eq!(media.text().await.unwrap(), "media body\n");
+
+    let mermaid = client
+        .get(format!("{}/media/mermaid.min.js", server.url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(mermaid.status(), StatusCode::OK);
+    assert!(mermaid.text().await.unwrap().contains("mermaid"));
+
+    let renderer = client
+        .get(format!("{}/mermaid-renderer.js", server.url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(renderer.status(), StatusCode::OK);
+    assert!(renderer.headers()["content-type"]
+        .to_str()
+        .unwrap()
+        .contains("javascript"));
+
+    let icon = client
+        .get(format!("{}/icon.svg", server.url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(icon.status(), StatusCode::OK);
+    assert_eq!(
+        icon.headers()["content-type"].to_str().unwrap(),
+        "image/svg+xml"
+    );
+
+    let asset = client
+        .get(format!("{}/assets/app.js", server.url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(asset.status(), StatusCode::OK);
+    assert!(asset.text().await.unwrap().contains("app"));
+
+    server.handle.shutdown().await;
+}

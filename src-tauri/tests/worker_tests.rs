@@ -1,0 +1,748 @@
+mod common;
+
+use knowledge_sea_lib::domain::{JobStatus, NoteKind, TopicStatus};
+use knowledge_sea_lib::harness::{HarnessError, HarnessRequest, HarnessResult, HarnessRunner};
+use knowledge_sea_lib::store::db::{open_database, SharedDb};
+use knowledge_sea_lib::store::queue::QueueStore;
+use knowledge_sea_lib::store::state::StateStore;
+use knowledge_sea_lib::worker::{run_job, start_worker_with_adapter, sync_job_side_effects};
+use serde_json::json;
+use std::future::Future;
+use std::path::Path;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio_util::sync::CancellationToken;
+
+fn stores() -> (SharedDb, StateStore, QueueStore) {
+    let db = open_database(":memory:").expect("memory db");
+    (db.clone(), StateStore::new(db.clone()), QueueStore::new(db))
+}
+
+fn setup_workspace() -> tempfile::TempDir {
+    let root = common::setup_root();
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("repo")
+        .join("config/profiles.yml");
+    std::fs::create_dir_all(root.path().join("config")).expect("config dir");
+    std::fs::copy(source, root.path().join("config/profiles.yml")).expect("copy profiles");
+    root
+}
+
+type Behavior = Arc<dyn Fn(&HarnessRequest) -> HarnessResult + Send + Sync>;
+#[derive(Clone)]
+struct FakeAdapter {
+    delay: Duration,
+    behavior: Behavior,
+    active: Arc<Mutex<usize>>,
+    max_active: Arc<Mutex<usize>>,
+}
+impl FakeAdapter {
+    fn new(
+        delay: Duration,
+        behavior: impl Fn(&HarnessRequest) -> HarnessResult + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            delay,
+            behavior: Arc::new(behavior),
+            active: Arc::new(Mutex::new(0)),
+            max_active: Arc::new(Mutex::new(0)),
+        }
+    }
+    fn simple(delay: Duration) -> Self {
+        Self::new(delay, |req| HarnessResult {
+            output_text: format!("{} 的回答", req.job_id),
+            ..Default::default()
+        })
+    }
+    fn counts(&self) -> (usize, usize) {
+        (
+            *self.active.lock().expect("active"),
+            *self.max_active.lock().expect("max"),
+        )
+    }
+}
+impl HarnessRunner for FakeAdapter {
+    fn id(&self) -> &str {
+        "deepseek-harness"
+    }
+    fn run<'a>(
+        &'a self,
+        req: &'a HarnessRequest,
+    ) -> Pin<Box<dyn Future<Output = Result<HarnessResult, HarnessError>> + Send + 'a>> {
+        Box::pin(async move {
+            {
+                let mut active = self.active.lock().expect("active");
+                *active += 1;
+                let mut max = self.max_active.lock().expect("max");
+                *max = (*max).max(*active);
+            }
+            let cancelled = tokio::select! {
+                _ = tokio::time::sleep(self.delay) => false,
+                _ = req.cancellation.cancelled() => true,
+            };
+            *self.active.lock().expect("active") -= 1;
+            if cancelled {
+                Err(HarnessError::cancelled())
+            } else {
+                Ok((self.behavior)(req))
+            }
+        })
+    }
+}
+
+fn generated_output() -> HarnessResult {
+    HarnessResult {
+        output_text: r#"```markdown
+---
+slug: ""
+title: ""
+summary: 模型摘要
+topics: [ghost-topic]
+tags: [ghost-tag]
+language: zh
+status: draft
+access: paid
+published_at: 2030-01-01
+---
+## 核心结论
+
+自动生成内容。
+```"#
+            .into(),
+        citations: vec![knowledge_sea_lib::harness::HarnessCitation {
+            label: "例子".into(),
+            url: Some("https://example.com/ref".into()),
+            source: "test".into(),
+        }],
+        ..Default::default()
+    }
+}
+
+fn rewrite_output() -> HarnessResult {
+    HarnessResult {
+        output_text: r#"---
+slug: evil-slug
+title: 改写后的已有文章
+summary: 改写摘要
+topics: [ghost-topic]
+tags: [setup,ghost]
+language: zh
+status: draft
+access: paid
+published_at: 2030-01-01
+source:
+  references: [https://example.com/new]
+---
+
+改写后的正文吸收了笔记结论。
+"#
+        .into(),
+        ..Default::default()
+    }
+}
+
+async fn wait_for(mut predicate: impl FnMut() -> bool, timeout: Duration) -> bool {
+    let start = std::time::Instant::now();
+    while start.elapsed() < timeout {
+        if predicate() {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    predicate()
+}
+
+#[test]
+fn queued_cancelled_and_retried_jobs_sync_topic_and_note_status() {
+    let (_db, state, queue) = stores();
+    let topic = state
+        .create_topic(
+            "T",
+            "P",
+            &[],
+            "deep-research-default",
+            Some(TopicStatus::Queued),
+            &[],
+            &[],
+        )
+        .expect("topic");
+    let (topic_job, _) = queue
+        .enqueue_job(
+            "generate_article",
+            &json!({"topicId":topic.id,"title":"T","prompt":"P"}),
+            "deep-research-default",
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("job");
+    let cancelled = queue
+        .cancel_job(&topic_job.id)
+        .expect("cancel")
+        .expect("job");
+    sync_job_side_effects(&state, &cancelled, cancelled.status);
+    assert_eq!(
+        state
+            .get_topic(&topic.id)
+            .expect("get")
+            .expect("topic")
+            .status,
+        TopicStatus::Failed
+    );
+    let retried = queue
+        .retry_job(&topic_job.id, None, None)
+        .expect("retry")
+        .expect("job");
+    sync_job_side_effects(&state, &retried, retried.status);
+    let topic = state.get_topic(&topic.id).expect("get").expect("topic");
+    assert_eq!(topic.status, TopicStatus::Queued);
+    assert_eq!(topic.latest_job_id.as_deref(), Some(topic_job.id.as_str()));
+
+    let note = state
+        .create_note(
+            "existing",
+            NoteKind::Question,
+            "Q",
+            None,
+            None,
+            None,
+            None,
+            Some(knowledge_sea_lib::domain::NoteStatus::Queued),
+        )
+        .expect("note");
+    let (note_job, _) = queue
+        .enqueue_job(
+            "answer_question",
+            &json!({"noteId":note.id}),
+            "repo-qa-default",
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("job");
+    let cancelled = queue
+        .cancel_job(&note_job.id)
+        .expect("cancel")
+        .expect("job");
+    sync_job_side_effects(&state, &cancelled, cancelled.status);
+    assert_eq!(
+        state.get_note(&note.id).expect("get").expect("note").status,
+        knowledge_sea_lib::domain::NoteStatus::Open
+    );
+}
+
+#[tokio::test]
+async fn answer_question_writes_reply_and_marks_note_answered() {
+    let root = setup_workspace();
+    let (_db, state, queue) = stores();
+    let note = state
+        .create_note(
+            "existing",
+            NoteKind::Question,
+            "这个机制怎么工作？",
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("note");
+    let payload = json!({"noteId": note.id});
+    let (job, _) = queue
+        .enqueue_job(
+            "answer_question",
+            &payload,
+            "repo-qa-default",
+            None,
+            None,
+            Some(1),
+            None,
+        )
+        .expect("enqueue");
+    let claimed = queue
+        .claim_next_job("test-worker", Some(60_000))
+        .expect("claim")
+        .expect("job");
+    assert_eq!(claimed.id, job.id);
+    let adapter = Arc::new(FakeAdapter::simple(Duration::ZERO));
+    assert!(
+        run_job(
+            root.path().to_path_buf(),
+            claimed,
+            queue.clone(),
+            state.clone(),
+            adapter,
+            "test-worker",
+            CancellationToken::new()
+        )
+        .await
+    );
+    assert_eq!(
+        queue.get_job(&job.id).expect("get").expect("job").status,
+        JobStatus::Done
+    );
+    assert_eq!(
+        state.get_note(&note.id).expect("get").expect("note").status,
+        knowledge_sea_lib::domain::NoteStatus::Answered
+    );
+    let replies = state.list_replies(&[note.id]).expect("replies");
+    assert_eq!(replies.len(), 1);
+    assert_eq!(
+        replies[0].author,
+        knowledge_sea_lib::domain::ReplyAuthor::Assistant
+    );
+}
+
+#[tokio::test]
+async fn generate_article_normalizes_frontmatter_publishes_and_updates_topic() {
+    let root = setup_workspace();
+    let (_db, state, queue) = stores();
+    let topic = state
+        .create_topic(
+            "generated by worker",
+            "研究生成机制",
+            &[],
+            "deep-research-default",
+            Some(TopicStatus::Queued),
+            &["agents".into()],
+            &["setup".into()],
+        )
+        .expect("topic");
+    let payload = json!({"topicId":topic.id,"title":"generated by worker","prompt":"研究生成机制","repos":[],"suggestedTopics":["agents"],"suggestedTags":["setup"]});
+    let (job, _) = queue
+        .enqueue_job(
+            "generate_article",
+            &payload,
+            "deep-research-default",
+            None,
+            None,
+            Some(1),
+            None,
+        )
+        .expect("enqueue");
+    let claimed = queue
+        .claim_next_job("test-worker", Some(60_000))
+        .expect("claim")
+        .expect("job");
+    let adapter = Arc::new(FakeAdapter::new(Duration::ZERO, |_| generated_output()));
+    assert!(
+        run_job(
+            root.path().to_path_buf(),
+            claimed,
+            queue.clone(),
+            state.clone(),
+            adapter,
+            "test-worker",
+            CancellationToken::new()
+        )
+        .await
+    );
+    let done = queue.get_job(&job.id).expect("get").expect("job");
+    assert_eq!(done.status, JobStatus::Done);
+    let result: serde_json::Value =
+        serde_json::from_str(done.result_json.as_deref().expect("result")).expect("json");
+    assert_eq!(result["slug"], json!("generated-by-worker"));
+    assert_eq!(result["title"], json!("generated by worker"));
+    let topic = state.get_topic(&topic.id).expect("get").expect("topic");
+    assert_eq!(topic.status, TopicStatus::Done);
+    assert_eq!(topic.result_slug.as_deref(), Some("generated-by-worker"));
+    let published = std::fs::read_to_string(
+        root.path()
+            .join("content/articles/generated-by-worker/index.md"),
+    )
+    .expect("published");
+    assert!(published.contains("topics:\n- agents"), "{published}");
+    assert!(published.contains("tags:\n- setup"), "{published}");
+    assert!(published.contains("status: published"));
+    assert!(published.contains("access: free"));
+    assert!(published.contains("https://example.com/ref"));
+    assert!(state
+        .fts_lookup("自动生成")
+        .expect("fts")
+        .iter()
+        .any(|(_, id)| id == "generated-by-worker"));
+}
+
+#[tokio::test]
+async fn rewrite_article_preserves_identity_updates_time_backs_up_and_resolves_notes() {
+    let root = setup_workspace();
+    common::write_file(
+        root.path(),
+        "content/articles/existing/index.md",
+        &common::article_markdown("existing", "已有文章", "已有正文", "2026-09-15", None),
+    );
+    let (_db, state, queue) = stores();
+    let note = state
+        .create_note(
+            "existing",
+            NoteKind::Note,
+            "这里应补充结论",
+            None,
+            Some("已有正文"),
+            None,
+            None,
+            None,
+        )
+        .expect("note");
+    let payload = json!({"slug":"existing","instruction":"融入笔记结论","noteIds":[note.id],"markNotesResolved":true});
+    let (job, _) = queue
+        .enqueue_job(
+            "rewrite_article",
+            &payload,
+            "deep-research-default",
+            None,
+            None,
+            Some(1),
+            None,
+        )
+        .expect("enqueue");
+    let claimed = queue
+        .claim_next_job("test-worker", Some(60_000))
+        .expect("claim")
+        .expect("job");
+    let adapter = Arc::new(FakeAdapter::new(Duration::ZERO, |_| rewrite_output()));
+    assert!(
+        run_job(
+            root.path().to_path_buf(),
+            claimed,
+            queue.clone(),
+            state.clone(),
+            adapter,
+            "test-worker",
+            CancellationToken::new()
+        )
+        .await
+    );
+    let done = queue.get_job(&job.id).expect("get").expect("job");
+    assert_eq!(done.status, JobStatus::Done);
+    let result: serde_json::Value =
+        serde_json::from_str(done.result_json.as_deref().expect("result")).expect("json");
+    assert_eq!(result["slug"], json!("existing"));
+    assert_eq!(result["resolvedCount"], json!(1));
+    let backup = result["backupPath"].as_str().expect("backup");
+    assert!(backup.contains(".data/revisions/existing"));
+    assert!(std::fs::read_to_string(backup)
+        .expect("backup file")
+        .contains("已有正文"));
+    let text = std::fs::read_to_string(root.path().join("content/articles/existing/index.md"))
+        .expect("rewritten");
+    assert!(text.contains("改写后的正文吸收了笔记结论"));
+    assert!(text.contains("slug: existing"));
+    assert!(text.contains("published_at: 2026-09-15"));
+    assert!(text.contains("updated_at:"));
+    assert!(text.contains("status: published"));
+    assert!(text.contains("access: free"));
+    assert!(!text.contains("2030-01-01"));
+    assert!(state
+        .fts_lookup("改写后的正文")
+        .expect("fts")
+        .iter()
+        .any(|(_, id)| id == "existing"));
+    assert_eq!(
+        state.get_note(&note.id).expect("get").expect("note").status,
+        knowledge_sea_lib::domain::NoteStatus::Resolved
+    );
+}
+
+#[tokio::test]
+async fn worker_enforces_concurrency_and_refills_slots() {
+    let root = setup_workspace();
+    let (_db, state, queue) = stores();
+    let mut ids = Vec::new();
+    for i in 0..3 {
+        let note = state
+            .create_note(
+                "existing",
+                NoteKind::Question,
+                &format!("并发问题 {i}"),
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+            .expect("note");
+        ids.push(
+            queue
+                .enqueue_job(
+                    "answer_question",
+                    &json!({"noteId":note.id}),
+                    "repo-qa-default",
+                    None,
+                    None,
+                    Some(1),
+                    None,
+                )
+                .expect("enqueue")
+                .0
+                .id,
+        );
+    }
+    let adapter = Arc::new(FakeAdapter::simple(Duration::from_millis(100)));
+    let counts_adapter = adapter.clone();
+    let shutdown = CancellationToken::new();
+    let worker = start_worker_with_adapter(
+        root.path().to_path_buf(),
+        state.clone(),
+        queue.clone(),
+        shutdown,
+        adapter,
+        2,
+        Duration::from_millis(10),
+    );
+    let done = wait_for(
+        || {
+            ids.iter().all(|id| {
+                queue
+                    .get_job(id)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|j| j.status == JobStatus::Done)
+            })
+        },
+        Duration::from_secs(5),
+    )
+    .await;
+    worker.shutdown().await;
+    assert!(done);
+    let (active, max_active) = counts_adapter.counts();
+    assert_eq!(active, 0);
+    assert_eq!(max_active, 2);
+}
+
+#[tokio::test]
+async fn cancelling_one_running_job_does_not_cancel_sibling() {
+    let root = setup_workspace();
+    let (_db, state, queue) = stores();
+    let note_a = state
+        .create_note(
+            "existing",
+            NoteKind::Question,
+            "取消我",
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("note");
+    let note_b = state
+        .create_note(
+            "existing",
+            NoteKind::Question,
+            "让我跑完",
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("note");
+    let first = queue
+        .enqueue_job(
+            "answer_question",
+            &json!({"noteId":note_a.id}),
+            "repo-qa-default",
+            None,
+            None,
+            Some(1),
+            None,
+        )
+        .expect("enqueue")
+        .0;
+    let second = queue
+        .enqueue_job(
+            "answer_question",
+            &json!({"noteId":note_b.id}),
+            "repo-qa-default",
+            None,
+            None,
+            Some(1),
+            None,
+        )
+        .expect("enqueue")
+        .0;
+    let adapter = Arc::new(FakeAdapter::simple(Duration::from_millis(1000)));
+    let counts_adapter = adapter.clone();
+    let shutdown = CancellationToken::new();
+    let worker = start_worker_with_adapter(
+        root.path().to_path_buf(),
+        state.clone(),
+        queue.clone(),
+        shutdown,
+        adapter,
+        2,
+        Duration::from_millis(10),
+    );
+    assert!(
+        wait_for(
+            || counts_adapter.active.lock().map(|v| *v).unwrap_or(0) == 2,
+            Duration::from_secs(2)
+        )
+        .await
+    );
+    queue.cancel_job(&first.id).expect("cancel");
+    let finished = wait_for(
+        || {
+            queue
+                .get_job(&first.id)
+                .ok()
+                .flatten()
+                .is_some_and(|j| j.status == JobStatus::Cancelled)
+                && queue
+                    .get_job(&second.id)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|j| j.status == JobStatus::Done)
+        },
+        Duration::from_secs(6),
+    )
+    .await;
+    worker.shutdown().await;
+    assert!(finished);
+    assert_eq!(
+        state
+            .get_note(&note_a.id)
+            .expect("get")
+            .expect("note")
+            .status,
+        knowledge_sea_lib::domain::NoteStatus::Open
+    );
+    assert_eq!(
+        state
+            .get_note(&note_b.id)
+            .expect("get")
+            .expect("note")
+            .status,
+        knowledge_sea_lib::domain::NoteStatus::Answered
+    );
+    assert_eq!(state.list_replies(&[note_b.id]).expect("replies").len(), 1);
+}
+
+#[tokio::test]
+async fn over_time_job_is_aborted_and_scheduled_for_retry() {
+    let root = setup_workspace();
+    let config = root.path().join("config/profiles.yml");
+    let text = std::fs::read_to_string(&config)
+        .expect("config")
+        .replace("timeout_sec: 120", "timeout_sec: 1");
+    std::fs::write(&config, text).expect("write config");
+    let (_db, state, queue) = stores();
+    let note = state
+        .create_note(
+            "existing",
+            NoteKind::Question,
+            "会超时的问题",
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("note");
+    let (job, _) = queue
+        .enqueue_job(
+            "answer_question",
+            &json!({"noteId":note.id}),
+            "repo-qa-default",
+            None,
+            None,
+            Some(3),
+            None,
+        )
+        .expect("enqueue");
+    let claimed = queue
+        .claim_next_job("test-worker", Some(60_000))
+        .expect("claim")
+        .expect("job");
+    let adapter = Arc::new(FakeAdapter::simple(Duration::from_secs(5)));
+    let started = std::time::Instant::now();
+    assert!(
+        !run_job(
+            root.path().to_path_buf(),
+            claimed,
+            queue.clone(),
+            state.clone(),
+            adapter,
+            "test-worker",
+            CancellationToken::new()
+        )
+        .await
+    );
+    assert!(started.elapsed() < Duration::from_secs(4));
+    let job = queue.get_job(&job.id).expect("get").expect("job");
+    assert_eq!(job.status, JobStatus::Queued);
+    assert!(job.error.expect("error").contains("任务超时"));
+}
+
+#[tokio::test]
+async fn unknown_type_and_bad_payload_fail_permanently() {
+    let root = setup_workspace();
+    let (_db, state, queue) = stores();
+    let (unknown, _) = queue
+        .enqueue_job(
+            "mystery",
+            &json!({}),
+            "repo-qa-default",
+            None,
+            None,
+            Some(1),
+            None,
+        )
+        .expect("enqueue");
+    let claimed = queue
+        .claim_next_job("test-worker", Some(60_000))
+        .expect("claim")
+        .expect("job");
+    let adapter = Arc::new(FakeAdapter::simple(Duration::ZERO));
+    assert!(
+        !run_job(
+            root.path().to_path_buf(),
+            claimed,
+            queue.clone(),
+            state.clone(),
+            adapter.clone(),
+            "test-worker",
+            CancellationToken::new()
+        )
+        .await
+    );
+    let failed = queue.get_job(&unknown.id).expect("get").expect("job");
+    assert_eq!(failed.status, JobStatus::Failed);
+    assert!(failed.error.unwrap().contains("未知任务类型"));
+
+    let (bad, _) = queue
+        .enqueue_job(
+            "answer_question",
+            &json!({}),
+            "repo-qa-default",
+            None,
+            None,
+            Some(1),
+            None,
+        )
+        .expect("enqueue");
+    let claimed = queue
+        .claim_next_job("test-worker", Some(60_000))
+        .expect("claim")
+        .expect("job");
+    assert!(
+        !run_job(
+            root.path().to_path_buf(),
+            claimed,
+            queue.clone(),
+            state.clone(),
+            adapter,
+            "test-worker",
+            CancellationToken::new()
+        )
+        .await
+    );
+    let failed = queue.get_job(&bad.id).expect("get").expect("job");
+    assert_eq!(failed.status, JobStatus::Failed);
+    assert!(failed.error.unwrap().contains("payload"));
+}

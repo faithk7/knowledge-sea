@@ -1,0 +1,699 @@
+{
+  "dsh-superagent-orchestration-architecture": [
+    {
+      "id": "section-核心结论",
+      "text": "核心结论",
+      "depth": 2
+    },
+    {
+      "id": "section-背景-为什么需要一个-编排层",
+      "text": "背景:为什么需要一个“编排层”",
+      "depth": 2
+    },
+    {
+      "id": "section-深入分析",
+      "text": "深入分析",
+      "depth": 2
+    },
+    {
+      "id": "section-1-全局架构-一个进程里的编排层",
+      "text": "1. 全局架构:一个进程里的编排层",
+      "depth": 3
+    },
+    {
+      "id": "section-1-1-组件与目录映射",
+      "text": "1.1 组件与目录映射",
+      "depth": 4
+    },
+    {
+      "id": "section-1-2-依赖方向-领域核心不向下依赖适配器",
+      "text": "1.2 依赖方向:领域核心不向下依赖适配器",
+      "depth": 4
+    },
+    {
+      "id": "section-1-3-运行边界与状态位置",
+      "text": "1.3 运行边界与状态位置",
+      "depth": 4
+    },
+    {
+      "id": "section-1-4-仓库地图",
+      "text": "1.4 仓库地图",
+      "depth": 4
+    },
+    {
+      "id": "section-2-五条核心链路",
+      "text": "2. 五条核心链路",
+      "depth": 3
+    },
+    {
+      "id": "section-2-1-启动-先锁目录-再开数据库-最后才开循环",
+      "text": "2.1 启动:先锁目录,再开数据库,最后才开循环",
+      "depth": 4
+    },
+    {
+      "id": "section-2-2-请求接入-轮询-source-如何变成候选",
+      "text": "2.2 请求接入:轮询 Source 如何变成候选",
+      "depth": 4
+    },
+    {
+      "id": "section-2-3-接单到启动-一次-accept-的跨组件事务",
+      "text": "2.3 接单到启动:一次 accept 的跨组件事务",
+      "depth": 4
+    },
+    {
+      "id": "section-2-4-工具回调-worker-报告如何回到主-session-和频道",
+      "text": "2.4 工具回调:Worker 报告如何回到主 Session 和频道",
+      "depth": 4
+    },
+    {
+      "id": "section-2-5-失败恢复-中断的-assignment-与新启动的边界",
+      "text": "2.5 失败恢复:中断的 Assignment 与新启动的边界",
+      "depth": 4
+    },
+    {
+      "id": "section-机制-事务内写意图-提交后执行副作用",
+      "text": "机制:事务内写意图,提交后执行副作用",
+      "depth": 3
+    },
+    {
+      "id": "section-机制-thread-串行-eval-与两层准入",
+      "text": "机制:Thread 串行 Eval 与两层准入",
+      "depth": 3
+    },
+    {
+      "id": "section-机制-ticket-与-assignment-的事实回调协议",
+      "text": "机制:Ticket 与 Assignment 的事实回调协议",
+      "depth": 3
+    },
+    {
+      "id": "section-机制-每-ticket-一个-session-与槽位调度",
+      "text": "机制:每 Ticket 一个 Session 与槽位调度",
+      "depth": 3
+    },
+    {
+      "id": "section-接入与运行",
+      "text": "接入与运行",
+      "depth": 2
+    },
+    {
+      "id": "section-最小接入",
+      "text": "最小接入",
+      "depth": 3
+    },
+    {
+      "id": "section-部署边界",
+      "text": "部署边界",
+      "depth": 3
+    },
+    {
+      "id": "section-选型-先判断边界-再决定是否采用",
+      "text": "选型:先判断边界,再决定是否采用",
+      "depth": 3
+    },
+    {
+      "id": "section-排障-从可观察症状出发",
+      "text": "排障:从可观察症状出发",
+      "depth": 3
+    },
+    {
+      "id": "section-已知限制",
+      "text": "已知限制",
+      "depth": 2
+    },
+    {
+      "id": "section-实践建议",
+      "text": "实践建议",
+      "depth": 2
+    },
+    {
+      "id": "section-参考来源",
+      "text": "参考来源",
+      "depth": 2
+    }
+  ],
+  "openhands-agent-canvas-agent-server-protocol": [
+    {
+      "id": "section-核心结论",
+      "text": "核心结论",
+      "depth": 2
+    },
+    {
+      "id": "section-背景",
+      "text": "背景",
+      "depth": 2
+    },
+    {
+      "id": "section-深入分析",
+      "text": "深入分析",
+      "depth": 2
+    },
+    {
+      "id": "section-一-静态结构-谁在进程内-谁在进程外",
+      "text": "一、静态结构:谁在进程内,谁在进程外",
+      "depth": 3
+    },
+    {
+      "id": "section-二-目录映射-路径即角色",
+      "text": "二、目录映射:路径即角色",
+      "depth": 3
+    },
+    {
+      "id": "section-三-四条入口链路",
+      "text": "三、四条入口链路",
+      "depth": 3
+    },
+    {
+      "id": "section-3-1-进入会话-rest-先铺历史-socket-再接增量",
+      "text": "3.1 进入会话:REST 先铺历史,Socket 再接增量",
+      "depth": 4
+    },
+    {
+      "id": "section-3-2-发送消息-先落盘-再后台运行",
+      "text": "3.2 发送消息:先落盘,再后台运行",
+      "depth": 4
+    },
+    {
+      "id": "section-3-3-断线重连-游标不是-见过的最大-seq",
+      "text": "3.3 断线重连:游标不是“见过的最大 seq”",
+      "depth": 4
+    },
+    {
+      "id": "section-3-4-工具确认-rest-回答-事件回流",
+      "text": "3.4 工具确认:REST 回答,事件回流",
+      "depth": 4
+    },
+    {
+      "id": "section-四-协议-rest-与-websocket-的分工",
+      "text": "四、协议:REST 与 WebSocket 的分工",
+      "depth": 3
+    },
+    {
+      "id": "section-机制-只追加事件日志与-seq-游标",
+      "text": "机制:只追加事件日志与 seq 游标",
+      "depth": 2
+    },
+    {
+      "id": "section-机制-订阅先行-回放随后-去重转直播",
+      "text": "机制:订阅先行、回放随后、去重转直播",
+      "depth": 2
+    },
+    {
+      "id": "section-机制-流式双通道与-attempt-语义",
+      "text": "机制:流式双通道与 attempt 语义",
+      "depth": 2
+    },
+    {
+      "id": "section-机制-首帧鉴权与背压断开",
+      "text": "机制:首帧鉴权与背压断开",
+      "depth": 2
+    },
+    {
+      "id": "section-实践建议",
+      "text": "实践建议",
+      "depth": 2
+    },
+    {
+      "id": "section-最小接入-三条命令与两个配置",
+      "text": "最小接入:三条命令与两个配置",
+      "depth": 3
+    },
+    {
+      "id": "section-部署-单机-容器与-kubernetes-的边界",
+      "text": "部署:单机、容器与 Kubernetes 的边界",
+      "depth": 3
+    },
+    {
+      "id": "section-选型-先问隔离-再问共享",
+      "text": "选型:先问隔离,再问共享",
+      "depth": 3
+    },
+    {
+      "id": "section-排障-从症状到下一跳",
+      "text": "排障:从症状到下一跳",
+      "depth": 3
+    },
+    {
+      "id": "section-已知限制与未验证之处",
+      "text": "已知限制与未验证之处",
+      "depth": 3
+    },
+    {
+      "id": "section-参考来源",
+      "text": "参考来源",
+      "depth": 2
+    }
+  ],
+  "symphony-openai-issue-orchestrator": [
+    {
+      "id": "section-核心结论",
+      "text": "核心结论",
+      "depth": 2
+    },
+    {
+      "id": "section-背景",
+      "text": "背景",
+      "depth": 2
+    },
+    {
+      "id": "section-深入分析",
+      "text": "深入分析",
+      "depth": 2
+    },
+    {
+      "id": "section-从入口到监督树",
+      "text": "从入口到监督树",
+      "depth": 3
+    },
+    {
+      "id": "section-五条核心链路",
+      "text": "五条核心链路",
+      "depth": 3
+    },
+    {
+      "id": "section-启动-从-cli-到第一个-tick",
+      "text": "启动:从 CLI 到第一个 tick",
+      "depth": 4
+    },
+    {
+      "id": "section-一次-tick-对账-校验-拉取-排序-派发",
+      "text": "一次 tick:对账、校验、拉取、排序、派发",
+      "depth": 4
+    },
+    {
+      "id": "section-单个-issue-一次-turn-的协议往返",
+      "text": "单个 issue:一次 turn 的协议往返",
+      "depth": 4
+    },
+    {
+      "id": "section-工具回调-能力留在宿主侧",
+      "text": "工具回调:能力留在宿主侧",
+      "depth": 4
+    },
+    {
+      "id": "section-失败与恢复-down-重试-停滞-阻塞",
+      "text": "失败与恢复:DOWN、重试、停滞、阻塞",
+      "depth": 4
+    },
+    {
+      "id": "section-机制-单写者调度与领取集合",
+      "text": "机制:单写者调度与领取集合",
+      "depth": 3
+    },
+    {
+      "id": "section-机制-workflow-md-热加载与最后可用配置",
+      "text": "机制:WORKFLOW.md 热加载与最后可用配置",
+      "depth": 3
+    },
+    {
+      "id": "section-机制-app-server-协议客户端",
+      "text": "机制:app-server 协议客户端",
+      "depth": 3
+    },
+    {
+      "id": "section-机制-工作区隔离与路径边界",
+      "text": "机制:工作区隔离与路径边界",
+      "depth": 3
+    },
+    {
+      "id": "section-可观测性与-token-计数",
+      "text": "可观测性与 token 计数",
+      "depth": 3
+    },
+    {
+      "id": "section-实践建议",
+      "text": "实践建议",
+      "depth": 2
+    },
+    {
+      "id": "section-最小接入-三个文件-两组环境变量",
+      "text": "最小接入:三个文件、两组环境变量",
+      "depth": 3
+    },
+    {
+      "id": "section-部署边界",
+      "text": "部署边界",
+      "depth": 3
+    },
+    {
+      "id": "section-选型-什么时候值得用",
+      "text": "选型:什么时候值得用",
+      "depth": 3
+    },
+    {
+      "id": "section-排障-从症状出发",
+      "text": "排障:从症状出发",
+      "depth": 3
+    },
+    {
+      "id": "section-已知限制",
+      "text": "已知限制",
+      "depth": 3
+    },
+    {
+      "id": "section-参考来源",
+      "text": "参考来源",
+      "depth": 2
+    }
+  ],
+  "trycua-cua-driver": [
+    {
+      "id": "section-背景",
+      "text": "背景",
+      "depth": 2
+    },
+    {
+      "id": "section-深入分析",
+      "text": "深入分析",
+      "depth": 2
+    },
+    {
+      "id": "section-1-仓库地图-五个产品-一个驱动核心",
+      "text": "1. 仓库地图:五个产品,一个驱动核心",
+      "depth": 3
+    },
+    {
+      "id": "section-2-入口-同一份-main-四种运行时归属",
+      "text": "2. 入口:同一份 main,四种运行时归属",
+      "depth": 3
+    },
+    {
+      "id": "section-3-一次-click-的旅程",
+      "text": "3. 一次 click 的旅程",
+      "depth": 3
+    },
+    {
+      "id": "section-4-会话-连接不是会话",
+      "text": "4. 会话:连接不是会话",
+      "depth": 3
+    },
+    {
+      "id": "section-5-授权-在传输之下-且在启动时锁定",
+      "text": "5. 授权:在传输之下,且在启动时锁定",
+      "depth": 3
+    },
+    {
+      "id": "section-6-动作阶梯-把-不确定-变成可路由状态",
+      "text": "6. 动作阶梯:把“不确定”变成可路由状态",
+      "depth": 3
+    },
+    {
+      "id": "section-7-契约与多语言-c-abi-uniffi-与严格-schema",
+      "text": "7. 契约与多语言:C ABI、UniFFI 与严格 schema",
+      "depth": 3
+    },
+    {
+      "id": "section-8-设计取舍与证据边界",
+      "text": "8. 设计取舍与证据边界",
+      "depth": 3
+    },
+    {
+      "id": "section-实践建议",
+      "text": "实践建议",
+      "depth": 2
+    },
+    {
+      "id": "section-最小上手-先让一个-agent-算对-6-7",
+      "text": "最小上手:先让一个 agent 算对 6 × 7",
+      "depth": 3
+    },
+    {
+      "id": "section-在应用里嵌入-sdk-的最小闭环",
+      "text": "在应用里嵌入:SDK 的最小闭环",
+      "depth": 3
+    },
+    {
+      "id": "section-生产接入检查清单",
+      "text": "生产接入检查清单",
+      "depth": 3
+    },
+    {
+      "id": "section-适用与不适用",
+      "text": "适用与不适用",
+      "depth": 3
+    },
+    {
+      "id": "section-采用成本",
+      "text": "采用成本",
+      "depth": 3
+    },
+    {
+      "id": "section-参考来源",
+      "text": "参考来源",
+      "depth": 2
+    }
+  ],
+  "copilotkit-react-ag-ui-runtime": [
+    {
+      "id": "section-核心结论",
+      "text": "核心结论",
+      "depth": 2
+    },
+    {
+      "id": "section-背景",
+      "text": "背景",
+      "depth": 2
+    },
+    {
+      "id": "section-深入分析",
+      "text": "深入分析",
+      "depth": 2
+    },
+    {
+      "id": "section-仓库地图-目录与运行组件",
+      "text": "仓库地图:目录与运行组件",
+      "depth": 3
+    },
+    {
+      "id": "section-系统架构总图",
+      "text": "系统架构总图",
+      "depth": 3
+    },
+    {
+      "id": "section-核心链路一-从-provider-到首轮运行",
+      "text": "核心链路一:从 Provider 到首轮运行",
+      "depth": 3
+    },
+    {
+      "id": "section-核心链路二-前端工具回环与-逻辑运行",
+      "text": "核心链路二:前端工具回环与“逻辑运行”",
+      "depth": 3
+    },
+    {
+      "id": "section-机制一-info-是运行时契约-不是装饰性接口",
+      "text": "机制一:/info 是运行时契约,不是装饰性接口",
+      "depth": 3
+    },
+    {
+      "id": "section-机制二-agentrunner-是线程状态机-也是持久化分层点",
+      "text": "机制二:AgentRunner 是线程状态机,也是持久化分层点",
+      "depth": 3
+    },
+    {
+      "id": "section-机制三-前端工具的-半委托-执行",
+      "text": "机制三:前端工具的“半委托”执行",
+      "depth": 3
+    },
+    {
+      "id": "section-机制四-请求级中间件与生成式-ui-的两条传输",
+      "text": "机制四:请求级中间件与生成式 UI 的两条传输",
+      "depth": 3
+    },
+    {
+      "id": "section-实践建议",
+      "text": "实践建议",
+      "depth": 3
+    },
+    {
+      "id": "section-最小上手",
+      "text": "最小上手",
+      "depth": 4
+    },
+    {
+      "id": "section-部署前提",
+      "text": "部署前提",
+      "depth": 4
+    },
+    {
+      "id": "section-选型与排障",
+      "text": "选型与排障",
+      "depth": 4
+    },
+    {
+      "id": "section-已知限制与未验证之处",
+      "text": "已知限制与未验证之处",
+      "depth": 3
+    },
+    {
+      "id": "section-参考来源",
+      "text": "参考来源",
+      "depth": 3
+    }
+  ],
+  "intelligence-ui": [
+    {
+      "id": "section-核心结论",
+      "text": "核心结论",
+      "depth": 2
+    },
+    {
+      "id": "section-背景",
+      "text": "背景",
+      "depth": 2
+    },
+    {
+      "id": "section-深入分析",
+      "text": "深入分析",
+      "depth": 2
+    },
+    {
+      "id": "section-一次请求的完整链路",
+      "text": "一次请求的完整链路",
+      "depth": 3
+    },
+    {
+      "id": "section-呈现路由-先定形式-再写内容",
+      "text": "呈现路由:先定形式,再写内容",
+      "depth": 3
+    },
+    {
+      "id": "section-两条-ui-通道-约束与自由的分工",
+      "text": "两条 UI 通道:约束与自由的分工",
+      "depth": 3
+    },
+    {
+      "id": "section-有序流式契约-顺序就是语义",
+      "text": "有序流式契约:顺序就是语义",
+      "depth": 3
+    },
+    {
+      "id": "section-沙箱与桥-能力最小化",
+      "text": "沙箱与桥:能力最小化",
+      "depth": 3
+    },
+    {
+      "id": "section-状态-快照与追问",
+      "text": "状态、快照与追问",
+      "depth": 3
+    },
+    {
+      "id": "section-byok-把密钥成本交还给使用者",
+      "text": "BYOK:把密钥成本交还给使用者",
+      "depth": 3
+    },
+    {
+      "id": "section-skills-与-mcp-把-生成-和-渲染-分开",
+      "text": "Skills 与 MCP:把“生成”和“渲染”分开",
+      "depth": 3
+    },
+    {
+      "id": "section-实践建议",
+      "text": "实践建议",
+      "depth": 2
+    },
+    {
+      "id": "section-先判断是否值得",
+      "text": "先判断是否值得",
+      "depth": 3
+    },
+    {
+      "id": "section-四步采用路线",
+      "text": "四步采用路线",
+      "depth": 3
+    },
+    {
+      "id": "section-本地跑通与验证",
+      "text": "本地跑通与验证",
+      "depth": 3
+    },
+    {
+      "id": "section-生产加固清单",
+      "text": "生产加固清单",
+      "depth": 3
+    },
+    {
+      "id": "section-常见坑",
+      "text": "常见坑",
+      "depth": 3
+    },
+    {
+      "id": "section-参考来源",
+      "text": "参考来源",
+      "depth": 2
+    }
+  ],
+  "kimi-code-version-check": [
+    {
+      "id": "section-核心结论",
+      "text": "核心结论",
+      "depth": 2
+    },
+    {
+      "id": "section-背景",
+      "text": "背景",
+      "depth": 2
+    },
+    {
+      "id": "section-深入分析",
+      "text": "深入分析",
+      "depth": 2
+    },
+    {
+      "id": "section-一条命令在机器上实际发生了什么",
+      "text": "一条命令在机器上实际发生了什么",
+      "depth": 3
+    },
+    {
+      "id": "section-为什么文档强调-换一个新-shell",
+      "text": "为什么文档强调\"换一个新 shell\"",
+      "depth": 3
+    },
+    {
+      "id": "section-它校验的三件事",
+      "text": "它校验的三件事",
+      "depth": 3
+    },
+    {
+      "id": "section-它不校验的四件事",
+      "text": "它不校验的四件事",
+      "depth": 3
+    },
+    {
+      "id": "section-版本号不只是-有输出",
+      "text": "版本号不只是\"有输出\"",
+      "depth": 3
+    },
+    {
+      "id": "section-为什么它被写在-升级与卸载-一节",
+      "text": "为什么它被写在\"升级与卸载\"一节",
+      "depth": 3
+    },
+    {
+      "id": "section-与相邻命令的分工",
+      "text": "与相邻命令的分工",
+      "depth": 3
+    },
+    {
+      "id": "section-实践建议",
+      "text": "实践建议",
+      "depth": 2
+    },
+    {
+      "id": "section-参考来源",
+      "text": "参考来源",
+      "depth": 2
+    }
+  ],
+  "codex-review-workflow": [],
+  "kimi-code-getting-started": [
+    {
+      "id": "section-工作流概览",
+      "text": "工作流概览",
+      "depth": 2
+    },
+    {
+      "id": "section-代码与表格",
+      "text": "代码与表格",
+      "depth": 2
+    }
+  ]
+}

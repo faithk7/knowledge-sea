@@ -1,0 +1,561 @@
+mod common;
+
+use axum::{extract::State, http::HeaderMap, routing::post, Json, Router};
+use knowledge_sea_lib::domain::{Note, NoteKind, NoteReply, NoteStatus, ReplyAuthor};
+use knowledge_sea_lib::harness::deepseek::{
+    build_dsh_patch_yaml, DeepSeekHarnessAdapter, DshEventParser,
+};
+use knowledge_sea_lib::harness::mcp::{call_mcp_tool, parse_rpc_payload, repo_name_from_url};
+use knowledge_sea_lib::harness::profiles::{resolve_profile, BackendConfig, ProfileKind};
+use knowledge_sea_lib::harness::{HarnessProfile, HarnessRequest, HarnessRunner};
+use knowledge_sea_lib::qa::build_question_context;
+use knowledge_sea_lib::rewrite::build_rewrite_context;
+use serde_json::{json, Value};
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex, OnceLock};
+use tokio_util::sync::CancellationToken;
+
+fn env_lock() -> &'static tokio::sync::Mutex<()> {
+    static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
+fn write_profiles(root: &std::path::Path) {
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("repo")
+        .join("config/profiles.yml");
+    std::fs::create_dir_all(root.join("config")).expect("mkdir");
+    std::fs::copy(source, root.join("config/profiles.yml")).expect("copy profiles");
+}
+
+fn noop_log() -> knowledge_sea_lib::harness::LogCallback {
+    Arc::new(|_, _| {})
+}
+
+fn request(profile: HarnessProfile, cancellation: CancellationToken) -> HarnessRequest {
+    HarnessRequest {
+        job_id: "job-test".into(),
+        job_type: "answer_question".into(),
+        profile,
+        system_prompt: "system".into(),
+        user_prompt: "user".into(),
+        article_title: None,
+        repos: vec![],
+        working_dir: None,
+        workspace_root: None,
+        cancellation,
+        on_log: noop_log(),
+    }
+}
+
+#[test]
+fn dsh_patch_yaml_matches_generate_and_answer_modes() {
+    let root = tempfile::tempdir().expect("tempdir");
+    write_profiles(root.path());
+    let profile = resolve_profile(
+        root.path(),
+        Some("deep-research-default"),
+        ProfileKind::GenerateArticle,
+    )
+    .expect("profile");
+    let yaml = build_dsh_patch_yaml(
+        &profile.backend,
+        &profile.model,
+        true,
+        Some("generate_article"),
+        root.path(),
+    )
+    .expect("yaml");
+    let entries_value = serde_yaml::from_str::<serde_yaml::Value>(&yaml)
+        .ok()
+        .and_then(|v| serde_json::to_value(v).ok())
+        .expect("json entries");
+    let entries = entries_value.as_array().expect("entries array").clone();
+    assert!(entries
+        .iter()
+        .any(|e| e.get("id") == Some(&json!("credentials"))));
+    let agent = entries
+        .iter()
+        .find(|e| e.get("id") == Some(&json!("agent-default-model")))
+        .expect("agent entry");
+    assert_eq!(agent["config"]["model"], json!(profile.model.clone()));
+    let llm = entries
+        .iter()
+        .find(|e| e.get("id") == Some(&json!("llm-pi-ai")))
+        .expect("llm entry");
+    let provider = llm["config"]["providers"]
+        .as_object()
+        .expect("providers")
+        .keys()
+        .next()
+        .expect("provider")
+        .clone();
+    assert_eq!(
+        llm["config"]["providers"][provider]["reasoning"],
+        json!("max")
+    );
+    assert!(entries
+        .iter()
+        .any(|e| e.get("id") == Some(&json!("skill-filesystem"))));
+
+    let answer_yaml = build_dsh_patch_yaml(
+        &profile.backend,
+        &profile.model,
+        false,
+        Some("answer_question"),
+        root.path(),
+    )
+    .expect("answer yaml");
+    assert!(!answer_yaml.contains("skill-filesystem"));
+    assert!(!answer_yaml.contains("reasoning: max"));
+}
+
+#[test]
+fn profile_serializes_camel_case_for_api_consumers() {
+    let root = tempfile::tempdir().expect("tempdir");
+    write_profiles(root.path());
+    let profile = resolve_profile(
+        root.path(),
+        Some("deep-research-default"),
+        ProfileKind::GenerateArticle,
+    )
+    .expect("profile");
+    let json = serde_json::to_value(&profile).expect("serialize");
+    assert_eq!(json["timeoutSec"], json!(1800));
+    assert_eq!(json["contextBudgetChars"], json!(60000));
+    assert_eq!(json["backend"]["type"], json!("dsh"));
+    assert_eq!(json["backend"]["dshProfile"], json!("headless"));
+    assert_eq!(json["backend"]["approvalPolicy"], json!("never"));
+    assert_eq!(json["backend"]["permissionMode"], json!("read-only"));
+    assert_eq!(json["backend"]["useDshCredentials"], json!(true));
+    assert_eq!(json["tools"]["webSearch"]["enabled"], json!(true));
+    assert_eq!(json["tools"]["readUrl"]["enabled"], json!(true));
+    assert_eq!(json["tools"]["mcpServers"][0]["name"], json!("deepwiki"));
+    assert_eq!(
+        json["defaults"]["outputFormat"],
+        json!("knowledge-sea-article-v1")
+    );
+}
+
+#[test]
+fn dsh_ndjson_parser_tracks_tools_progress_and_final() {
+    let mut parser = DshEventParser::default();
+    assert_eq!(
+        parser.parse_line(r#"{"type":"session"}"#)[0].1,
+        "DSH：会话已启动"
+    );
+    assert!(
+        parser.parse_line(r#"{"type":"status","phase":"step_start","step":2}"#)[0]
+            .1
+            .contains("步骤 2")
+    );
+    assert_eq!(
+        parser.parse_line(r#"{"type":"tool_call","callId":"c1","tool":"read_file"}"#)[0].1,
+        "DSH：调用工具 read_file"
+    );
+    assert_eq!(
+        parser.parse_line(r#"{"type":"tool_result","callId":"c1","status":"success"}"#)[0].1,
+        "DSH：工具 read_file 完成"
+    );
+    assert!(parser
+        .parse_line(r#"{"type":"tool_result","callId":"unknown","status":"error"}"#)
+        .is_empty());
+    assert_eq!(
+        parser.parse_line(r#"{"type":"text","text":"研究进度：核对源码\n细节"}"#)[0].1,
+        "研究进度：核对源码"
+    );
+    parser.parse_line(r#"{"type":"final","text":" 最终正文 "}"#);
+    assert_eq!(parser.output_text, "最终正文");
+}
+
+#[tokio::test]
+async fn concurrent_dsh_invocations_use_distinct_patch_files_and_delete_them() {
+    let _guard = env_lock().lock().await;
+    let root = tempfile::tempdir().expect("tempdir");
+    write_profiles(root.path());
+    let patch_log = root.path().join("patches.txt");
+    let script = root.path().join("fake-dsh");
+    std::fs::write(
+        &script,
+        format!(
+            r#"#!/bin/sh
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = "--patch" ]; then echo "$2" >> {}; shift 2; else shift; fi
+done
+cat >/dev/null
+printf '%s
+' '{{"type":"final","text":"ok"}}'
+"#,
+            patch_log.display()
+        ),
+    )
+    .expect("script");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    }
+    std::env::set_var("KNOWLEDGE_SEA_DSH", &script);
+    let profile = resolve_profile(
+        root.path(),
+        Some("deep-research-default"),
+        ProfileKind::GenerateArticle,
+    )
+    .expect("profile");
+    let adapter = DeepSeekHarnessAdapter;
+    let mut req1 = request(profile.clone(), CancellationToken::new());
+    req1.job_id = "job-one".into();
+    req1.job_type = "generate_article".into();
+    req1.workspace_root = Some(root.path().to_path_buf());
+    let mut req2 = request(profile, CancellationToken::new());
+    req2.job_id = "job-two".into();
+    req2.job_type = "generate_article".into();
+    req2.workspace_root = Some(root.path().to_path_buf());
+    let (first, second) = tokio::join!(adapter.run(&req1), adapter.run(&req2));
+    first.expect("first");
+    second.expect("second");
+    let patches = std::fs::read_to_string(&patch_log)
+        .expect("patch log")
+        .lines()
+        .map(str::to_string)
+        .collect::<Vec<_>>();
+    assert_eq!(patches.len(), 2);
+    assert_ne!(patches[0], patches[1]);
+    assert!(
+        patches
+            .iter()
+            .all(|path| !std::path::Path::new(path).exists()),
+        "patch files must be removed"
+    );
+    std::env::remove_var("KNOWLEDGE_SEA_DSH");
+}
+
+#[test]
+fn article_prompt_contains_visualization_and_code_requirements() {
+    let taxonomy = knowledge_sea_lib::domain::Taxonomy::default();
+    let article = knowledge_sea_lib::harness::prompts::article_system_prompt(&taxonomy);
+    assert!(article.contains("Mermaid"));
+    assert!(article.contains("代码片段"));
+    assert!(article.contains("机制：名称"));
+    let rewrite = knowledge_sea_lib::harness::prompts::rewrite_system_prompt(&taxonomy);
+    assert!(rewrite.contains("改写专用规则"));
+    assert!(rewrite.contains("严格保留原文章的 slug"));
+}
+
+#[test]
+fn github_repo_parser_is_strict() {
+    assert_eq!(
+        repo_name_from_url("github.com/org/repo.git/"),
+        Some("org/repo".into())
+    );
+    assert_eq!(
+        repo_name_from_url("https://github.com/org/repo/tree/main"),
+        Some("org/repo".into())
+    );
+    assert_eq!(repo_name_from_url("https://github.com/org"), None);
+    assert_eq!(repo_name_from_url("https://github.com.evil/org/repo"), None);
+    assert_eq!(repo_name_from_url("https://user@github.com/org/repo"), None);
+    assert_eq!(repo_name_from_url("https://github.com:444/org/repo"), None);
+}
+
+#[test]
+fn sse_and_direct_mcp_payloads_are_parsed() {
+    let direct = r#"{"jsonrpc":"2.0","id":7,"result":{"ok":true}}"#;
+    assert_eq!(
+        parse_rpc_payload(direct, "application/json", 7).expect("direct")["result"]["ok"],
+        json!(true)
+    );
+    let sse = "event: noise\ndata: not-json\n\ndata: {\"jsonrpc\":\"2.0\",\"id\":8,\ndata:  \"result\":{\"ok\":true}}\n\n";
+    assert_eq!(
+        parse_rpc_payload(sse, "text/event-stream", 8).expect("sse")["result"]["ok"],
+        json!(true)
+    );
+    assert!(parse_rpc_payload("data: nope\n\n", "text/event-stream", 8).is_err());
+}
+
+#[derive(Clone, Default)]
+struct McpState {
+    sessions: Arc<Mutex<Vec<Option<String>>>>,
+}
+async fn mcp_handler(
+    State(state): State<McpState>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Json<Value> {
+    state.sessions.lock().expect("sessions").push(
+        headers
+            .get("mcp-session-id")
+            .map(|v| v.to_str().expect("header").to_string()),
+    );
+    let id = body.get("id").cloned().unwrap_or(Value::Null);
+    let result = if body.get("method") == Some(&json!("tools/call")) {
+        json!({"content":[{"type":"text","text":"仓库"}],"structuredContent":{"result":"仓库上下文"}})
+    } else {
+        json!({"ok":true})
+    };
+    Json(json!({"jsonrpc":"2.0","id":id,"result":result}))
+}
+
+#[tokio::test]
+async fn mcp_client_extracts_text_and_resends_session_id() {
+    let state = McpState::default();
+    let sessions = state.sessions.clone();
+    let app = Router::new()
+        .route("/mcp", post(mcp_handler))
+        .with_state(state)
+        .layer(axum::middleware::map_response(
+            |mut response: axum::response::Response| async move {
+                response
+                    .headers_mut()
+                    .insert("mcp-session-id", "session-1".parse().expect("header"));
+                response
+            },
+        ));
+    let listener = tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.expect("serve");
+    });
+    let text = call_mcp_tool(
+        &format!("http://{addr}/mcp"),
+        "ask_wiki_question",
+        json!({"repoName":"o/r","question":"q"}),
+        &CancellationToken::new(),
+    )
+    .await
+    .expect("mcp text");
+    assert_eq!(text, "仓库上下文");
+    let sessions = sessions.lock().expect("sessions");
+    assert_eq!(sessions.len(), 3);
+    assert_eq!(sessions[2].as_deref(), Some("session-1"));
+}
+
+#[derive(Clone, Default)]
+struct HttpState {
+    auth: Arc<Mutex<Vec<String>>>,
+}
+async fn chat_handler(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> (axum::http::StatusCode, Json<Value>) {
+    state.auth.lock().expect("auth").push(
+        headers
+            .get("authorization")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_string(),
+    );
+    if body.get("model") == Some(&json!("bad-model")) {
+        return (
+            axum::http::StatusCode::UNAUTHORIZED,
+            Json(json!({"error":"bad key"})),
+        );
+    }
+    (
+        axum::http::StatusCode::OK,
+        Json(json!({
+            "choices":[{"message":{"content":[{"type":"text","text":"第一段"},{"type":"text","text":"第二段"}]}}],
+            "extra":{"citations":[{"url":"https://example.com/a","title":"例子"}]},
+            "usage":{"prompt_tokens":3,"completion_tokens":4}
+        })),
+    )
+}
+
+fn http_profile(endpoint: String, model: &str) -> HarnessProfile {
+    HarnessProfile {
+        id: "test".into(),
+        adapter: "deepseek-harness".into(),
+        backend: BackendConfig::OpenAiCompatible {
+            id: "local".into(),
+            base_url: endpoint,
+            api_key_env: "KS_TEST_API_KEY".into(),
+        },
+        model: model.into(),
+        timeout_sec: 10,
+        thinking: false,
+        context_budget_chars: 1000,
+        tools: knowledge_sea_lib::harness::profiles::HarnessTools {
+            web_search: knowledge_sea_lib::harness::profiles::WebSearchTool {
+                enabled: false,
+                provider: "deepseek".into(),
+            },
+            read_url: knowledge_sea_lib::harness::profiles::ReadUrlTool { enabled: false },
+            mcp_servers: vec![],
+        },
+        defaults: knowledge_sea_lib::harness::profiles::HarnessDefaults {
+            language: "zh".into(),
+            output_format: "test".into(),
+        },
+    }
+}
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn http_adapter_joins_endpoint_authenticates_parses_parts_and_classifies_errors() {
+    let _guard = env_lock().lock().await;
+    std::env::set_var("KS_TEST_API_KEY", "secret-key");
+    let state = HttpState::default();
+    let auth = state.auth.clone();
+    let app = Router::new()
+        .route("/v1/chat/completions", post(chat_handler))
+        .with_state(state);
+    let listener = tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.expect("serve");
+    });
+    let adapter = DeepSeekHarnessAdapter;
+
+    let profile = http_profile(format!("http://{addr}/v1"), "good-model");
+    let req = request(profile, CancellationToken::new());
+    let result = adapter.run(&req).await.expect("http result");
+    assert_eq!(result.output_text, "第一段\n第二段");
+    assert_eq!(
+        result.citations[0].url.as_deref(),
+        Some("https://example.com/a")
+    );
+    assert_eq!(auth.lock().expect("auth")[0], "Bearer secret-key");
+
+    let profile = http_profile(format!("http://{addr}/v1"), "bad-model");
+    let req = request(profile, CancellationToken::new());
+    let error = adapter.run(&req).await.expect_err("must fail");
+    assert!(!error.retryable);
+    std::env::remove_var("KS_TEST_API_KEY");
+}
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn harness_command_cancellation_kills_process_group() {
+    let _guard = env_lock().lock().await;
+    let root = tempfile::tempdir().expect("tempdir");
+    write_profiles(root.path());
+    let profile = resolve_profile(
+        root.path(),
+        Some("repo-qa-default"),
+        ProfileKind::AnswerQuestion,
+    )
+    .expect("profile");
+    let pid_file = root.path().join("child.pid");
+    let command = format!("sh -c 'sleep 30 & echo $! > {}; wait'", pid_file.display());
+    std::env::set_var("DEEPSEEK_HARNESS_COMMAND", command);
+    let token = CancellationToken::new();
+    let req = request(profile, token.clone());
+    let adapter = DeepSeekHarnessAdapter;
+    let runner = adapter.run(&req);
+    let canceller = async {
+        for _ in 0..100 {
+            if pid_file.exists() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        token.cancel();
+    };
+    let (result, ()) = tokio::join!(runner, canceller);
+    assert!(result
+        .expect_err("cancelled")
+        .message
+        .contains("取消或超时"));
+    let pid: i32 = std::fs::read_to_string(&pid_file)
+        .expect("pid")
+        .trim()
+        .parse()
+        .expect("pid number");
+    let mut alive = true;
+    for _ in 0..100 {
+        alive = unsafe { libc::kill(pid, 0) } == 0;
+        if !alive {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(
+        !alive,
+        "grandchild sleep should be terminated with the process group"
+    );
+    std::env::remove_var("DEEPSEEK_HARNESS_COMMAND");
+}
+
+fn note(id: &str, body: &str) -> Note {
+    Note {
+        id: id.into(),
+        slug: "s".into(),
+        kind: NoteKind::Question,
+        status: NoteStatus::Open,
+        block_id: None,
+        quote_exact: Some("第二段正文".into()),
+        quote_prefix: None,
+        quote_suffix: None,
+        body: body.into(),
+        created_at: String::new(),
+        updated_at: String::new(),
+    }
+}
+
+#[test]
+fn qa_context_never_truncates_question_or_thread() {
+    let article = common::article(
+        "s",
+        &format!(
+            "## 章节\n\n第二段正文。\n\n{}",
+            "很长的文章正文。".repeat(200)
+        ),
+    );
+    let n = note("n1", "这是非常长但必须完整保留的用户问题");
+    let replies = vec![NoteReply {
+        id: "r1".into(),
+        note_id: "n1".into(),
+        author: ReplyAuthor::Assistant,
+        body: "必须完整保留的已有回答".into(),
+        sources_json: None,
+        job_id: None,
+        created_at: String::new(),
+    }];
+    let context = build_question_context(&article, &n, &replies, 180);
+    assert!(context.contains("必须完整保留的用户问题"));
+    assert!(context.contains("必须完整保留的已有回答"));
+    assert!(context.contains("锚定片段"));
+    assert!(context.contains("……（已裁剪）"));
+}
+
+#[test]
+fn rewrite_context_groups_by_section_and_can_omit_replies() {
+    let article = common::article(
+        "s",
+        &format!(
+            "## 第一节\n\n第二段正文。\n\n## 第二节\n\n别的内容。\n{}",
+            "补充正文。".repeat(3000)
+        ),
+    );
+    let mut n = note("n1", "笔记正文");
+    n.kind = NoteKind::Note;
+    let replies = vec![NoteReply {
+        id: "r1".into(),
+        note_id: "n1".into(),
+        author: ReplyAuthor::Assistant,
+        body: "不应出现的回复".into(),
+        sources_json: None,
+        job_id: None,
+        created_at: String::new(),
+    }];
+    let instruction = "完整保留".repeat(1000);
+    let context = build_rewrite_context(
+        &article,
+        &instruction,
+        &[n],
+        &replies,
+        instruction.len() + 500,
+        false,
+        Some(false),
+    );
+    assert!(context.contains(&instruction));
+    assert!(context.contains("## 第一节"), "{context}");
+    assert!(!context.contains("不应出现的回复"));
+    assert!(context.contains("……（已裁剪）"));
+}

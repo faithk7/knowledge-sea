@@ -1,0 +1,409 @@
+use crate::domain::{DomainResult, Job, JobLog, JobStatus};
+use crate::store::db::{lock_db, now_iso, SharedDb};
+use rusqlite::{params, OptionalExtension};
+use std::collections::HashSet;
+use uuid::Uuid;
+
+fn parse_job_status(value: String) -> JobStatus {
+    serde_json::from_value(serde_json::Value::String(value)).unwrap_or(JobStatus::Failed)
+}
+
+fn job_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Job> {
+    Ok(Job {
+        id: row.get("id")?,
+        job_type: row.get("type")?,
+        idempotency_key: row.get("idempotency_key")?,
+        profile_id: row.get("profile_id")?,
+        payload_json: row.get("payload_json")?,
+        result_json: row.get("result_json")?,
+        status: parse_job_status(row.get::<_, String>("status")?),
+        priority: row.get("priority")?,
+        attempts: row.get("attempts")?,
+        max_attempts: row.get("max_attempts")?,
+        run_after: row.get("run_after")?,
+        lease_owner: row.get("lease_owner")?,
+        lease_expires_at: row.get("lease_expires_at")?,
+        cancel_requested: row.get::<_, i64>("cancel_requested")? != 0,
+        error: row.get("error")?,
+        created_at: row.get("created_at")?,
+        started_at: row.get("started_at")?,
+        finished_at: row.get("finished_at")?,
+    })
+}
+
+fn log_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<JobLog> {
+    Ok(JobLog {
+        id: row.get("id")?,
+        job_id: row.get("job_id")?,
+        level: row.get("level")?,
+        message: row.get("message")?,
+        created_at: row.get("created_at")?,
+    })
+}
+
+pub fn backoff_ms(attempts: i64) -> i64 {
+    [30_000, 120_000, 600_000][(attempts.clamp(1, 3) - 1) as usize]
+}
+
+fn iso_after(ms: i64) -> String {
+    (chrono::Utc::now() + chrono::Duration::milliseconds(ms))
+        .format("%Y-%m-%dT%H:%M:%S%.3fZ")
+        .to_string()
+}
+
+fn iso_at_epoch(ms: i64) -> String {
+    chrono::DateTime::from_timestamp_millis(ms)
+        .unwrap_or_else(chrono::Utc::now)
+        .format("%Y-%m-%dT%H:%M:%S%.3fZ")
+        .to_string()
+}
+
+#[derive(Clone)]
+pub struct QueueStore {
+    pub db: SharedDb,
+}
+
+impl QueueStore {
+    pub fn new(db: SharedDb) -> Self {
+        Self { db }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn enqueue_job(
+        &self,
+        job_type: &str,
+        payload: &serde_json::Value,
+        profile_id: &str,
+        idempotency_key: Option<&str>,
+        priority: Option<i64>,
+        max_attempts: Option<i64>,
+        run_after: Option<&str>,
+    ) -> DomainResult<(Job, bool)> {
+        if let Some(key) = idempotency_key {
+            if let Some(job) = self.find_active_by_idempotency(key)? {
+                return Ok((job, true));
+            }
+        }
+        let id = Uuid::new_v4().to_string();
+        let ts = now_iso();
+        let insert = {
+            let conn = lock_db(&self.db)?;
+            conn.execute(
+                "INSERT INTO jobs (id, type, idempotency_key, profile_id, payload_json, status, priority, max_attempts, run_after, created_at) VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?)",
+                params![id, job_type, idempotency_key, profile_id, serde_json::to_string(payload)?, priority.unwrap_or(0), max_attempts.unwrap_or(3), run_after.unwrap_or(&ts), ts],
+            )
+        };
+        match insert {
+            Ok(_) => Ok((self.get_job(&id)?.expect("inserted job"), false)),
+            Err(error)
+                if idempotency_key.is_some()
+                    && error.to_string().to_ascii_lowercase().contains("unique") =>
+            {
+                let key = idempotency_key.expect("checked");
+                if let Some(job) = self.find_active_by_idempotency(key)? {
+                    Ok((job, true))
+                } else {
+                    Err(error.into())
+                }
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    pub fn find_active_by_idempotency(&self, key: &str) -> DomainResult<Option<Job>> {
+        let conn = lock_db(&self.db)?;
+        Ok(conn.query_row("SELECT * FROM jobs WHERE idempotency_key = ? AND status IN ('queued', 'running') LIMIT 1", [key], job_from_row).optional()?)
+    }
+
+    pub fn get_job(&self, id: &str) -> DomainResult<Option<Job>> {
+        let conn = lock_db(&self.db)?;
+        Ok(conn
+            .query_row("SELECT * FROM jobs WHERE id = ?", [id], job_from_row)
+            .optional()?)
+    }
+
+    pub fn list_jobs(&self, limit: Option<usize>) -> DomainResult<Vec<Job>> {
+        let conn = lock_db(&self.db)?;
+        let mut stmt = conn.prepare("SELECT * FROM jobs ORDER BY created_at DESC LIMIT ?")?;
+        let rows = stmt
+            .query_map([limit.unwrap_or(100) as i64], job_from_row)?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(stmt);
+        Ok(rows)
+    }
+
+    pub fn active_job_ids(&self) -> DomainResult<HashSet<String>> {
+        let conn = lock_db(&self.db)?;
+        let mut stmt = conn.prepare("SELECT id FROM jobs WHERE status IN ('queued', 'running')")?;
+        let rows = stmt
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<Result<HashSet<_>, _>>()?;
+        drop(stmt);
+        Ok(rows)
+    }
+
+    pub fn list_job_logs(&self, job_id: &str) -> DomainResult<Vec<JobLog>> {
+        let conn = lock_db(&self.db)?;
+        let mut stmt = conn.prepare("SELECT * FROM job_logs WHERE job_id = ? ORDER BY id ASC")?;
+        let rows = stmt
+            .query_map([job_id], log_from_row)?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(stmt);
+        Ok(rows)
+    }
+
+    pub fn list_logs(&self, job_id: &str) -> DomainResult<Vec<JobLog>> {
+        self.list_job_logs(job_id)
+    }
+
+    pub fn append_job_log(&self, job_id: &str, level: &str, message: &str) -> DomainResult<()> {
+        let truncated: String = message.chars().take(8000).collect();
+        lock_db(&self.db)?.execute(
+            "INSERT INTO job_logs (job_id, level, message, created_at) VALUES (?, ?, ?, ?)",
+            params![job_id, level, truncated, now_iso()],
+        )?;
+        Ok(())
+    }
+
+    pub fn append_log(&self, job_id: &str, level: &str, message: &str) -> DomainResult<()> {
+        self.append_job_log(job_id, level, message)
+    }
+
+    pub fn claim_next_job(&self, owner: &str, lease_ms: Option<i64>) -> DomainResult<Option<Job>> {
+        let ts = now_iso();
+        let lease_end = iso_after(lease_ms.unwrap_or(60_000));
+        let conn = lock_db(&self.db)?;
+        Ok(conn.query_row(
+            "UPDATE jobs SET status = 'running', lease_owner = ?, lease_expires_at = ?, attempts = attempts + 1, started_at = COALESCE(started_at, ?), error = NULL WHERE id = (SELECT id FROM jobs WHERE status = 'queued' AND run_after <= ? ORDER BY priority DESC, created_at ASC LIMIT 1) AND status = 'queued' RETURNING *",
+            params![owner, lease_end, ts, ts], job_from_row).optional()?)
+    }
+
+    pub fn claim_next(&self, owner: &str, lease_ms: Option<i64>) -> DomainResult<Option<Job>> {
+        self.claim_next_job(owner, lease_ms)
+    }
+
+    pub fn heartbeat_job(
+        &self,
+        job_id: &str,
+        owner: &str,
+        lease_ms: Option<i64>,
+    ) -> DomainResult<Option<Job>> {
+        let lease_end = iso_after(lease_ms.unwrap_or(60_000));
+        let changed = lock_db(&self.db)?.execute("UPDATE jobs SET lease_expires_at = ? WHERE id = ? AND lease_owner = ? AND status = 'running'", params![lease_end, job_id, owner])?;
+        if changed == 0 {
+            Ok(None)
+        } else {
+            self.get_job(job_id)
+        }
+    }
+
+    pub fn heartbeat(
+        &self,
+        job_id: &str,
+        owner: &str,
+        lease_ms: Option<i64>,
+    ) -> DomainResult<Option<Job>> {
+        self.heartbeat_job(job_id, owner, lease_ms)
+    }
+
+    pub fn is_cancel_requested(&self, job_id: &str) -> DomainResult<bool> {
+        let conn = lock_db(&self.db)?;
+        Ok(conn
+            .query_row(
+                "SELECT cancel_requested FROM jobs WHERE id = ?",
+                [job_id],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()?
+            .unwrap_or(0)
+            != 0)
+    }
+
+    pub fn complete_job(
+        &self,
+        job_id: &str,
+        owner: &str,
+        result: &serde_json::Value,
+    ) -> DomainResult<bool> {
+        let conn = lock_db(&self.db)?;
+        Ok(conn.execute(
+            "UPDATE jobs SET status = 'done', result_json = ?, error = NULL, lease_owner = NULL, lease_expires_at = NULL, finished_at = ? WHERE id = ? AND lease_owner = ? AND status = 'running' AND cancel_requested = 0",
+            params![serde_json::to_string(result)?, now_iso(), job_id, owner])? > 0)
+    }
+
+    pub fn finish_failed(&self, job_id: &str, owner: &str, error: &str) -> DomainResult<bool> {
+        let error: String = error.chars().take(8000).collect();
+        let conn = lock_db(&self.db)?;
+        Ok(conn.execute(
+            "UPDATE jobs SET status = 'failed', error = ?, lease_owner = NULL, lease_expires_at = NULL, finished_at = ? WHERE id = ? AND lease_owner = ? AND status = 'running'",
+            params![error, now_iso(), job_id, owner])? > 0)
+    }
+
+    pub fn finish_cancelled(&self, job_id: &str, owner: &str) -> DomainResult<bool> {
+        let conn = lock_db(&self.db)?;
+        Ok(conn.execute(
+            "UPDATE jobs SET status = 'cancelled', lease_owner = NULL, lease_expires_at = NULL, finished_at = ? WHERE id = ? AND lease_owner = ? AND status = 'running'",
+            params![now_iso(), job_id, owner])? > 0)
+    }
+
+    pub fn schedule_retry(&self, job: &Job, error: &str) -> DomainResult<()> {
+        let error: String = error.chars().take(8000).collect();
+        let conn = lock_db(&self.db)?;
+        if job.attempts >= job.max_attempts {
+            if let Some(owner) = &job.lease_owner {
+                conn.execute("UPDATE jobs SET status = 'failed', error = ?, lease_owner = NULL, lease_expires_at = NULL, finished_at = ? WHERE id = ? AND status = 'running' AND lease_owner = ?", params![error, now_iso(), job.id, owner])?;
+            } else {
+                conn.execute("UPDATE jobs SET status = 'failed', error = ?, lease_owner = NULL, lease_expires_at = NULL, finished_at = ? WHERE id = ? AND status = 'running'", params![error, now_iso(), job.id])?;
+            }
+        } else {
+            let run_after = iso_after(backoff_ms(job.attempts));
+            if let Some(owner) = &job.lease_owner {
+                conn.execute("UPDATE jobs SET status = 'queued', run_after = ?, error = ?, lease_owner = NULL, lease_expires_at = NULL WHERE id = ? AND status = 'running' AND lease_owner = ?", params![run_after, error, job.id, owner])?;
+            } else {
+                conn.execute("UPDATE jobs SET status = 'queued', run_after = ?, error = ?, lease_owner = NULL, lease_expires_at = NULL WHERE id = ? AND status = 'running'", params![run_after, error, job.id])?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn fail_or_retry_job(
+        &self,
+        job_id: &str,
+        owner: &str,
+        error: &str,
+        retryable: bool,
+    ) -> DomainResult<()> {
+        if let Some(mut job) = self.get_job(job_id)? {
+            job.lease_owner = Some(owner.to_string());
+            if retryable {
+                self.schedule_retry(&job, error)
+            } else {
+                self.finish_failed(job_id, owner, error).map(|_| ())
+            }
+        } else {
+            Ok(())
+        }
+    }
+
+    pub fn cancel_job(&self, id: &str) -> DomainResult<Option<Job>> {
+        let Some(job) = self.get_job(id)? else {
+            return Ok(None);
+        };
+        {
+            let conn = lock_db(&self.db)?;
+            if job.status == JobStatus::Queued {
+                conn.execute("UPDATE jobs SET status = 'cancelled', finished_at = ? WHERE id = ? AND status = 'queued'", params![now_iso(), id])?;
+            } else if job.status == JobStatus::Running {
+                conn.execute(
+                    "UPDATE jobs SET cancel_requested = 1 WHERE id = ? AND status = 'running'",
+                    [id],
+                )?;
+            }
+        }
+        self.get_job(id)
+    }
+
+    pub fn request_cancel_job(&self, id: &str) -> DomainResult<Option<Job>> {
+        self.cancel_job(id)
+    }
+
+    pub fn retry_job(
+        &self,
+        id: &str,
+        profile_id: Option<&str>,
+        payload_json: Option<&str>,
+    ) -> DomainResult<Option<Job>> {
+        let Some(job) = self.get_job(id)? else {
+            return Ok(None);
+        };
+        if !matches!(job.status, JobStatus::Failed | JobStatus::Cancelled) {
+            return Ok(Some(job));
+        }
+        lock_db(&self.db)?.execute(
+            "UPDATE jobs SET status = 'queued', attempts = 0, run_after = ?, lease_owner = NULL, lease_expires_at = NULL, cancel_requested = 0, error = NULL, result_json = NULL, started_at = NULL, finished_at = NULL, profile_id = ?, payload_json = ? WHERE id = ?",
+            params![now_iso(), profile_id.unwrap_or(&job.profile_id), payload_json.unwrap_or(&job.payload_json), id])?;
+        self.get_job(id)
+    }
+
+    pub fn retry_terminal_job(
+        &self,
+        id: &str,
+        profile_id: Option<&str>,
+        payload_json: Option<&str>,
+    ) -> DomainResult<Option<Job>> {
+        self.retry_job(id, profile_id, payload_json)
+    }
+
+    pub fn move_job(&self, id: &str, direction: &str) -> DomainResult<Option<Job>> {
+        let delta = if direction == "up" { 1 } else { -1 };
+        lock_db(&self.db)?.execute(
+            "UPDATE jobs SET priority = priority + ? WHERE id = ? AND status = 'queued'",
+            params![delta, id],
+        )?;
+        self.get_job(id)
+    }
+
+    pub fn adjust_job_priority(&self, id: &str, delta: i64) -> DomainResult<Option<Job>> {
+        lock_db(&self.db)?.execute(
+            "UPDATE jobs SET priority = priority + ? WHERE id = ? AND status = 'queued'",
+            params![delta, id],
+        )?;
+        self.get_job(id)
+    }
+
+    pub fn recover_stale_jobs(
+        &self,
+        reference_time_ms: Option<i64>,
+        exclude_job_ids: Option<&HashSet<String>>,
+    ) -> DomainResult<usize> {
+        let reference = iso_at_epoch(
+            reference_time_ms.unwrap_or_else(|| chrono::Utc::now().timestamp_millis()),
+        );
+        let jobs = {
+            let conn = lock_db(&self.db)?;
+            let mut stmt = conn
+                .prepare("SELECT * FROM jobs WHERE status = 'running' AND lease_expires_at < ?")?;
+            let mut rows = stmt
+                .query_map([reference], job_from_row)?
+                .collect::<Result<Vec<_>, _>>()?;
+            drop(stmt);
+            rows.retain(|job| exclude_job_ids.is_none_or(|ids| !ids.contains(&job.id)));
+            rows
+        };
+        for job in &jobs {
+            let message = format!(
+                "Worker 租约过期，任务被自动回收（第 {} 次尝试）",
+                job.attempts
+            );
+            if job.cancel_requested {
+                lock_db(&self.db)?.execute("UPDATE jobs SET status = 'cancelled', lease_owner = NULL, lease_expires_at = NULL, finished_at = ? WHERE id = ?", params![now_iso(), job.id])?;
+            } else {
+                self.schedule_retry(job, &message)?;
+            }
+            self.append_job_log(&job.id, "warn", &message)?;
+        }
+        Ok(jobs.len())
+    }
+
+    pub fn has_active_job_for_slug(&self, slug: &str) -> DomainResult<bool> {
+        crate::content::delete::active_job_targets_slug(&self.db, slug)
+    }
+
+    pub fn find_active_rewrite_job(&self, slug: &str) -> DomainResult<Option<Job>> {
+        let conn = lock_db(&self.db)?;
+        let mut stmt = conn.prepare("SELECT * FROM jobs WHERE status IN ('queued', 'running')")?;
+        let jobs = stmt
+            .query_map([], job_from_row)?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(stmt);
+        Ok(jobs.into_iter().find(|job| {
+            serde_json::from_str::<serde_json::Value>(&job.payload_json)
+                .ok()
+                .is_some_and(|p| {
+                    job.job_type.contains("rewrite")
+                        && (p.get("slug").and_then(|v| v.as_str()) == Some(slug)
+                            || p.get("articleSlug").and_then(|v| v.as_str()) == Some(slug))
+                })
+        }))
+    }
+}

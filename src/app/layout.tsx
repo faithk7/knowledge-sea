@@ -9,7 +9,7 @@ import "./globals.css";
 const themeInitScript = `try{var t=localStorage.getItem("knowledge-sea-theme"),d=document.documentElement;if(t==="light"||t==="dark"){d.dataset.theme=t;d.style.colorScheme=t}else{delete d.dataset.theme;d.style.colorScheme="light dark"}}catch(e){}`;
 
 export const metadata: Metadata = {
-  title: { default: "Knowledge Sea", template: "%s · Knowledge Sea" },
+  title: { default: "KS", template: "%s · KS" },
   description: "围绕开源软件与编程 Agent 的精选阅读网站",
   robots: INDEXING_ENABLED ? undefined : { index: false, follow: false },
 };
@@ -23,14 +23,14 @@ export default function RootLayout({ children }: { children: ReactNode }) {
       <body>
         <a href="#main" className="skip">跳到正文</a>
         <header className="site">
-          <Link href="/" className="brand">Knowledge Sea</Link>
+          <Link href="/" className="brand">KS</Link>
           <div className="header-side">
             <SiteNav />
             <ThemeToggle />
           </div>
         </header>
         <main id="main">{children}</main>
-        <footer className="site">Knowledge Sea · 开源软件与编程 Agent 精选阅读</footer>
+        <footer className="site">KS · 开源软件与编程 Agent 精选阅读</footer>
       </body>
     </html>
   );

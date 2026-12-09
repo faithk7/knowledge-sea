@@ -1,0 +1,208 @@
+use super::{json_response, parse_json, validate_text, ApiError};
+use crate::app_state::AppState;
+use crate::content::{delete::delete_article_by_slug, recommend::related_to};
+use axum::{
+    body::Bytes,
+    extract::{Path, State},
+    http::StatusCode,
+    response::Response,
+};
+use serde::Deserialize;
+use serde_json::json;
+
+pub async fn list_articles(State(state): State<AppState>) -> Result<Response, ApiError> {
+    let content = super::api::load_content(&state)?;
+    let starred = state.state.list_starred_slugs()?;
+    let articles = content
+        .articles
+        .iter()
+        .map(|article| {
+            let mut meta = article.to_meta();
+            meta.starred = Some(starred.contains(&article.slug));
+            meta
+        })
+        .collect::<Vec<_>>();
+    Ok(json_response(
+        StatusCode::OK,
+        json!({ "articles": articles, "redirects": content.redirects }),
+    ))
+}
+
+pub async fn get_article(
+    State(state): State<AppState>,
+    Path(slug): Path<String>,
+) -> Result<Response, ApiError> {
+    let content = super::api::load_content(&state)?;
+    if let Some(to) = content.redirects.get(&slug) {
+        return Ok(json_response(
+            StatusCode::OK,
+            json!({ "redirect": { "from": slug, "to": to } }),
+        ));
+    }
+    let starred_slugs = state.state.list_starred_slugs()?;
+    let index = content
+        .articles
+        .iter()
+        .map(|article| article.to_meta())
+        .collect::<Vec<_>>();
+    let Some(article) = content
+        .articles
+        .into_iter()
+        .find(|article| article.slug == slug)
+    else {
+        return Err(ApiError::not_found("文章不存在"));
+    };
+    let meta = article.to_meta();
+    let mut related = related_to(&meta, &index, None);
+    for item in &mut related {
+        item.starred = Some(starred_slugs.contains(&item.slug));
+    }
+    let starred = starred_slugs.contains(&article.slug);
+    Ok(json_response(
+        StatusCode::OK,
+        json!({ "article": article, "related": related, "starred": starred }),
+    ))
+}
+
+pub async fn delete_article(
+    State(state): State<AppState>,
+    Path(slug): Path<String>,
+) -> Result<Response, ApiError> {
+    let result = delete_article_by_slug(&slug, &state.workspace_root, &state.state, &state.queue)?;
+    Ok(json_response(StatusCode::OK, result))
+}
+
+#[derive(Debug, Deserialize)]
+struct StarInput {
+    starred: bool,
+}
+
+pub async fn star_article(
+    State(state): State<AppState>,
+    Path(slug): Path<String>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let input: StarInput = parse_json(&body)?;
+    let content = super::api::load_content(&state)?;
+    if !content.articles.iter().any(|article| article.slug == slug) {
+        return Err(ApiError::not_found("文章不存在"));
+    }
+    state.state.set_starred(&slug, input.starred)?;
+    Ok(json_response(
+        StatusCode::OK,
+        json!({ "slug": slug, "starred": input.starred }),
+    ))
+}
+
+fn rewrite_key(slug: &str) -> String {
+    format!("rewrite-in-place:{slug}")
+}
+
+pub async fn get_rewrite(
+    State(state): State<AppState>,
+    Path(slug): Path<String>,
+) -> Result<Response, ApiError> {
+    let job = state
+        .queue
+        .find_active_by_idempotency(&rewrite_key(&slug))?;
+    Ok(json_response(StatusCode::OK, json!({ "job": job })))
+}
+
+fn default_true() -> bool {
+    true
+}
+fn default_rewrite_profile() -> String {
+    "deep-research-default".into()
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RewriteInput {
+    #[serde(default)]
+    instruction: String,
+    #[serde(default)]
+    note_ids: Vec<String>,
+    #[serde(default = "default_true")]
+    include_replies: bool,
+    #[serde(default = "default_true")]
+    use_deep_wiki: bool,
+    #[serde(default)]
+    mark_notes_resolved: bool,
+    #[serde(default = "default_rewrite_profile")]
+    profile_id: String,
+}
+
+pub async fn enqueue_rewrite(
+    State(state): State<AppState>,
+    Path(slug): Path<String>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let input: RewriteInput = parse_json(&body)?;
+    let instruction = input.instruction.trim().to_string();
+    if instruction.chars().count() > 20_000 {
+        return Err(ApiError::bad("instruction 长度不能超过 20000"));
+    }
+    if input.note_ids.len() > 100 {
+        return Err(ApiError::bad("noteIds 最多 100 项"));
+    }
+    let content = super::api::load_content(&state)?;
+    if !content.articles.iter().any(|article| article.slug == slug) {
+        return Err(ApiError::not_found("文章不存在或未发布"));
+    }
+    let profiles = state.profiles()?;
+    if !profiles.profiles.contains_key(&input.profile_id) {
+        return Err(ApiError::bad(format!(
+            "未知 Harness Profile：{}",
+            input.profile_id
+        )));
+    }
+    let mut seen = std::collections::HashSet::new();
+    let valid_note_ids = input
+        .note_ids
+        .iter()
+        .filter(|id| seen.insert((*id).clone()))
+        .filter(|id| {
+            state
+                .state
+                .get_note(id)
+                .ok()
+                .flatten()
+                .is_some_and(|note| note.slug == slug)
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    if instruction.is_empty() && valid_note_ids.is_empty() {
+        return Err(ApiError::bad(
+            "请填写改写指令，或至少选择一条属于本文的笔记或问答",
+        ));
+    }
+    let payload = json!({
+        "slug": slug,
+        "instruction": instruction,
+        "noteIds": valid_note_ids,
+        "includeReplies": input.include_replies,
+        "useDeepWiki": input.use_deep_wiki,
+        "markNotesResolved": input.mark_notes_resolved,
+    });
+    let (job, deduplicated) = state.queue.enqueue_job(
+        "rewrite_article",
+        &payload,
+        &input.profile_id,
+        Some(&rewrite_key(&slug)),
+        None,
+        None,
+        None,
+    )?;
+    Ok(json_response(
+        if deduplicated {
+            StatusCode::OK
+        } else {
+            StatusCode::ACCEPTED
+        },
+        json!({ "job": job, "deduplicated": deduplicated }),
+    ))
+}
+
+pub(crate) fn validate_body_text(value: &str) -> Result<String, ApiError> {
+    validate_text(value, 10_000, "body")
+}

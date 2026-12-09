@@ -348,11 +348,14 @@ export function ArticleWorkbench({ slug, html }: { slug: string; html: string })
   const rewriteInstructionRef = useRef<HTMLTextAreaElement>(null);
   const followupTextareaRef = useRef<HTMLTextAreaElement>(null);
   const followupButtonRefs = useRef(new Map<string, HTMLButtonElement>());
+  const deleteButtonRefs = useRef(new Map<string, HTMLButtonElement>());
+  const cancelDeleteRef = useRef<HTMLButtonElement>(null);
   const focusRewriteInputRef = useRef(false);
   const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
   const [editingBody, setEditingBody] = useState("");
   const [editingBusyId, setEditingBusyId] = useState<string | null>(null);
   const [noteMutationId, setNoteMutationId] = useState<string | null>(null);
+  const [confirmDeleteNoteId, setConfirmDeleteNoteId] = useState<string | null>(null);
   const [rewriteMarks, setRewriteMarks] = useState<Record<string, boolean>>({});
   const [rewriteInstruction, setRewriteInstruction] = useState("");
   const [drawerTab, setDrawerTab] = useState<DrawerTab>("notes");
@@ -530,6 +533,12 @@ export function ArticleWorkbench({ slug, html }: { slug: string; html: string })
     const frame = requestAnimationFrame(() => followupTextareaRef.current?.focus());
     return () => cancelAnimationFrame(frame);
   }, [expandedFollowupId]);
+
+  useEffect(() => {
+    if (!confirmDeleteNoteId) return;
+    const frame = requestAnimationFrame(() => cancelDeleteRef.current?.focus());
+    return () => cancelAnimationFrame(frame);
+  }, [confirmDeleteNoteId]);
 
   useEffect(() => {
     if (open || !restoreFocusRef.current) return;
@@ -957,15 +966,22 @@ export function ArticleWorkbench({ slug, html }: { slug: string; html: string })
       status: note.status === "resolved" ? (noteReplies(note.id).length > 0 ? "answered" : "open") : "resolved",
     });
   };
+  const cancelDeleteNote = (noteId: string) => {
+    setConfirmDeleteNoteId(null);
+    requestAnimationFrame(() => deleteButtonRefs.current.get(noteId)?.focus());
+  };
+
   const removeNote = async (note: Note) => {
-    if (!window.confirm("删除这条笔记或整个问答线程？")) return;
-    setError(""); setStatus("");
+    if (noteMutationId === note.id) return;
+    setNoteMutationId(note.id); setError(""); setStatus("");
     try {
       const response = await mutationFetch(`/api/notes/${encodeURIComponent(note.id)}/`, { method: "DELETE", headers: { "x-knowledge-sea-mutation": "1" } });
       if (!response.ok && response.status !== 204) throw new Error((await response.json()).error ?? "删除失败");
+      setConfirmDeleteNoteId(null);
       await load();
       setStatus("已删除笔记或问答线程");
     } catch (e) { setError(errorMessage(e, "删除失败")); }
+    finally { setNoteMutationId((current) => current === note.id ? null : current); }
   };
   const promote = async (note: Note) => {
     setError(""); setStatus("");
@@ -1325,7 +1341,40 @@ export function ArticleWorkbench({ slug, html }: { slug: string; html: string })
                         <button type="button" className="linklike" disabled={mutationBusy} aria-busy={noteMutationId === note.id} aria-label={`重新打开：${noteExcerpt(note)}`} onClick={() => void toggleResolved(note)}>重开</button>
                       )}
                       {note.kind === "question" && <button type="button" className="linklike" aria-label={`升格为主题：${noteExcerpt(note)}`} onClick={() => void promote(note)}>升格为主题</button>}
-                      <button type="button" className="linklike danger" aria-label={`删除笔记：${noteExcerpt(note)}`} onClick={() => void removeNote(note)}>删除</button>
+                      {confirmDeleteNoteId === note.id ? (
+                        <>
+                          <button type="button" className="linklike danger" disabled={mutationBusy} aria-busy={noteMutationId === note.id} aria-label={`确认删除笔记：${noteExcerpt(note)}`} onClick={() => void removeNote(note)}>{noteMutationId === note.id ? "删除中…" : "确认删除"}</button>
+                          <button
+                            ref={cancelDeleteRef}
+                            type="button"
+                            className="linklike"
+                            disabled={noteMutationId === note.id}
+                            aria-label={`取消删除笔记：${noteExcerpt(note)}`}
+                            onClick={() => cancelDeleteNote(note.id)}
+                            onKeyDown={(event) => {
+                              if (event.key !== "Escape") return;
+                              event.preventDefault();
+                              event.stopPropagation();
+                              cancelDeleteNote(note.id);
+                            }}
+                          >取消</button>
+                        </>
+                      ) : (
+                        <button
+                          ref={(element) => {
+                            if (element) deleteButtonRefs.current.set(note.id, element);
+                            else deleteButtonRefs.current.delete(note.id);
+                          }}
+                          type="button"
+                          className="linklike danger"
+                          disabled={mutationBusy}
+                          aria-label={`删除笔记：${noteExcerpt(note)}`}
+                          onClick={() => {
+                            setError("");
+                            setConfirmDeleteNoteId(note.id);
+                          }}
+                        >删除</button>
+                      )}
                     </div>
                     {note.kind === "question" && followupOpen && (
                       <div className="followup" id={`followup-${note.id}`}>

@@ -9,6 +9,9 @@
 # Dependencies and build output
 node_modules/
 dist/
+dist-desktop/
+src-tauri/target/
+src-tauri/gen/schemas/
 build/
 .next/
 .next-build/
