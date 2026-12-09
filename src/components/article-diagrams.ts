@@ -1,5 +1,36 @@
 import { mermaidTitle, prepareMermaid, MERMAID_MAX_SIZE } from "../lib/content/mermaid";
-import { documentTheme, THEME_CHANGE_EVENT } from "../lib/theme";
+import { documentTheme, THEME_CHANGE_EVENT, type ResolvedTheme } from "../lib/theme";
+
+function parseOpaqueRgb(color: string): [number, number, number] | null {
+  const match = /^rgba?\(\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)(?:\s*[,/]\s*(\d+(?:\.\d+)?))?\s*\)$/.exec(
+    color.trim(),
+  );
+  if (!match) return null;
+  const alpha = match[4] === undefined ? 1 : Number(match[4]);
+  if (Number.isNaN(alpha) || alpha < 0.5) return null;
+  return [Number(match[1]), Number(match[2]), Number(match[3])];
+}
+
+function relativeLuminance([r, g, b]: [number, number, number]): number {
+  const linear = [r, g, b].map((channel) => {
+    const s = channel / 255;
+    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * linear[0]! + 0.7152 * linear[1]! + 0.0722 * linear[2]!;
+}
+
+export function detectDiagramTheme(win: Window, surface?: Element | null): ResolvedTheme {
+  const base = documentTheme(win);
+  if (base === "dark") return "dark";
+  const candidates = [surface, win.document.body, win.document.documentElement];
+  for (const el of candidates) {
+    if (!el) continue;
+    const rgb = parseOpaqueRgb(win.getComputedStyle(el).backgroundColor);
+    if (!rgb) continue;
+    return relativeLuminance(rgb) < 0.35 ? "dark" : "light";
+  }
+  return base;
+}
 
 export function renderArticleDiagrams(root: HTMLElement) {
   const blocks = [...root.querySelectorAll<HTMLElement>("pre > code.language-mermaid")]
@@ -12,13 +43,14 @@ export function renderArticleDiagrams(root: HTMLElement) {
 
   const library = `${location.origin}/media/mermaid.min.js`;
   const renderer = `${location.origin}/mermaid-renderer.js`;
+  const sampleSurface = blocks[0]?.code.parentElement ?? root;
   let frame: HTMLIFrameElement | undefined;
 
   const rendered = new Map<HTMLElement, HTMLImageElement>();
   let disposed = false;
   let frameReady = false;
   let renderId = 0;
-  let theme = documentTheme(window);
+  let theme = detectDiagramTheme(window, sampleSurface);
 
   const clearRendered = () => {
     for (const [code, image] of rendered) {
@@ -32,7 +64,6 @@ export function renderArticleDiagrams(root: HTMLElement) {
   const createFrame = () => {
     renderId += 1;
     frame?.remove();
-    clearRendered();
     frameReady = false;
     frame = document.createElement("iframe");
     frame.className = "diagram-renderer";
@@ -90,7 +121,7 @@ export function renderArticleDiagrams(root: HTMLElement) {
   };
 
   const themeChanged = () => {
-    const next = documentTheme(window);
+    const next = detectDiagramTheme(window, sampleSurface);
     if (next === theme) return;
     theme = next;
     createFrame();
@@ -98,7 +129,10 @@ export function renderArticleDiagrams(root: HTMLElement) {
 
   const media = window.matchMedia?.("(prefers-color-scheme: dark)");
   const observer = new MutationObserver(themeChanged);
-  observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+  observer.observe(document.documentElement, {
+    attributes: true,
+    attributeFilter: ["data-theme", "data-darkreader-scheme", "data-darkreader-mode", "class", "style"],
+  });
   media?.addEventListener?.("change", themeChanged);
   window.addEventListener("message", receive);
   window.addEventListener(THEME_CHANGE_EVENT, themeChanged);

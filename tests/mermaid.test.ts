@@ -3,6 +3,7 @@ import vm from "node:vm";
 import { describe, expect, it, vi } from "vitest";
 import { Window } from "happy-dom";
 import { prepareMermaid, mermaidTitle } from "../src/lib/content/mermaid";
+import { detectDiagramTheme } from "../src/components/article-diagrams";
 
 
 type RendererApi = {
@@ -160,8 +161,12 @@ describe("prepareMermaid", () => {
     await expect(mermaid.parse(prepared!)).resolves.toMatchObject({ diagramType: "flowchart-v2" });
   });
 
-  it("adds fixed diagram-type accents without changing the sandbox output contract", () => {
+  it("adds fixed diagram-type accents and opaque canvas background without changing the sandbox output contract", () => {
     const api = rendererApi();
+    expect(api.diagramCss("flowchart", "light")).toContain("svg{background:#f8fafc}");
+    expect(api.diagramCss("flowchart", "dark")).toContain("svg{background:#131b22}");
+    expect(api.diagramCss("sequence", "light")).toContain("svg{background:#f8fafc}");
+    expect(api.diagramCss("sequence", "dark")).toContain("svg{background:#131b22}");
     expect(api.diagramCss("sequence", "light")).toContain(".actor");
     expect(api.diagramCss("sequence", "dark")).not.toBe(api.diagramCss("sequence", "light"));
     expect(api.diagramCss("state", "light")).toContain(".stateGroup rect");
@@ -169,6 +174,26 @@ describe("prepareMermaid", () => {
     expect(api.diagramCss("class", "light")).toContain(".classGroup rect");
     const decorated = api.decorateSvg('<svg viewBox="0 0 1 1"></svg>', "classDiagram\nclass A", "dark");
     expect(decorated).toContain("<style>");
+    expect(decorated).toContain("svg{background:#131b22}");
     expect(decorated).toContain(".classGroup rect");
+  });
+
+  it("detects externally darkened diagram surfaces even when documentTheme resolves to light", () => {
+    const win = new Window();
+    try {
+      const pre = win.document.createElement("pre");
+      win.document.body.append(pre);
+      pre.style.backgroundColor = "rgb(28, 30, 32)";
+      expect(detectDiagramTheme(win as unknown as globalThis.Window, pre as unknown as Element)).toBe("dark");
+
+      pre.style.backgroundColor = "rgb(248, 250, 252)";
+      expect(detectDiagramTheme(win as unknown as globalThis.Window, pre as unknown as Element)).toBe("light");
+
+      pre.style.backgroundColor = "rgba(0, 0, 0, 0)";
+      win.document.body.style.backgroundColor = "rgb(38, 36, 31)";
+      expect(detectDiagramTheme(win as unknown as globalThis.Window, pre as unknown as Element)).toBe("dark");
+    } finally {
+      win.close();
+    }
   });
 });

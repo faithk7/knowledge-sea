@@ -83,16 +83,22 @@ function diagramKind(source) {
   return "flowchart";
 }
 
+const canvasBackground = {
+  light: "#f8fafc",
+  dark: "#131b22",
+};
+
 function diagramCss(kind, theme) {
   const mode = theme === "dark" ? "dark" : "light";
   const accent = typeAccents[kind]?.[mode];
-  const common = ".edgePath .path,.flowchart-link,.transition{stroke-width:1.8px}.edgeLabel rect{rx:4px}.label,.nodeLabel{font-weight:550}";
+  const base = `svg{background:${canvasBackground[mode]}}`;
+  const common = `${base}.edgePath .path,.flowchart-link,.transition{stroke-width:1.8px}.edgeLabel rect{rx:4px}.label,.nodeLabel{font-weight:550}`;
   if (kind === "flowchart") return `${common}.cluster rect{rx:10px;stroke-width:1.5px;stroke-dasharray:5 4}.cluster .cluster-label span{font-weight:700}`;
   if (!accent) return common;
-  if (kind === "sequence") return `.actor{rx:8px;fill:${accent.fill};stroke:${accent.stroke};stroke-width:1.7px}text.actor{font-weight:700;fill:${accent.text}}.activation0,.activation1,.activation2{rx:3px;fill:${accent.activation};stroke:${accent.stroke};stroke-width:1.2px}.note{rx:7px;fill:${accent.note};stroke:${accent.noteStroke};stroke-width:1.4px}.noteText{font-weight:650}.loopLine{stroke-dasharray:6 4;stroke-width:1.5px}`;
-  if (kind === "state") return `.stateGroup rect,.node rect{rx:8px;fill:${accent.fill};stroke:${accent.stroke};stroke-width:1.6px}.stateLabel text,.nodeLabel{font-weight:650;fill:${accent.text}}.transition{stroke:${accent.stroke};stroke-width:1.8px}`;
-  if (kind === "er") return `.entityBox{rx:6px;fill:${accent.fill};stroke:${accent.stroke};stroke-width:1.6px}.entityLabel{font-weight:750;fill:${accent.text}}.attributeBoxOdd,.attributeBoxEven{fill-opacity:.28}.relationshipLabelBox{rx:4px}`;
-  return `.classGroup rect{fill:${accent.fill};stroke:${accent.stroke};stroke-width:1.6px}.classGroup .title{font-weight:750;fill:${accent.text}}.classGroup line{stroke:${accent.stroke};stroke-width:1.1px}`;
+  if (kind === "sequence") return `${base}.actor{rx:8px;fill:${accent.fill};stroke:${accent.stroke};stroke-width:1.7px}text.actor{font-weight:700;fill:${accent.text}}.activation0,.activation1,.activation2{rx:3px;fill:${accent.activation};stroke:${accent.stroke};stroke-width:1.2px}.note{rx:7px;fill:${accent.note};stroke:${accent.noteStroke};stroke-width:1.4px}.noteText{font-weight:650}.loopLine{stroke-dasharray:6 4;stroke-width:1.5px}`;
+  if (kind === "state") return `${base}.stateGroup rect,.node rect{rx:8px;fill:${accent.fill};stroke:${accent.stroke};stroke-width:1.6px}.stateLabel text,.nodeLabel{font-weight:650;fill:${accent.text}}.transition{stroke:${accent.stroke};stroke-width:1.8px}`;
+  if (kind === "er") return `${base}.entityBox{rx:6px;fill:${accent.fill};stroke:${accent.stroke};stroke-width:1.6px}.entityLabel{font-weight:750;fill:${accent.text}}.attributeBoxOdd,.attributeBoxEven{fill-opacity:.28}.relationshipLabelBox{rx:4px}`;
+  return `${base}.classGroup rect{fill:${accent.fill};stroke:${accent.stroke};stroke-width:1.6px}.classGroup .title{font-weight:750;fill:${accent.text}}.classGroup line{stroke:${accent.stroke};stroke-width:1.1px}`;
 }
 
 function decorateSvg(svg, source, theme) {
