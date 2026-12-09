@@ -47,6 +47,19 @@ fn bad(message: impl Into<String>) -> DomainError {
     DomainError::BadRequest(message.into())
 }
 
+pub fn is_nonfatal_stale_cross_article_link_error(error: &str) -> bool {
+    (error.contains("链接的文章 ") && error.contains(" 不存在或未发布"))
+        || (error.contains("related 中的文章「") && error.contains("」不存在"))
+}
+
+pub fn fatal_content_errors(errors: &[String]) -> Vec<&str> {
+    errors
+        .iter()
+        .filter(|error| !is_nonfatal_stale_cross_article_link_error(error))
+        .map(String::as_str)
+        .collect()
+}
+
 fn assert_no_symlinks(dir: &Path) -> DomainResult<()> {
     for entry in
         fs::read_dir(dir).map_err(|e| DomainError::Internal(format!("读取暂存目录失败: {e}")))?
@@ -170,10 +183,11 @@ pub fn publish_staged_article(
     }
 
     let content = load_content(root);
-    if !content.errors.is_empty() {
+    let fatal_errors = fatal_content_errors(&content.errors);
+    if !fatal_errors.is_empty() {
         return Err(bad(format!(
             "现有内容库校验失败，拒绝发布：{}",
-            content.errors.join("；")
+            fatal_errors.join("；")
         )));
     }
     let target_exists = content.articles.iter().any(|a| a.slug == fm.slug)

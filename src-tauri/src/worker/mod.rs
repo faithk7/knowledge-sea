@@ -3,6 +3,7 @@ pub mod generate_article;
 pub mod rewrite_article;
 pub mod runner;
 
+use crate::content::publish::{fatal_content_errors, is_nonfatal_stale_cross_article_link_error};
 use crate::domain::{Article, DomainError, Job, Taxonomy};
 use crate::harness::{HarnessError, HarnessProfile, HarnessRunner, LogCallback};
 use crate::store::{queue::QueueStore, state::StateStore};
@@ -45,10 +46,18 @@ pub(crate) fn load_content_checked(
     root: &Path,
 ) -> Result<crate::content::load::Content, HarnessError> {
     let content = crate::content::load::load_content(root);
-    if !content.errors.is_empty() {
+    for error in content
+        .errors
+        .iter()
+        .filter(|error| is_nonfatal_stale_cross_article_link_error(error))
+    {
+        tracing::warn!(error = %error, "忽略现有文章中的失效站内链接");
+    }
+    let fatal_errors = fatal_content_errors(&content.errors);
+    if !fatal_errors.is_empty() {
         return Err(HarnessError::retryable(format!(
             "现有内容库校验失败：{}",
-            content.errors.join("；")
+            fatal_errors.join("；")
         )));
     }
     Ok(content)

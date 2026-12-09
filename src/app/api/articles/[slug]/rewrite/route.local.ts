@@ -11,6 +11,7 @@ const schema = z.object({
   includeReplies: z.boolean().default(true),
   useDeepWiki: z.boolean().default(true),
   markNotesResolved: z.boolean().default(false),
+  clearNotes: z.boolean().default(false),
   profileId: z.string().trim().min(1).default("deep-research-default"),
 });
 
@@ -49,6 +50,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ slu
         includeReplies: input.includeReplies,
         useDeepWiki: input.useDeepWiki,
         markNotesResolved: input.markNotesResolved,
+        clearNotes: input.clearNotes,
       },
       profileId: input.profileId,
       idempotencyKey: keyFor(slug),

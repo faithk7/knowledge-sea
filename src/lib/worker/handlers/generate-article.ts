@@ -1,8 +1,9 @@
-import { createHash } from "node:crypto";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { z } from "zod";
+import { fetchGithubRepoTopics } from "../../harness/github-topics";
 import { articleSystemPrompt } from "../../harness/prompts";
 import { getHarnessAdapter } from "../../harness/registry";
 import { ArticleStore } from "../../store/articles";
@@ -117,7 +118,139 @@ export function taxonomyCorpus(title: string, summary: string, repos: string[], 
   return [title, summary, ...repos, body].join("\n").toLowerCase();
 }
 
-export function normalizeGeneratedMarkdown(output: string, payload: z.infer<typeof payloadSchema>, profileId: string, taxonomy: Taxonomy, citations: Array<{ url?: string }> = []): string {
+export const TAG_STOPWORDS = new Set([
+  "ai", "llm", "llms", "tool", "tools", "app", "apps", "demo", "example", "examples", "sample",
+  "tutorial", "guide", "docs", "doc", "documentation", "project", "repo", "repository", "code",
+  "open-source", "opensource", "github", "awesome", "awesome-list", "hacktoberfest", "misc", "other",
+  "test", "testing", "general", "study", "notes", "article", "blog", "ghost", "ghost-tag", "unknown",
+  "todo", "wip", "software", "framework", "library", "dev", "developer", "development", "programming",
+]);
+
+export function normalizeTagCandidate(value: string): string | null {
+  const normalized = value
+    .trim()
+    .toLowerCase()
+    .replace(/[\s_]+/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  return normalized || null;
+}
+
+export function isStrongTag(value: string, topicIds: Iterable<string>): boolean {
+  const candidate = normalizeTagCandidate(value);
+  if (!candidate) return false;
+  if (candidate.length < 2 || candidate.length > 28) return false;
+  if (!/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.test(candidate)) return false;
+  if (candidate.split("-").length > 3) return false;
+  if (/^v?\d/.test(candidate)) return false;
+  if (TAG_STOPWORDS.has(candidate)) return false;
+  return ![...topicIds].includes(candidate);
+}
+
+const LABEL_SEGMENTS: Record<string, string> = {
+  mcp: "MCP",
+  a2a: "A2A",
+  grpc: "gRPC",
+  wasm: "WASM",
+  sdk: "SDK",
+  api: "API",
+  cli: "CLI",
+  ui: "UI",
+  rpc: "RPC",
+  sse: "SSE",
+  cdp: "CDP",
+  llm: "LLM",
+};
+
+export function formatTagLabel(id: string): string {
+  return id
+    .split("-")
+    .map((segment) => LABEL_SEGMENTS[segment] ?? `${segment.charAt(0).toUpperCase()}${segment.slice(1)}`)
+    .join(" ");
+}
+
+function pushTag(tags: string[], id: string, cap = 5): boolean {
+  if (tags.includes(id) || tags.length >= cap) return false;
+  tags.push(id);
+  return true;
+}
+
+export function resolveTagsWithTiers(
+  modelTags: string[],
+  suggestedTags: string[],
+  githubTopics: string[],
+  taxonomy: Taxonomy,
+  corpus: string,
+): { tags: string[]; newTerms: TaxonomyTerm[] } {
+  const tags: string[] = [];
+  const newTerms: TaxonomyTerm[] = [];
+  const topicIds = taxonomy.topics.map((term) => term.id);
+  const existingTagIds = new Set(taxonomy.tags.map((term) => term.id));
+  const addNewTerm = (id: string) => {
+    if (!newTerms.some((term) => term.id === id)) newTerms.push({ id, label: formatTagLabel(id) });
+  };
+
+  const modelMatches = matchTaxonomyTerms(modelTags, taxonomy.tags);
+  const suggestedMatches = matchTaxonomyTerms(suggestedTags, taxonomy.tags);
+  const githubMatches = matchTaxonomyTerms(githubTopics, taxonomy.tags);
+  for (const id of [...modelMatches, ...suggestedMatches, ...githubMatches]) pushTag(tags, id);
+  if (modelMatches.length + suggestedMatches.length === 0) {
+    for (const id of inferTaxonomyTerms(corpus, taxonomy.tags, 3)) pushTag(tags, id);
+  }
+
+  for (const raw of githubTopics) {
+    if (tags.length >= 5) break;
+    const candidate = normalizeTagCandidate(raw);
+    if (!candidate || tags.includes(candidate) || existingTagIds.has(candidate)) continue;
+    if (!isStrongTag(candidate, topicIds)) continue;
+    if (pushTag(tags, candidate)) addNewTerm(candidate);
+  }
+
+  let invented = 0;
+  for (const raw of modelTags) {
+    if (tags.length >= 5 || invented >= 3) break;
+    const candidate = normalizeTagCandidate(raw);
+    if (!candidate || tags.includes(candidate) || existingTagIds.has(candidate)) continue;
+    if (!isStrongTag(candidate, topicIds)) continue;
+    if (pushTag(tags, candidate)) {
+      addNewTerm(candidate);
+      invented += 1;
+    }
+  }
+
+  return { tags, newTerms };
+}
+
+export function registerNewTaxonomyTags(root: string, newTerms: TaxonomyTerm[]): number {
+  if (newTerms.length === 0) return 0;
+  const taxonomyPath = join(root, "content", "taxonomy.yml");
+  const taxonomy = taxonomySummary(root);
+  const existing = new Set([...taxonomy.topics, ...taxonomy.tags].map((term) => term.id));
+  const additions: TaxonomyTerm[] = [];
+  for (const term of newTerms) {
+    if (!existing.has(term.id) && !additions.some((addition) => addition.id === term.id)) additions.push(term);
+  }
+  if (additions.length === 0) return 0;
+  const next = { topics: taxonomy.topics, tags: [...taxonomy.tags, ...additions] };
+  const temporary = join(root, "content", `.taxonomy.yml.${randomUUID()}.tmp`);
+  try {
+    writeFileSync(temporary, stringifyYaml(next));
+    renameSync(temporary, taxonomyPath);
+  } catch (error) {
+    rmSync(temporary, { force: true });
+    throw error;
+  }
+  return additions.length;
+}
+
+export function normalizeGeneratedMarkdownDetailed(
+  output: string,
+  payload: z.infer<typeof payloadSchema>,
+  profileId: string,
+  taxonomy: Taxonomy,
+  citations: Array<{ url?: string }> = [],
+  githubTopics: string[] = [],
+): { markdown: string; newTerms: TaxonomyTerm[] } {
   const text = stripFence(output);
   const match = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n([\s\S]*))?$/.exec(text);
   let fm: Record<string, unknown> = {};
@@ -135,14 +268,14 @@ export function normalizeGeneratedMarkdown(output: string, payload: z.infer<type
   const summary = typeof fm.summary === "string" && fm.summary.trim() ? fm.summary.trim().slice(0, 300) : payload.prompt.replace(/\s+/g, " ").trim().slice(0, 180) || title;
   const corpus = taxonomyCorpus(title, summary, payload.repos, body);
   const topics = resolveTaxonomyTerms(strings(fm.topics), payload.suggestedTopics, taxonomy.topics, corpus, 2, 2, true);
-  const tags = resolveTaxonomyTerms(strings(fm.tags), payload.suggestedTags, taxonomy.tags, corpus, 3, 5, false);
+  const tagResolution = resolveTagsWithTiers(strings(fm.tags), payload.suggestedTags, githubTopics, taxonomy, corpus);
   const source = typeof fm.source === "object" && fm.source !== null ? (fm.source as Record<string, unknown>) : {};
   const normalized = {
     slug: typeof fm.slug === "string" && fm.slug.trim() ? fm.slug.trim() : slugify(title),
     title,
     summary,
     topics,
-    tags,
+    tags: tagResolution.tags,
     language: fm.language === "en" ? "en" : "zh",
     status: "published",
     access: "free",
@@ -157,7 +290,11 @@ export function normalizeGeneratedMarkdown(output: string, payload: z.infer<type
       generated_at: new Date().toISOString(),
     },
   };
-  return `---\n${stringifyYaml(normalized).trim()}\n---\n\n${body.trim()}\n`;
+  return { markdown: `---\n${stringifyYaml(normalized).trim()}\n---\n\n${body.trim()}\n`, newTerms: tagResolution.newTerms };
+}
+
+export function normalizeGeneratedMarkdown(output: string, payload: z.infer<typeof payloadSchema>, profileId: string, taxonomy: Taxonomy, citations: Array<{ url?: string }> = []): string {
+  return normalizeGeneratedMarkdownDetailed(output, payload, profileId, taxonomy, citations).markdown;
 }
 
 export const generateArticleHandler: JobHandler<z.infer<typeof payloadSchema>, { slug: string; title: string }> = {
@@ -171,12 +308,14 @@ export const generateArticleHandler: JobHandler<z.infer<typeof payloadSchema>, {
     const staging = join(process.cwd(), ".data", "staging", ctx.job.id);
     rmSync(staging, { recursive: true, force: true });
     mkdirSync(staging, { recursive: true });
+    const githubTopics = await fetchGithubRepoTopics(payload.repos, ctx.signal);
+    const githubTopicLine = githubTopics.length > 0 ? `\nGitHub 仓库 Topics：${githubTopics.join(", ")}` : "";
     const result = await adapter.run({
       jobId: ctx.job.id,
       jobType: ctx.job.type,
       profile: ctx.profile,
       systemPrompt: articleSystemPrompt(taxonomy),
-      userPrompt: `研究主题：${payload.title}\n\n研究要求：\n${payload.prompt}\n\n目标仓库：${payload.repos.join(", ") || "无"}\n建议主题：${payload.suggestedTopics.join(", ") || "无"}\n建议标签：${payload.suggestedTags.join(", ") || "无"}`,
+      userPrompt: `研究主题：${payload.title}\n\n研究要求：\n${payload.prompt}\n\n目标仓库：${payload.repos.join(", ") || "无"}\n建议主题：${payload.suggestedTopics.join(", ") || "无"}\n建议标签：${payload.suggestedTags.join(", ") || "无"}${githubTopicLine}`,
       articleTitle: payload.title,
       repos: payload.repos,
       workingDir: staging,
@@ -184,9 +323,10 @@ export const generateArticleHandler: JobHandler<z.infer<typeof payloadSchema>, {
       onLog: ctx.log,
     });
     if (ctx.signal.aborted) throw new Error("任务已取消或超时");
-    const markdown = normalizeGeneratedMarkdown(result.outputText, payload, ctx.profile.id, taxonomy, result.citations ?? []);
-    writeFileSync(join(staging, "index.md"), markdown);
+    const normalized = normalizeGeneratedMarkdownDetailed(result.outputText, payload, ctx.profile.id, taxonomy, result.citations ?? [], githubTopics);
+    writeFileSync(join(staging, "index.md"), normalized.markdown);
     const published = await withContentPublishLock(async () => {
+      registerNewTaxonomyTags(process.cwd(), normalized.newTerms);
       const published = await publishStagedArticle(staging);
       const articles = await new ArticleStore().listArticles();
       ctx.state.syncSearchIndex(articles);

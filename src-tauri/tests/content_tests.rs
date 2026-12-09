@@ -273,6 +273,14 @@ fn prepare_mermaid_accepts_safe_diagrams_and_rejects_active_content() {
 }
 
 #[test]
+fn worker_default_concurrency_is_ten() {
+    assert_eq!(
+        knowledge_sea_lib::worker::runner::DEFAULT_WORKER_CONCURRENCY,
+        10
+    );
+}
+
+#[test]
 fn publish_staged_article_validates_copies_assets_and_removes_staging() {
     use knowledge_sea_lib::content::publish::{publish_staged_article, PublishOptions};
     let root = common::setup_root();
@@ -294,6 +302,40 @@ fn publish_staged_article_validates_copies_assets_and_removes_staging() {
         .join(&result.assets[0].name)
         .is_file());
     assert!(!staging.exists());
+}
+
+#[test]
+fn publish_tolerates_stale_links_in_existing_articles_but_not_in_staged_article() {
+    use knowledge_sea_lib::content::publish::{publish_staged_article, PublishOptions};
+    let root = common::setup_root();
+    common::write_article(
+        root.path(),
+        "existing",
+        "参见 [已删除文章](/articles/deleted-slug/)",
+    );
+
+    let staging = stage_article(root.path(), "new-article", "新文章正文");
+    publish_staged_article(&staging, root.path(), &PublishOptions::default())
+        .expect("stale links in untouched existing articles are non-fatal");
+    assert!(root
+        .path()
+        .join("content/articles/new-article/index.md")
+        .is_file());
+
+    let broken = stage_article(
+        root.path(),
+        "broken-article",
+        "坏链接 [missing](/articles/definitely-missing/)",
+    );
+    let error = publish_staged_article(&broken, root.path(), &PublishOptions::default())
+        .expect_err("broken links in the staged article itself must remain fatal");
+    assert!(
+        error
+            .to_string()
+            .contains("链接的文章 definitely-missing 不存在或未发布"),
+        "{error}"
+    );
+    assert!(!root.path().join("content/articles/broken-article").exists());
 }
 
 #[test]

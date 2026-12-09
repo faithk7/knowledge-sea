@@ -1,8 +1,9 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync, copyFileSync, existsSync, readdirSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync, copyFileSync, existsSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { parse as parseYaml } from "yaml";
 import { POST as createTopic } from "../src/app/api/topics/route.local";
 import { POST as createRewrite } from "../src/app/api/articles/[slug]/rewrite/route.local";
 import * as database from "../src/lib/db";
@@ -11,12 +12,13 @@ import type { HarnessAdapter } from "../src/lib/harness/types";
 import { QueueStore } from "../src/lib/store/queue";
 import { StateStore } from "../src/lib/store/state";
 import { createWorkerLoop, runJob, syncJobSideEffects } from "../src/lib/worker/runner";
-import { matchTaxonomyTerms, normalizeGeneratedMarkdown, resolveTaxonomyTerms, taxonomyCorpus } from "../src/lib/worker/handlers/generate-article";
+import { matchTaxonomyTerms, normalizeGeneratedMarkdown, resolveTagsWithTiers, resolveTaxonomyTerms, taxonomyCorpus } from "../src/lib/worker/handlers/generate-article";
 
 let mockDelayMs = 0;
 let activeMockJobs = 0;
 let maxActiveMockJobs = 0;
 let mockGenerateSlug: ((jobId: string) => string) | null = null;
+let mockGenerateTags: string[] | null = null;
 let mockFailJobIds = new Set<string>();
 
 class MockAdapter implements HarnessAdapter {
@@ -54,8 +56,9 @@ class MockAdapter implements HarnessAdapter {
       expect(req.userPrompt).toContain("系统架构总图");
       expect(req.userPrompt).toContain("选型与排障分开画决策图");
       const slug = mockGenerateSlug?.(req.jobId) ?? "generated-by-worker";
+      const tags = mockGenerateTags ?? ["ghost-tag"];
       return {
-        outputText: `---\nslug: ${slug}\ntitle: Worker 生成文章\nsummary: 摘要\ntopics: [ghost-topic]\ntags: [ghost-tag]\nlanguage: zh\nstatus: published\naccess: free\npublished_at: 2026-09-16\n---\n\n## 核心结论\n\n自动生成的正文。\n\n### 机制：请求流转\n\n\`\`\`mermaid\nflowchart TD\n    accTitle: 请求流程\n    A[请求] --> B[响应]\n\`\`\`\n`,
+        outputText: `---\nslug: ${slug}\ntitle: Worker 生成文章\nsummary: 摘要\ntopics: [ghost-topic]\ntags: [${tags.join(", ")}]\nlanguage: zh\nstatus: published\naccess: free\npublished_at: 2026-09-16\n---\n\n## 核心结论\n\n自动生成的正文。\n\n### 机制：请求流转\n\n\`\`\`mermaid\nflowchart TD\n    accTitle: 请求流程\n    A[请求] --> B[响应]\n\`\`\`\n`,
         citations: [],
       };
     } finally {
@@ -120,6 +123,7 @@ function submitRewrite(slug: string, input: unknown) {
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "ks-worker-"));
   setupContent();
+  process.env.KNOWLEDGE_SEA_SKIP_GITHUB_TOPICS = "1";
   process.chdir(root);
 });
 afterEach(() => {
@@ -127,8 +131,11 @@ afterEach(() => {
   activeMockJobs = 0;
   maxActiveMockJobs = 0;
   mockGenerateSlug = null;
+  mockGenerateTags = null;
   mockFailJobIds = new Set<string>();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  delete process.env.KNOWLEDGE_SEA_SKIP_GITHUB_TOPICS;
   process.chdir(originalRoot);
   rmSync(root, { recursive: true, force: true });
 });
@@ -434,6 +441,84 @@ published_at: 2026-09-15
     expect((await import("node:fs")).readFileSync(backupPath, "utf8")).toContain("已有正文");
     expect(state.ftsLookup("改写后的正文").some((hit) => hit.entityId === "existing")).toBe(true);
     expect(state.getNote(note.id)?.status).toBe("resolved");
+  });
+
+  it("resolves tags through existing taxonomy, GitHub topics, and the strong generated-tag standard", () => {
+    const taxonomy = {
+      topics: [
+        { id: "agents", label: "Agent" },
+        { id: "mcp", label: "MCP 与工具协议" },
+      ],
+      tags: [
+        { id: "setup", label: "安装配置" },
+        { id: "protocol", label: "协议规范" },
+      ],
+    };
+    const resolution = resolveTagsWithTiers(
+      ["agents", "ai", "tool", "ghost-tag", "v2", "a-b-c-d", "iframe-sandbox", "postmessage-rpc"],
+      ["setup"],
+      ["protocol", "mcp-server", "ai", "tool"],
+      taxonomy,
+      "",
+    );
+    expect(resolution.tags).toEqual(["setup", "protocol", "mcp-server", "iframe-sandbox", "postmessage-rpc"]);
+    expect(resolution.newTerms).toEqual([
+      { id: "mcp-server", label: "MCP Server" },
+      { id: "iframe-sandbox", label: "Iframe Sandbox" },
+      { id: "postmessage-rpc", label: "Postmessage RPC" },
+    ]);
+  });
+
+  it("adopts GitHub topics, auto-registers accepted new tags, and publishes them", async () => {
+    process.env.KNOWLEDGE_SEA_SKIP_GITHUB_TOPICS = "0";
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      expect(String(input)).toBe("https://api.github.com/repos/org/repo");
+      return new Response(JSON.stringify({ topics: ["mcp-server", "ai", "tool"] }), { status: 200 });
+    }));
+    mockGenerateTags = ["agents", "ai", "tool", "ghost-tag", "v2", "a-b-c-d", "iframe-sandbox", "postmessage-rpc"];
+    const { state, queue } = stores();
+    const prompt = "整体架构与关键技术实现；系统架构总图；选型与排障分开画决策图";
+    const topic = state.createTopic({ title: "org/repo", prompt, profileId: "deep-research-default" });
+    const job = queue.enqueueJob({
+      type: "generate_article",
+      payload: { topicId: topic.id, title: "org/repo", prompt, repos: ["https://github.com/org/repo"], suggestedTopics: ["agents"], suggestedTags: ["setup"] },
+      profileId: "deep-research-default",
+      maxAttempts: 1,
+    }).job;
+    const claimed = queue.claimNext("test-worker")!;
+    await expect(runJob(claimed, queue, state)).resolves.toBe(true);
+
+    const published = readFileSync(join(root, "content", "articles", "generated-by-worker", "index.md"), "utf8");
+    for (const tag of ["setup", "mcp-server", "iframe-sandbox", "postmessage-rpc"]) {
+      expect(published).toContain(`- ${tag}`);
+    }
+    const publishedFrontmatter = parseYaml(/^---\n([\s\S]*?)\n---/.exec(published)![1]!) as { tags: string[] };
+    for (const rejected of ["ai", "tool", "ghost-tag", "v2", "a-b-c-d", "agents"]) {
+      expect(publishedFrontmatter.tags).not.toContain(rejected);
+    }
+    const taxonomy = parseYaml(readFileSync(join(root, "content", "taxonomy.yml"), "utf8")) as { tags: Array<{ id: string; label: string }> };
+    expect(taxonomy.tags).toEqual(expect.arrayContaining([
+      { id: "mcp-server", label: "MCP Server" },
+      { id: "iframe-sandbox", label: "Iframe Sandbox" },
+      { id: "postmessage-rpc", label: "Postmessage RPC" },
+    ]));
+    expect(vi.mocked(fetch)).toHaveBeenCalledTimes(1);
+  });
+
+  it("clears included notes after a successful rewrite when clearNotes is true", async () => {
+    const { state, queue } = stores();
+    vi.spyOn(database, "getDb").mockReturnValue(state.db);
+    const note = state.createNote({ slug: "existing", kind: "note", body: "这条笔记处理后删除", quoteExact: "已有正文" });
+    const response = await submitRewrite("existing", { instruction: "融入笔记结论", noteIds: [note.id], markNotesResolved: true, clearNotes: true });
+    expect(response.status).toBe(202);
+    const data = await response.json();
+    const claimed = queue.claimNext("test-worker")!;
+    await expect(runJob(claimed, queue, state)).resolves.toBe(true);
+    const done = queue.getJob(data.job.id)!;
+    expect(done.status).toBe("done");
+    expect(JSON.parse(done.resultJson!)).toMatchObject({ slug: "existing", resolvedCount: 0, clearedCount: 1 });
+    expect(state.getNote(note.id)).toBeNull();
+    expect(existsSync(join(root, "content", "articles", "existing", "index.md"))).toBe(true);
   });
 
   it("matches normalized labels/case and falls back to content-scored topics and tags instead of defaulting blindly", () => {

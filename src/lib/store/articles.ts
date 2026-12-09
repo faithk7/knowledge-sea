@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { type Article, type Content, loadContent } from "../content/load";
 import { frontMatterSchema, ID_RE } from "../content/schema";
+import { fatalContentErrors } from "./publish";
 
 export class ArticleStore {
   constructor(readonly root = process.cwd()) {}
@@ -13,7 +14,8 @@ export class ArticleStore {
 
   async listArticles(): Promise<Article[]> {
     const content = await this.load();
-    if (content.errors.length > 0) throw new Error(`内容校验失败：\n${content.errors.join("\n")}`);
+    const fatalErrors = fatalContentErrors(content.errors);
+    if (fatalErrors.length > 0) throw new Error(`内容校验失败：\n${fatalErrors.join("\n")}`);
     return content.articles;
   }
 

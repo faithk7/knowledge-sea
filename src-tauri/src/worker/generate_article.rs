@@ -1,8 +1,8 @@
 use super::{domain_err, io_err, prepare_staging, taxonomy_summary, JobContext};
 use crate::content::load::load_content;
 use crate::content::publish::{publish_staged_article, with_content_publish_lock, PublishOptions};
-use crate::domain::{Taxonomy, TaxonomyTerm, TopicStatus};
-use crate::harness::{prompts, HarnessError, HarnessRequest};
+use crate::domain::{DomainError, DomainResult, Taxonomy, TaxonomyTerm, TopicStatus};
+use crate::harness::{github::fetch_github_repo_topics, prompts, HarnessError, HarnessRequest};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -239,6 +239,271 @@ pub(crate) fn resolve_taxonomy_terms(
 pub(crate) fn taxonomy_corpus(title: &str, summary: &str, repos: &[String], body: &str) -> String {
     format!("{title}\n{summary}\n{}\n{body}", repos.join("\n")).to_lowercase()
 }
+
+const TAG_STOPWORDS: &[&str] = &[
+    "ai",
+    "llm",
+    "llms",
+    "tool",
+    "tools",
+    "app",
+    "apps",
+    "demo",
+    "example",
+    "examples",
+    "sample",
+    "tutorial",
+    "guide",
+    "docs",
+    "doc",
+    "documentation",
+    "project",
+    "repo",
+    "repository",
+    "code",
+    "open-source",
+    "opensource",
+    "github",
+    "awesome",
+    "awesome-list",
+    "hacktoberfest",
+    "misc",
+    "other",
+    "test",
+    "testing",
+    "general",
+    "study",
+    "notes",
+    "article",
+    "blog",
+    "ghost",
+    "ghost-tag",
+    "unknown",
+    "todo",
+    "wip",
+    "software",
+    "framework",
+    "library",
+    "dev",
+    "developer",
+    "development",
+    "programming",
+];
+
+pub fn normalize_tag_candidate(value: &str) -> Option<String> {
+    let mut normalized = String::new();
+    let mut last_dash = false;
+    for ch in value.trim().to_lowercase().chars() {
+        let ch = if ch == '_' || ch.is_whitespace() {
+            '-'
+        } else {
+            ch
+        };
+        if ch == '-' {
+            if !last_dash {
+                normalized.push('-');
+            }
+            last_dash = true;
+        } else {
+            normalized.push(ch);
+            last_dash = false;
+        }
+    }
+    let normalized = normalized.trim_matches('-').to_string();
+    (!normalized.is_empty()).then_some(normalized)
+}
+
+pub fn is_strong_tag(value: &str, topic_ids: &[String]) -> bool {
+    let Some(candidate) = normalize_tag_candidate(value) else {
+        return false;
+    };
+    if candidate.len() < 2 || candidate.len() > 28 || candidate.split('-').count() > 3 {
+        return false;
+    }
+    let format_ok = Regex::new(r"^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$")
+        .expect("tag regex")
+        .is_match(&candidate);
+    if !format_ok {
+        return false;
+    }
+    let mut chars = candidate.chars();
+    let version_like = chars.next() == Some('v')
+        && chars.next().is_some_and(|ch| ch.is_ascii_digit())
+        || candidate
+            .chars()
+            .next()
+            .is_some_and(|ch| ch.is_ascii_digit());
+    if version_like || TAG_STOPWORDS.contains(&candidate.as_str()) {
+        return false;
+    }
+    !topic_ids.iter().any(|id| id == &candidate)
+}
+
+pub fn format_tag_label(id: &str) -> String {
+    id.split('-')
+        .map(|segment| match segment {
+            "mcp" => "MCP".to_string(),
+            "a2a" => "A2A".to_string(),
+            "grpc" => "gRPC".to_string(),
+            "wasm" => "WASM".to_string(),
+            "sdk" => "SDK".to_string(),
+            "api" => "API".to_string(),
+            "cli" => "CLI".to_string(),
+            "ui" => "UI".to_string(),
+            "rpc" => "RPC".to_string(),
+            "sse" => "SSE".to_string(),
+            "cdp" => "CDP".to_string(),
+            "llm" => "LLM".to_string(),
+            _ => {
+                let mut chars = segment.chars();
+                chars
+                    .next()
+                    .map(|first| first.to_uppercase().collect::<String>() + chars.as_str())
+                    .unwrap_or_default()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn push_tag(tags: &mut Vec<String>, id: String, cap: usize) -> bool {
+    if tags.contains(&id) || tags.len() >= cap {
+        return false;
+    }
+    tags.push(id);
+    true
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct TagResolution {
+    pub tags: Vec<String>,
+    pub new_terms: Vec<TaxonomyTerm>,
+}
+
+pub fn resolve_tags_with_tiers(
+    model_tags: Vec<String>,
+    suggested_tags: &[String],
+    github_topics: &[String],
+    taxonomy: &Taxonomy,
+    corpus: &str,
+) -> TagResolution {
+    let mut resolution = TagResolution::default();
+    let topic_ids = taxonomy
+        .topics
+        .iter()
+        .map(|term| term.id.clone())
+        .collect::<Vec<_>>();
+    let existing_tag_ids = taxonomy
+        .tags
+        .iter()
+        .map(|term| term.id.clone())
+        .collect::<HashSet<_>>();
+    let add_new_term = |id: &str, resolution: &mut TagResolution| {
+        if !resolution.new_terms.iter().any(|term| term.id == id) {
+            resolution.new_terms.push(TaxonomyTerm {
+                id: id.to_string(),
+                label: format_tag_label(id),
+                description: None,
+            });
+        }
+    };
+
+    let model_matches = match_taxonomy_terms(model_tags.clone(), &taxonomy.tags);
+    let suggested_matches = match_taxonomy_terms(suggested_tags.to_vec(), &taxonomy.tags);
+    let github_matches = match_taxonomy_terms(github_topics.to_vec(), &taxonomy.tags);
+    for id in [
+        model_matches.clone(),
+        suggested_matches.clone(),
+        github_matches,
+    ]
+    .concat()
+    {
+        push_tag(&mut resolution.tags, id, 5);
+    }
+    if model_matches.len() + suggested_matches.len() == 0 {
+        for id in infer_taxonomy_terms(corpus, &taxonomy.tags, 3) {
+            push_tag(&mut resolution.tags, id, 5);
+        }
+    }
+
+    for raw in github_topics {
+        if resolution.tags.len() >= 5 {
+            break;
+        }
+        let Some(candidate) = normalize_tag_candidate(raw) else {
+            continue;
+        };
+        if resolution.tags.contains(&candidate) || existing_tag_ids.contains(&candidate) {
+            continue;
+        }
+        if is_strong_tag(&candidate, &topic_ids)
+            && push_tag(&mut resolution.tags, candidate.clone(), 5)
+        {
+            add_new_term(&candidate, &mut resolution);
+        }
+    }
+
+    let mut invented = 0usize;
+    for raw in model_tags {
+        if resolution.tags.len() >= 5 || invented >= 3 {
+            break;
+        }
+        let Some(candidate) = normalize_tag_candidate(&raw) else {
+            continue;
+        };
+        if resolution.tags.contains(&candidate) || existing_tag_ids.contains(&candidate) {
+            continue;
+        }
+        if is_strong_tag(&candidate, &topic_ids)
+            && push_tag(&mut resolution.tags, candidate.clone(), 5)
+        {
+            add_new_term(&candidate, &mut resolution);
+            invented += 1;
+        }
+    }
+    resolution
+}
+
+pub fn register_new_taxonomy_tags(
+    root: &std::path::Path,
+    new_terms: &[TaxonomyTerm],
+) -> DomainResult<usize> {
+    if new_terms.is_empty() {
+        return Ok(0);
+    }
+    let taxonomy_path = root.join("content/taxonomy.yml");
+    let text = fs::read_to_string(&taxonomy_path)?;
+    let value: serde_yaml::Value = serde_yaml::from_str(&text).map_err(DomainError::internal)?;
+    let mut taxonomy = crate::content::schema::validate_taxonomy_value(&value)
+        .map_err(|errors| DomainError::Internal(errors.join("；")))?;
+    let mut existing = taxonomy
+        .topics
+        .iter()
+        .chain(taxonomy.tags.iter())
+        .map(|term| term.id.clone())
+        .collect::<HashSet<_>>();
+    let mut additions = Vec::new();
+    for term in new_terms {
+        if existing.insert(term.id.clone()) {
+            additions.push(term.clone());
+        }
+    }
+    if additions.is_empty() {
+        return Ok(0);
+    }
+    let count = additions.len();
+    taxonomy.tags.extend(additions);
+    let yaml = serde_yaml::to_string(&taxonomy).map_err(DomainError::internal)?;
+    let temporary = root
+        .join("content")
+        .join(format!(".taxonomy.yml.{}.tmp", uuid::Uuid::new_v4()));
+    let result = fs::write(&temporary, yaml).and_then(|_| fs::rename(&temporary, &taxonomy_path));
+    if let Err(error) = result {
+        let _ = fs::remove_file(&temporary);
+        return Err(error.into());
+    }
+    Ok(count)
+}
 fn valid_http_urls(values: impl IntoIterator<Item = String>) -> Vec<String> {
     let mut seen = HashSet::new();
     values
@@ -276,13 +541,19 @@ struct GeneratedFrontmatter {
     source: GeneratedSource,
 }
 
-pub fn normalize_generated_markdown(
+pub struct NormalizedGeneratedMarkdown {
+    pub markdown: String,
+    pub new_terms: Vec<TaxonomyTerm>,
+}
+
+pub fn normalize_generated_markdown_detailed(
     output: &str,
     payload: &GenerateArticlePayload,
     profile_id: &str,
     taxonomy: &Taxonomy,
     citations: &[crate::harness::HarnessCitation],
-) -> Result<String, HarnessError> {
+    github_topics: &[String],
+) -> Result<NormalizedGeneratedMarkdown, HarnessError> {
     let text = strip_fence(output);
     let (fm, body) = split_frontmatter(&text);
     let title = nonempty_or_none(yaml_get(&fm, "title")).unwrap_or_else(|| payload.title.clone());
@@ -314,14 +585,12 @@ pub fn normalize_generated_markdown(
         2,
         true,
     );
-    let tags = resolve_taxonomy_terms(
+    let tag_resolution = resolve_tags_with_tiers(
         model_tags,
         &payload.suggested_tags,
-        &taxonomy.tags,
+        github_topics,
+        taxonomy,
         &corpus,
-        3,
-        5,
-        false,
     );
     let now = crate::store::db::now_iso();
     let normalized = GeneratedFrontmatter {
@@ -329,7 +598,7 @@ pub fn normalize_generated_markdown(
         title,
         summary,
         topics,
-        tags,
+        tags: tag_resolution.tags,
         language: if yaml_get(&fm, "language").and_then(|v| v.as_str()) == Some("en") {
             "en"
         } else {
@@ -348,7 +617,28 @@ pub fn normalize_generated_markdown(
             generated_at: now,
         },
     };
-    yaml_document(&normalized, &body)
+    Ok(NormalizedGeneratedMarkdown {
+        markdown: yaml_document(&normalized, &body)?,
+        new_terms: tag_resolution.new_terms,
+    })
+}
+
+pub fn normalize_generated_markdown(
+    output: &str,
+    payload: &GenerateArticlePayload,
+    profile_id: &str,
+    taxonomy: &Taxonomy,
+    citations: &[crate::harness::HarnessCitation],
+) -> Result<String, HarnessError> {
+    Ok(normalize_generated_markdown_detailed(
+        output,
+        payload,
+        profile_id,
+        taxonomy,
+        citations,
+        &[],
+    )?
+    .markdown)
 }
 
 pub async fn execute(
@@ -365,8 +655,14 @@ pub async fn execute(
         .map_err(domain_err)?;
     let taxonomy = taxonomy_summary(&ctx.root);
     let staging = prepare_staging(&ctx.root, &ctx.job.id)?;
+    let github_topics = fetch_github_repo_topics(&payload.repos, &ctx.cancellation).await;
+    let github_topic_line = if github_topics.is_empty() {
+        String::new()
+    } else {
+        format!("\nGitHub 仓库 Topics：{}", github_topics.join(", "))
+    };
     let prompt = format!(
-        "研究主题：{}\n\n研究要求：\n{}\n\n目标仓库：{}\n建议主题：{}\n建议标签：{}",
+        "研究主题：{}\n\n研究要求：\n{}\n\n目标仓库：{}\n建议主题：{}\n建议标签：{}{}",
         payload.title,
         payload.prompt,
         if payload.repos.is_empty() {
@@ -383,7 +679,8 @@ pub async fn execute(
             "无".into()
         } else {
             payload.suggested_tags.join(", ")
-        }
+        },
+        github_topic_line
     );
     let request = HarnessRequest {
         job_id: ctx.job.id.clone(),
@@ -402,18 +699,21 @@ pub async fn execute(
     if ctx.cancellation.is_cancelled() {
         return Err(HarnessError::cancelled());
     }
-    let markdown = normalize_generated_markdown(
+    let normalized = normalize_generated_markdown_detailed(
         &result.output_text,
         payload,
         &ctx.profile.id,
         &taxonomy,
         &result.citations,
+        &github_topics,
     )?;
-    fs::write(staging.join("index.md"), markdown).map_err(|e| io_err("写入暂存文章失败", e))?;
+    fs::write(staging.join("index.md"), normalized.markdown)
+        .map_err(|e| io_err("写入暂存文章失败", e))?;
     let state = ctx.state.clone();
     let root = ctx.root.clone();
     let staging_for_publish = staging.clone();
     let published = with_content_publish_lock(|| {
+        register_new_taxonomy_tags(&root, &normalized.new_terms)?;
         let published =
             publish_staged_article(&staging_for_publish, &root, &PublishOptions::default())?;
         let content = load_content(&root);

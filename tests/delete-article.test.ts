@@ -10,11 +10,14 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DELETE } from "../src/app/api/articles/[slug]/route.local";
 import { DeleteArticleButton } from "../src/components/DeleteArticleButton";
+import * as database from "../src/lib/db";
 import { migrate } from "../src/lib/db";
 import { ArticleStore } from "../src/lib/store/articles";
 import { deleteArticleBySlug } from "../src/lib/store/delete-article";
+import { publishStagedArticle } from "../src/lib/store/publish";
 import { QueueStore } from "../src/lib/store/queue";
 import { StateStore } from "../src/lib/store/state";
+import { createWorkerLoop } from "../src/lib/worker/runner";
 
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn(), refresh: vi.fn() }),
@@ -39,9 +42,7 @@ const file = (path: string, content: string) => {
   writeFileSync(full, content);
 };
 
-const articleFile = (slug: string, body = "正文包含幽蓝索引词") => file(
-  `content/articles/${slug}/index.md`,
-  `---
+const articleMarkdown = (slug: string, body: string) => `---
 slug: ${slug}
 title: 标题 ${slug}
 summary: 摘要
@@ -54,8 +55,17 @@ published_at: 2026-09-15
 ---
 
 ${body}
-`,
+`;
+
+const articleFile = (slug: string, body = "正文包含幽蓝索引词") => file(
+  `content/articles/${slug}/index.md`,
+  articleMarkdown(slug, body),
 );
+
+const stageArticle = (slug: string, body: string) => {
+  file(`.data/staging/${slug}/index.md`, articleMarkdown(slug, body));
+  return join(root, ".data", "staging", slug);
+};
 
 function stores() {
   db = new DatabaseSync(":memory:");
@@ -91,6 +101,23 @@ afterEach(async () => {
   vi.unstubAllEnvs();
 });
 
+describe("worker concurrency", () => {
+  it("createWorkerLoop defaults to 10 concurrent jobs", async () => {
+    vi.stubEnv("KNOWLEDGE_SEA_WORKER_CONCURRENCY", "");
+    const getDbSpy = vi.spyOn(database, "getDb").mockReturnValue(db);
+    try {
+      const worker = createWorkerLoop();
+      try {
+        expect(worker.concurrency).toBe(10);
+      } finally {
+        await worker.stop();
+      }
+    } finally {
+      getDbSpy.mockRestore();
+    }
+  });
+});
+
 describe("deleteArticleBySlug", () => {
   it("moves the article to trash and removes stars, notes, replies, FTS rows, and topic result links", async () => {
     articleFile("delete-me");
@@ -122,6 +149,26 @@ describe("deleteArticleBySlug", () => {
     expect(state.ftsLookup("幽蓝").some((hit) => hit.entityId === "delete-me")).toBe(false);
     expect(state.ftsLookup("鲸落")).toEqual([]);
     expect((await new ArticleStore(root).listArticles()).map((article) => article.slug)).not.toContain("delete-me");
+  });
+
+  it("keeps reading and publishing usable when another article links to the deleted article", async () => {
+    articleFile("article-a", "参见 [文章 B](/articles/article-b/)");
+    articleFile("article-b");
+
+    await deleteArticleBySlug("article-b", { root, state, queue });
+
+    const articles = await new ArticleStore(root).listArticles();
+    expect(articles.map((article) => article.slug)).toContain("article-a");
+    expect(articles.map((article) => article.slug)).not.toContain("article-b");
+
+    const staging = stageArticle("article-c", "新文章正文");
+    await expect(publishStagedArticle(staging, root)).resolves.toMatchObject({ slug: "article-c" });
+    expect(existsSync(join(root, "content", "articles", "article-c", "index.md"))).toBe(true);
+
+    const broken = stageArticle("broken-article", "坏链接 [missing](/articles/definitely-missing/)");
+    await expect(publishStagedArticle(broken, root)).rejects.toThrow("链接的文章 definitely-missing 不存在或未发布");
+    expect(existsSync(join(root, "content", "articles", "broken-article"))).toBe(false);
+    expect(existsSync(join(broken, "index.md"))).toBe(true);
   });
 
   it("rejects invalid slugs and path traversal with 400", async () => {

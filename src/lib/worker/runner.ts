@@ -117,8 +117,8 @@ function syncTerminalSideEffects(state: StateStore, job: Job, recovered: Job | n
 
 function normalizedConcurrency(value?: number): number {
   const raw = value ?? Number.parseInt(process.env.KNOWLEDGE_SEA_WORKER_CONCURRENCY ?? "", 10);
-  const parsed = typeof raw === "number" && Number.isFinite(raw) ? Math.floor(raw) : 3;
-  return Math.min(16, Math.max(1, parsed));
+  const parsed = typeof raw === "number" && Number.isFinite(raw) ? Math.floor(raw) : 10;
+  return Math.min(32, Math.max(1, parsed));
 }
 
 export function createWorkerLoop(options: { owner?: string; intervalMs?: number; concurrency?: number } = {}) {

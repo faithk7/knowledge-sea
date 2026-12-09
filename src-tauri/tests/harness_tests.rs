@@ -247,6 +247,13 @@ fn article_prompt_contains_visualization_and_code_requirements() {
     assert!(article.contains("相关高星 GitHub 仓库"));
     assert!(article.contains("相关深度文章与官方资料"));
     assert!(article.contains("必须严格从上述已有清单的 ID 中精确选择"));
+    assert!(article.contains("tags（2–5 个）按三级优先级生成并遵守强规范"));
+    assert!(article.contains("优先复用已有标签清单 ID"));
+    assert!(article.contains("其次直接复用已提供的 GitHub 仓库 Topics"));
+    assert!(article.contains("postmessage-rpc"));
+    assert!(article.contains("iframe-sandbox"));
+    assert!(article.contains("event-sourcing"));
+    assert!(article.contains("严禁使用泛词"));
     assert!(article.contains("代码片段"));
     assert!(article.contains("机制：名称"));
     let rewrite = knowledge_sea_lib::harness::prompts::rewrite_system_prompt(&taxonomy);

@@ -1,4 +1,5 @@
 pub mod deepseek;
+pub mod github;
 pub mod mcp;
 pub mod profiles;
 pub mod prompts;

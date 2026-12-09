@@ -449,6 +449,70 @@ async fn rewrite_article_preserves_identity_updates_time_backs_up_and_resolves_n
 }
 
 #[tokio::test]
+async fn rewrite_article_clear_notes_deletes_included_notes_after_publish() {
+    let root = setup_workspace();
+    common::write_file(
+        root.path(),
+        "content/articles/existing/index.md",
+        &common::article_markdown("existing", "已有文章", "已有正文", "2026-09-15", None),
+    );
+    let (_db, state, queue) = stores();
+    let note = state
+        .create_note(
+            "existing",
+            NoteKind::Note,
+            "这条笔记处理后删除",
+            None,
+            Some("已有正文"),
+            None,
+            None,
+            None,
+        )
+        .expect("note");
+    let payload = json!({"slug":"existing","instruction":"融入笔记结论","noteIds":[note.id],"markNotesResolved":true,"clearNotes":true});
+    let (job, _) = queue
+        .enqueue_job(
+            "rewrite_article",
+            &payload,
+            "deep-research-default",
+            None,
+            None,
+            Some(1),
+            None,
+        )
+        .expect("enqueue");
+    let claimed = queue
+        .claim_next_job("test-worker", Some(60_000))
+        .expect("claim")
+        .expect("job");
+    let adapter = Arc::new(FakeAdapter::new(Duration::ZERO, |_| rewrite_output()));
+    assert!(
+        run_job(
+            root.path().to_path_buf(),
+            claimed,
+            queue.clone(),
+            state.clone(),
+            adapter,
+            "test-worker",
+            CancellationToken::new()
+        )
+        .await
+    );
+    let done = queue.get_job(&job.id).expect("get").expect("job");
+    assert_eq!(done.status, JobStatus::Done);
+    let result: serde_json::Value =
+        serde_json::from_str(done.result_json.as_deref().expect("result")).expect("json");
+    assert_eq!(result["slug"], json!("existing"));
+    assert_eq!(result["resolvedCount"], json!(0));
+    assert_eq!(result["clearedCount"], json!(1));
+    assert!(state.get_note(&note.id).expect("get").is_none());
+    assert!(root
+        .path()
+        .join("content/articles/existing/index.md")
+        .exists());
+}
+
+#[tokio::test]
 async fn worker_enforces_concurrency_and_refills_slots() {
     let root = setup_workspace();
     let (_db, state, queue) = stores();
@@ -814,4 +878,127 @@ fn generate_article_matches_labels_and_infers_topics_and_tags_from_content() {
     assert!(inferred.contains("- protocol"), "{inferred}");
     assert!(inferred.contains("- sandbox"), "{inferred}");
     assert!(inferred.contains("- typescript"), "{inferred}");
+}
+
+#[test]
+fn generate_article_resolves_three_tier_tags_and_rejects_weak_candidates() {
+    use knowledge_sea_lib::domain::{Taxonomy, TaxonomyTerm};
+    use knowledge_sea_lib::worker::generate_article::{
+        format_tag_label, is_strong_tag, resolve_tags_with_tiers,
+    };
+
+    let term = |id: &str, label: &str| TaxonomyTerm {
+        id: id.into(),
+        label: label.into(),
+        description: None,
+    };
+    let taxonomy = Taxonomy {
+        topics: vec![term("agents", "Agent"), term("mcp", "MCP 与工具协议")],
+        tags: vec![term("setup", "安装配置"), term("protocol", "协议规范")],
+    };
+    let topic_ids = taxonomy
+        .topics
+        .iter()
+        .map(|term| term.id.clone())
+        .collect::<Vec<_>>();
+    assert!(is_strong_tag("iframe_sandbox", &topic_ids));
+    assert!(is_strong_tag("postmessage-rpc", &topic_ids));
+    for rejected in ["ai", "tool", "ghost-tag", "v2", "a-b-c-d", "agents"] {
+        assert!(!is_strong_tag(rejected, &topic_ids), "{rejected}");
+    }
+
+    let resolution = resolve_tags_with_tiers(
+        vec![
+            "agents".into(),
+            "ai".into(),
+            "tool".into(),
+            "ghost-tag".into(),
+            "v2".into(),
+            "a-b-c-d".into(),
+            "iframe-sandbox".into(),
+            "postmessage-rpc".into(),
+        ],
+        &["setup".into()],
+        &[
+            "protocol".into(),
+            "mcp-server".into(),
+            "ai".into(),
+            "tool".into(),
+        ],
+        &taxonomy,
+        "",
+    );
+    assert_eq!(
+        resolution.tags,
+        vec![
+            "setup",
+            "protocol",
+            "mcp-server",
+            "iframe-sandbox",
+            "postmessage-rpc"
+        ]
+    );
+    assert_eq!(
+        resolution
+            .new_terms
+            .iter()
+            .map(|term| (term.id.as_str(), term.label.as_str()))
+            .collect::<Vec<_>>(),
+        vec![
+            ("mcp-server", "MCP Server"),
+            ("iframe-sandbox", "Iframe Sandbox"),
+            ("postmessage-rpc", "Postmessage RPC"),
+        ]
+    );
+    assert_eq!(format_tag_label("grpc"), "gRPC");
+    assert_eq!(format_tag_label("a2a"), "A2A");
+}
+
+#[test]
+fn generated_tag_new_terms_are_auto_registered_without_duplicates() {
+    use knowledge_sea_lib::domain::TaxonomyTerm;
+    use knowledge_sea_lib::worker::generate_article::register_new_taxonomy_tags;
+
+    let root = tempfile::tempdir().expect("tempdir");
+    common::write_taxonomy(root.path());
+    let terms = vec![
+        TaxonomyTerm {
+            id: "mcp-server".into(),
+            label: "MCP Server".into(),
+            description: None,
+        },
+        TaxonomyTerm {
+            id: "iframe-sandbox".into(),
+            label: "Iframe Sandbox".into(),
+            description: None,
+        },
+        TaxonomyTerm {
+            id: "setup".into(),
+            label: "重复".into(),
+            description: None,
+        },
+        TaxonomyTerm {
+            id: "agents".into(),
+            label: "主题冲突".into(),
+            description: None,
+        },
+    ];
+    let count = register_new_taxonomy_tags(root.path(), &terms).expect("register");
+    assert_eq!(count, 2);
+    let taxonomy_text =
+        std::fs::read_to_string(root.path().join("content/taxonomy.yml")).expect("taxonomy");
+    let taxonomy: serde_yaml::Value = serde_yaml::from_str(&taxonomy_text).expect("parse taxonomy");
+    let tags = taxonomy["tags"].as_sequence().expect("tags");
+    let ids = tags
+        .iter()
+        .filter_map(|term| term["id"].as_str())
+        .collect::<Vec<_>>();
+    assert!(ids.contains(&"mcp-server"));
+    assert!(ids.contains(&"iframe-sandbox"));
+    assert_eq!(ids.iter().filter(|id| **id == "setup").count(), 1);
+    assert!(!ids.contains(&"agents"));
+    assert_eq!(
+        register_new_taxonomy_tags(root.path(), &terms).expect("register again"),
+        0
+    );
 }

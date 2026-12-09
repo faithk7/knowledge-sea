@@ -184,6 +184,8 @@ struct RewriteInput {
     use_deep_wiki: bool,
     #[serde(default)]
     mark_notes_resolved: bool,
+    #[serde(default)]
+    clear_notes: bool,
     #[serde(default = "default_rewrite_profile")]
     profile_id: String,
 }
@@ -239,6 +241,7 @@ pub async fn enqueue_rewrite(
         "includeReplies": input.include_replies,
         "useDeepWiki": input.use_deep_wiki,
         "markNotesResolved": input.mark_notes_resolved,
+        "clearNotes": input.clear_notes,
     });
     let (job, deduplicated) = state.queue.enqueue_job(
         "rewrite_article",

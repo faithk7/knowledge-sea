@@ -220,6 +220,13 @@ describe("rewrite prompt", () => {
     expect(prompt).toContain("相关高星 GitHub 仓库");
     expect(prompt).toContain("相关深度文章与官方资料");
     expect(prompt).toContain("必须严格从上述已有清单的 ID 中精确选择");
+    expect(prompt).toContain("tags（2–5 个）按三级优先级生成并遵守强规范");
+    expect(prompt).toContain("优先复用已有标签清单 ID");
+    expect(prompt).toContain("其次直接复用已提供的 GitHub 仓库 Topics");
+    expect(prompt).toContain("postmessage-rpc");
+    expect(prompt).toContain("iframe-sandbox");
+    expect(prompt).toContain("event-sourcing");
+    expect(prompt).toContain("严禁使用泛词");
     expect(prompt).toContain("stateDiagram-v2");
     expect(prompt).toContain("可视化配可复现的核心代码片段");
     expect(prompt).toContain("8–30 行");
@@ -540,6 +547,13 @@ process.stdin.on("end", () => setTimeout(() => {
     expect(prompt).toContain("相关高星 GitHub 仓库");
     expect(prompt).toContain("相关深度文章与官方资料");
     expect(prompt).toContain("必须严格从上述已有清单的 ID 中精确选择");
+    expect(prompt).toContain("tags（2–5 个）按三级优先级生成并遵守强规范");
+    expect(prompt).toContain("优先复用已有标签清单 ID");
+    expect(prompt).toContain("其次直接复用已提供的 GitHub 仓库 Topics");
+    expect(prompt).toContain("postmessage-rpc");
+    expect(prompt).toContain("iframe-sandbox");
+    expect(prompt).toContain("event-sourcing");
+    expect(prompt).toContain("严禁使用泛词");
     expect(prompt).toContain("stateDiagram-v2");
     expect(prompt).toContain("状态矩阵表");
     expect(prompt).toContain("材料未说明");

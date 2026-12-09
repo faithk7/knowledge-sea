@@ -515,12 +515,24 @@ async fn star_notes_replies_ask_promote_and_rewrite_round_trip() {
 
     let rewrite_url = format!("{base}/api/articles/existing/rewrite/");
     let rewrite = mutation(&client, Method::POST, rewrite_url.clone())
-        .json(&json!({ "instruction": "精简表达" }))
+        .json(&json!({ "instruction": "精简表达", "clearNotes": true }))
         .send()
         .await
         .unwrap();
     assert_eq!(rewrite.status(), StatusCode::ACCEPTED);
-    assert_eq!(body_json(rewrite).await["deduplicated"], false);
+    let rewrite_body = body_json(rewrite).await;
+    assert_eq!(rewrite_body["deduplicated"], false);
+    let rewrite_job_id = rewrite_body["job"]["id"].as_str().unwrap();
+    let rewrite_detail = client
+        .get(format!("{base}/api/jobs/{rewrite_job_id}/"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rewrite_detail.status(), StatusCode::OK);
+    let rewrite_detail = body_json(rewrite_detail).await;
+    let rewrite_payload: Value =
+        serde_json::from_str(rewrite_detail["job"]["payloadJson"].as_str().unwrap()).unwrap();
+    assert_eq!(rewrite_payload["clearNotes"], true);
     let rewrite_again = mutation(&client, Method::POST, rewrite_url)
         .json(&json!({ "instruction": "精简表达" }))
         .send()

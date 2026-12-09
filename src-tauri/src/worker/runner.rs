@@ -265,12 +265,14 @@ impl WorkerHandle {
     }
 }
 
-fn configured_concurrency() -> usize {
+pub const DEFAULT_WORKER_CONCURRENCY: usize = 10;
+
+pub fn configured_concurrency() -> usize {
     std::env::var("KNOWLEDGE_SEA_WORKER_CONCURRENCY")
         .ok()
         .and_then(|v| v.parse::<usize>().ok())
-        .unwrap_or(3)
-        .clamp(1, 16)
+        .unwrap_or(DEFAULT_WORKER_CONCURRENCY)
+        .clamp(1, 32)
 }
 
 fn recover_stale_jobs_with_side_effects(
@@ -348,7 +350,7 @@ pub fn start_worker_with_adapter(
     let stop = CancellationToken::new();
     let loop_stop = stop.clone();
     let owner = format!("rust-worker-{}", uuid::Uuid::new_v4());
-    let concurrency = concurrency.clamp(1, 16);
+    let concurrency = concurrency.clamp(1, 32);
     let task = tokio::spawn(async move {
         let active_ids = Arc::new(Mutex::new(HashSet::<String>::new()));
         let mut tasks: HashMap<String, JoinHandle<bool>> = HashMap::new();

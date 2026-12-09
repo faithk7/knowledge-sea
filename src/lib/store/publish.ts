@@ -10,6 +10,15 @@ const FRONT_MATTER = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n([\s\S]*))?$/;
 
 let contentPublishLock: Promise<void> = Promise.resolve();
 
+export function isNonfatalStaleCrossArticleLinkError(error: string): boolean {
+  return (error.includes("链接的文章 ") && error.includes(" 不存在或未发布")) ||
+    (error.includes("related 中的文章「") && error.includes("」不存在"));
+}
+
+export function fatalContentErrors(errors: string[]): string[] {
+  return errors.filter((error) => !isNonfatalStaleCrossArticleLinkError(error));
+}
+
 export function withContentPublishLock<T>(fn: () => Promise<T>): Promise<T> {
   const run = contentPublishLock.then(fn);
   contentPublishLock = run.then(() => undefined, () => undefined);
@@ -78,7 +87,8 @@ export async function publishStagedArticle(
   }
 
   const content = await loadContent(root);
-  if (content.errors.length > 0) throw new Error(`现有内容库校验失败，拒绝发布：${content.errors.join("；")}`);
+  const fatalErrors = fatalContentErrors(content.errors);
+  if (fatalErrors.length > 0) throw new Error(`现有内容库校验失败，拒绝发布：${fatalErrors.join("；")}`);
   const targetExists = content.articles.some((a) => a.slug === fm.slug) || existsSync(join(root, "content", "articles", fm.slug));
   if (overwrite) {
     if (!targetExists) throw new Error(`改写目标「${fm.slug}」不存在`);

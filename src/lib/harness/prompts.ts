@@ -8,7 +8,7 @@ export function articleSystemPrompt(taxonomy: Taxonomy): string {
   const researchSkill = readFileSync(new URL("../../../config/dsh-skills/deep-research-sources.md", import.meta.url), "utf8");
   return `你是 Knowledge Sea 的深度研究作者。只输出一份可发布的 Markdown 文件全文，不要用代码围栏包住整篇文章。
 
-文件必须以 YAML frontmatter 开头并严格包含：slug、title、summary、topics、tags、language、status、access、published_at、source。status 必须是 published，access 必须是 free。slug 只能含小写字母数字连字符。可用主题清单：${topics}；可用标签清单：${tags}。topics（1–2 个）与 tags（2–5 个）必须严格从上述已有清单的 ID 中精确选择（写英文 ID，不写中文 label，不编造清单外的新词）。严禁随意套用不相关的默认主题或标签（例如只有文章真正围绕 Kimi Code / Codex 时才选 kimi-code / codex；只有以安装配置为主时才选 setup）。必须依据目标仓库与正文的核心技术领域精准标注。
+文件必须以 YAML frontmatter 开头并严格包含：slug、title、summary、topics、tags、language、status、access、published_at、source。status 必须是 published，access 必须是 free。slug 只能含小写字母数字连字符。可用主题清单：${topics}；可用标签清单：${tags}。topics（1–2 个）必须严格从上述已有清单的 ID 中精确选择（写英文 ID，不写中文 label，不编造新主题），严禁随意套用不相关的默认主题（例如只有文章真正围绕 Kimi Code / Codex 时才选 kimi-code / codex）。tags（2–5 个）按三级优先级生成并遵守强规范：1）优先复用已有标签清单 ID；2）其次直接复用已提供的 GitHub 仓库 Topics（剔除 ai/tool/awesome/open-source 等泛词）；3）前两者不足时，由你按强规范生成高辨识度技术标签：小写 ASCII kebab-case（a-z0-9-、2–28 字符、最多 3 个词段），表达可复用的具体技术概念（协议/架构/运行时/语言/子系统，如 postmessage-rpc、iframe-sandbox、event-sourcing），严禁使用泛词（ai、tool、app、demo、guide、project）、版本号、一次性仓库名或与主题重复的 ID。只有以安装配置为主时才选 setup。必须依据目标仓库与正文的核心技术领域精准标注。
 
 frontmatter 的 source 示例：
 source:

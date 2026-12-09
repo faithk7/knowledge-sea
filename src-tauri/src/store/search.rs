@@ -1,5 +1,6 @@
 use crate::content::load::load_content;
 use crate::content::meta::by_newest;
+use crate::content::publish::{fatal_content_errors, is_nonfatal_stale_cross_article_link_error};
 use crate::domain::{ArticleMeta, DomainError, DomainResult};
 use crate::store::state::StateStore;
 use std::collections::HashSet;
@@ -49,10 +50,18 @@ pub fn search_server(
     state_store: &StateStore,
 ) -> DomainResult<SearchResults> {
     let content = load_content(root);
-    if !content.errors.is_empty() {
+    for error in content
+        .errors
+        .iter()
+        .filter(|error| is_nonfatal_stale_cross_article_link_error(error))
+    {
+        tracing::warn!(error = %error, "搜索时忽略现有文章中的失效站内链接");
+    }
+    let fatal_errors = fatal_content_errors(&content.errors);
+    if !fatal_errors.is_empty() {
         return Err(DomainError::Internal(format!(
             "内容校验失败：\n{}",
-            content.errors.join("\n")
+            fatal_errors.join("\n")
         )));
     }
     state_store.ensure_search_index(&content.articles)?;

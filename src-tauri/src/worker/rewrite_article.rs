@@ -1,12 +1,12 @@
 use super::generate_article::{
-    nonempty_or_none, resolve_taxonomy_terms, split_frontmatter, strings_from_yaml, strip_fence,
-    taxonomy_corpus, yaml_document,
+    nonempty_or_none, register_new_taxonomy_tags, resolve_tags_with_tiers, resolve_taxonomy_terms,
+    split_frontmatter, strings_from_yaml, strip_fence, taxonomy_corpus, yaml_document,
 };
 use super::{domain_err, find_article, io_err, prepare_staging, taxonomy_summary, JobContext};
 use crate::content::load::load_content;
 use crate::content::publish::{publish_staged_article, with_content_publish_lock, PublishOptions};
-use crate::domain::{Article, ArticleOrigin, NoteStatus, Taxonomy};
-use crate::harness::{prompts, HarnessError, HarnessRequest};
+use crate::domain::{Article, ArticleOrigin, NoteStatus, Taxonomy, TaxonomyTerm};
+use crate::harness::{github::fetch_github_repo_topics, prompts, HarnessError, HarnessRequest};
 use crate::rewrite::build_rewrite_context;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -27,6 +27,8 @@ pub struct RewriteArticlePayload {
     pub use_deepwiki: bool,
     #[serde(default)]
     pub mark_notes_resolved: bool,
+    #[serde(default)]
+    pub clear_notes: bool,
 }
 fn default_true() -> bool {
     true
@@ -80,13 +82,19 @@ struct RewriteFrontmatter {
     source: RewriteSource,
 }
 
-pub fn normalize_rewrite_markdown(
+pub struct NormalizedRewriteMarkdown {
+    pub markdown: String,
+    pub new_terms: Vec<TaxonomyTerm>,
+}
+
+pub fn normalize_rewrite_markdown_detailed(
     output: &str,
     article: &Article,
     profile_id: &str,
     taxonomy: &Taxonomy,
     citations: &[crate::harness::HarnessCitation],
-) -> Result<String, HarnessError> {
+    github_topics: &[String],
+) -> Result<NormalizedRewriteMarkdown, HarnessError> {
     let text = strip_fence(output);
     let (fm, body) = split_frontmatter(&text);
     let model_topics = strings_from_yaml(
@@ -103,7 +111,7 @@ pub fn normalize_rewrite_markdown(
         .unwrap_or_else(|| article.summary.clone());
     let corpus = taxonomy_corpus(&title, &summary, &old_source.repos, &body);
     let topics = resolve_taxonomy_terms(model_topics, &[], &taxonomy.topics, &corpus, 2, 2, true);
-    let tags = resolve_taxonomy_terms(model_tags, &[], &taxonomy.tags, &corpus, 3, 5, false);
+    let tag_resolution = resolve_tags_with_tiers(model_tags, &[], github_topics, taxonomy, &corpus);
     let model_refs = strings_from_yaml(
         super::generate_article::yaml_get(
             super::generate_article::yaml_get(&fm, "source").unwrap_or(&serde_yaml::Value::Null),
@@ -130,7 +138,7 @@ pub fn normalize_rewrite_markdown(
         title,
         summary,
         topics,
-        tags,
+        tags: tag_resolution.tags,
         language: if super::generate_article::yaml_get(&fm, "language").and_then(|v| v.as_str())
             == Some("en")
         {
@@ -157,7 +165,23 @@ pub fn normalize_rewrite_markdown(
                 .unwrap_or_else(crate::store::db::now_iso),
         },
     };
-    yaml_document(&normalized, &body)
+    Ok(NormalizedRewriteMarkdown {
+        markdown: yaml_document(&normalized, &body)?,
+        new_terms: tag_resolution.new_terms,
+    })
+}
+
+pub fn normalize_rewrite_markdown(
+    output: &str,
+    article: &Article,
+    profile_id: &str,
+    taxonomy: &Taxonomy,
+    citations: &[crate::harness::HarnessCitation],
+) -> Result<String, HarnessError> {
+    Ok(
+        normalize_rewrite_markdown_detailed(output, article, profile_id, taxonomy, citations, &[])?
+            .markdown,
+    )
 }
 
 pub async fn execute(
@@ -187,7 +211,13 @@ pub async fn execute(
     };
     let taxonomy = taxonomy_summary(&ctx.root);
     let staging = prepare_staging(&ctx.root, &ctx.job.id)?;
-    let context = build_rewrite_context(
+    let source_repos = article
+        .source
+        .as_ref()
+        .map(|s| s.repos.clone())
+        .unwrap_or_default();
+    let github_topics = fetch_github_repo_topics(&source_repos, &ctx.cancellation).await;
+    let mut context = build_rewrite_context(
         &article,
         &payload.instruction,
         &notes,
@@ -196,12 +226,14 @@ pub async fn execute(
         payload.use_deepwiki,
         Some(payload.include_replies),
     );
+    if !github_topics.is_empty() {
+        context.push_str(&format!(
+            "\n\nGitHub 仓库 Topics：{}",
+            github_topics.join(", ")
+        ));
+    }
     let repos = if payload.use_deepwiki {
-        article
-            .source
-            .as_ref()
-            .map(|s| s.repos.clone())
-            .unwrap_or_default()
+        source_repos
     } else {
         vec![]
     };
@@ -222,21 +254,26 @@ pub async fn execute(
     if ctx.cancellation.is_cancelled() {
         return Err(HarnessError::cancelled());
     }
-    let markdown = normalize_rewrite_markdown(
+    let normalized = normalize_rewrite_markdown_detailed(
         &result.output_text,
         &article,
         &ctx.profile.id,
         &taxonomy,
         &result.citations,
+        &github_topics,
     )?;
-    fs::write(staging.join("index.md"), markdown).map_err(|e| io_err("写入暂存文章失败", e))?;
+    let new_terms = normalized.new_terms;
+    fs::write(staging.join("index.md"), normalized.markdown)
+        .map_err(|e| io_err("写入暂存文章失败", e))?;
     let state = ctx.state.clone();
     let root = ctx.root.clone();
     let staging_for_publish = staging.clone();
     let overwrite = article.slug.clone();
     let job_id = ctx.job.id.clone();
     let mark_resolved = payload.mark_notes_resolved;
+    let clear_notes = payload.clear_notes;
     let published_and_count = with_content_publish_lock(|| {
+        register_new_taxonomy_tags(&root, &new_terms)?;
         let published = publish_staged_article(
             &staging_for_publish,
             &root,
@@ -248,7 +285,14 @@ pub async fn execute(
         let content = load_content(&root);
         state.sync_search_index(&content.articles)?;
         let mut resolved_count = 0usize;
-        if mark_resolved {
+        let mut cleared_count = 0usize;
+        if clear_notes {
+            for note in &notes {
+                if state.delete_note(&note.id)? {
+                    cleared_count += 1;
+                }
+            }
+        } else if mark_resolved {
             for note in &notes {
                 if state
                     .update_note(&note.id, None, Some(NoteStatus::Resolved))?
@@ -258,10 +302,10 @@ pub async fn execute(
                 }
             }
         }
-        Ok((published, resolved_count))
+        Ok((published, resolved_count, cleared_count))
     })
     .map_err(domain_err)?;
-    let (published, resolved_count) = published_and_count;
+    let (published, resolved_count, cleared_count) = published_and_count;
     if let Some(path) = &published.backup_path {
         ctx.log("info", &format!("改写前版本已备份：{path}"));
     }
@@ -270,6 +314,6 @@ pub async fn execute(
         &format!("文章已改写发布：/articles/{}/", published.slug),
     );
     Ok(
-        json!({"slug": published.slug, "title": published.title, "backupPath": published.backup_path, "resolvedCount": resolved_count}),
+        json!({"slug": published.slug, "title": published.title, "backupPath": published.backup_path, "resolvedCount": resolved_count, "clearedCount": cleared_count}),
     )
 }
