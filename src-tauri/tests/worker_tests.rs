@@ -1002,3 +1002,14 @@ fn generated_tag_new_terms_are_auto_registered_without_duplicates() {
         0
     );
 }
+
+#[test]
+fn generate_article_summary_extracts_body_intro_instead_of_leaking_prompt() {
+    use knowledge_sea_lib::worker::generate_article::extract_intro_summary;
+
+    let leaked = Some("请深入分析所关联的 GitHub 仓库，写一篇面向开发者的「高密度可视化 + 可复现核心代码」源码导读。".to_string());
+    let body = "# 核心结论\n\n先给结论，再展开证据链。\n\n- **UI 是可寻址资源，而非工具返回值。** 宿主可在工具执行前预取模板。\n";
+    let summary = extract_intro_summary(leaked, body, "ext-apps");
+    assert!(!summary.contains("请深入分析所关联的 GitHub 仓库"));
+    assert!(summary.contains("UI 是可寻址资源，而非工具返回值。"));
+}

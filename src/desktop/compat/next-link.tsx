@@ -10,7 +10,7 @@ type LinkProps = Omit<AnchorHTMLAttributes<HTMLAnchorElement>, "href"> & {
 };
 
 const Link = forwardRef<HTMLAnchorElement, LinkProps>(function Link(
-  { href, replace, scroll: _scroll, prefetch = true, onClick, onMouseEnter, onFocus, target, download, ...props },
+  { href, replace, scroll: _scroll, prefetch = true, onClick, onMouseEnter, onPointerDown, onFocus, target, rel, download, ...props },
   ref,
 ) {
   const internalUrl = () => {
@@ -18,6 +18,7 @@ const Link = forwardRef<HTMLAnchorElement, LinkProps>(function Link(
     const url = new URL(href, window.location.href);
     return url.origin === window.location.origin ? url : null;
   };
+  const isExternalHttp = /^https?:\/\//i.test(href) && !internalUrl();
   const warm = () => {
     if (!prefetch) return;
     const url = internalUrl();
@@ -36,12 +37,17 @@ const Link = forwardRef<HTMLAnchorElement, LinkProps>(function Link(
     <a
       ref={ref}
       href={href}
-      target={target}
+      target={target ?? (isExternalHttp ? "_blank" : undefined)}
+      rel={rel ?? (isExternalHttp ? "noopener noreferrer" : undefined)}
       download={download}
       onClick={handleClick}
       onMouseEnter={(event) => {
         warm();
         onMouseEnter?.(event);
+      }}
+      onPointerDown={(event) => {
+        warm();
+        onPointerDown?.(event);
       }}
       onFocus={(event) => {
         warm();

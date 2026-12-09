@@ -546,6 +546,74 @@ pub struct NormalizedGeneratedMarkdown {
     pub new_terms: Vec<TaxonomyTerm>,
 }
 
+fn looks_like_generated_prompt(text: &str) -> bool {
+    let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    normalized.starts_with("请深入分析所关联的 GitHub 仓库")
+        || normalized.contains("高密度可视化 + 可复现核心代码")
+        || normalized.contains("写一篇面向开发者的")
+}
+
+fn strip_inline_markdown(line: &str) -> String {
+    let link_re = Regex::new(r"!?\[([^\]]*)\]\([^)]*\)").expect("link regex");
+    let code_re = Regex::new(r"`([^`]+)`").expect("code regex");
+    let prefix_re = Regex::new(r"^\s*(?:[-*+]\s+|\d+\.\s+|>\s?)").expect("prefix regex");
+    let step1 = link_re.replace_all(line, "$1");
+    let step2 = code_re.replace_all(&step1, "$1");
+    let step3 = prefix_re.replace(&step2, "");
+    step3
+        .replace(['*', '_', '~'], "")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+pub fn extract_intro_summary(raw_summary: Option<String>, body: &str, title: &str) -> String {
+    if let Some(summary) = raw_summary {
+        let cleaned = summary.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !cleaned.is_empty() && !looks_like_generated_prompt(&cleaned) {
+            return cleaned.chars().take(300).collect();
+        }
+    }
+    let mut in_fence = false;
+    let mut sentences = Vec::new();
+    for raw_line in body.lines() {
+        let line = raw_line.trim();
+        if line.starts_with("```") || line.starts_with("~~~") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence
+            || line.is_empty()
+            || line.starts_with('#')
+            || line.starts_with('|')
+            || (line.len() >= 3 && line.chars().all(|c| c == '-' || c == '*' || c == '_'))
+        {
+            continue;
+        }
+        let plain = strip_inline_markdown(line);
+        let char_len = plain.chars().count();
+        if char_len < 8 {
+            continue;
+        }
+        if (plain.starts_with("先给结论，")
+            || plain.starts_with("先给结论,")
+            || plain.starts_with("先给结论。"))
+            && char_len <= 24
+        {
+            continue;
+        }
+        sentences.push(plain);
+        if sentences.join(" ").chars().count() >= 140 {
+            break;
+        }
+    }
+    let derived = sentences.join(" ");
+    if !derived.is_empty() {
+        return derived.chars().take(180).collect();
+    }
+    title.trim().chars().take(180).collect()
+}
+
 pub fn normalize_generated_markdown_detailed(
     output: &str,
     payload: &GenerateArticlePayload,
@@ -560,21 +628,7 @@ pub fn normalize_generated_markdown_detailed(
     let model_topics =
         strings_from_yaml(yaml_get(&fm, "topics").unwrap_or(&serde_yaml::Value::Null));
     let model_tags = strings_from_yaml(yaml_get(&fm, "tags").unwrap_or(&serde_yaml::Value::Null));
-    let summary = nonempty_or_none(yaml_get(&fm, "summary"))
-        .map(|s| s.chars().take(300).collect())
-        .unwrap_or_else(|| {
-            let compressed = payload
-                .prompt
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ");
-            let fallback: String = compressed.chars().take(180).collect();
-            if fallback.is_empty() {
-                title.clone()
-            } else {
-                fallback
-            }
-        });
+    let summary = extract_intro_summary(nonempty_or_none(yaml_get(&fm, "summary")), &body, &title);
     let corpus = taxonomy_corpus(&title, &summary, &payload.repos, &body);
     let topics = resolve_taxonomy_terms(
         model_topics,

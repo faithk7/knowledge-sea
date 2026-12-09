@@ -7,6 +7,20 @@ import type { Job, Topic } from "../../lib/store/types";
 
 type Term = { id: string; label: string };
 
+function topicSummaryText(topic: Topic): string {
+  const prompt = topic.prompt.replace(/\s+/g, " ").trim();
+  const isDefaultPrompt = prompt.startsWith("请深入分析所关联的 GitHub 仓库")
+    || prompt.includes("高密度可视化 + 可复现核心代码");
+  if (!isDefaultPrompt && prompt) return prompt.length > 160 ? `${prompt.slice(0, 160)}…` : prompt;
+  if (Array.isArray(topic.repos) && topic.repos.length > 0) {
+    const names = topic.repos
+      .filter((repo) => typeof repo === "string" && repo.trim().length > 0)
+      .map((repo) => repo.replace(/^https?:\/\/github\.com\//i, "").replace(/\/+$/, ""));
+    if (names.length > 0) return `源码深度导读 · ${names.join("、")}`;
+  }
+  return "默认源码深度导读（架构图解 + 核心代码片段）";
+}
+
 export function ExploreView() {
   const local = process.env.NEXT_PUBLIC_LOCAL_SERVICE === "1";
   const [profiles, setProfiles] = useState<HarnessProfile[]>([]);
@@ -110,7 +124,7 @@ export function ExploreView() {
           const pending = pendingTopicId === topic.id;
           return <article className="card" key={topic.id}>
             <h3>{topic.title}</h3>
-            <p>{topic.prompt}</p>
+            <p className="topic-summary">{topicSummaryText(topic)}</p>
             <div className="meta">
               <span className={`status-badge ${topic.status}`}>{topic.status}</span>
               {job && <Link href={`/queue/?job=${job.id}`}>任务 {job.status}</Link>}

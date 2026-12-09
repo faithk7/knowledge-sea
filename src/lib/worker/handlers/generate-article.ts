@@ -243,6 +243,51 @@ export function registerNewTaxonomyTags(root: string, newTerms: TaxonomyTerm[]):
   return additions.length;
 }
 
+function looksLikeGeneratedPrompt(text: string): boolean {
+  const normalized = text.replace(/\s+/g, " ").trim();
+  return normalized.startsWith("请深入分析所关联的 GitHub 仓库")
+    || normalized.includes("高密度可视化 + 可复现核心代码")
+    || normalized.includes("写一篇面向开发者的");
+}
+
+function stripInlineMarkdown(line: string): string {
+  return line
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/[*_~]+/g, "")
+    .replace(/^\s*[-*+]\s+/, "")
+    .replace(/^\s*\d+\.\s+/, "")
+    .replace(/^\s*>\s?/, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function extractIntroSummary(rawSummary: unknown, body: string, title: string): string {
+  if (typeof rawSummary === "string") {
+    const cleaned = rawSummary.replace(/\s+/g, " ").trim();
+    if (cleaned && !looksLikeGeneratedPrompt(cleaned)) return cleaned.slice(0, 300);
+  }
+  let inFence = false;
+  const sentences: string[] = [];
+  for (const rawLine of body.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (line.startsWith("```") || line.startsWith("~~~")) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence || !line || line.startsWith("#") || line.startsWith("|") || /^[-*_]{3,}$/.test(line)) continue;
+    const plain = stripInlineMarkdown(line);
+    if (!plain || plain.length < 8) continue;
+    if (/^先给结论[，,。]/.test(plain) && plain.length <= 24) continue;
+    sentences.push(plain);
+    if (sentences.join(" ").length >= 140) break;
+  }
+  const derived = sentences.join(" ").trim();
+  if (derived) return derived.slice(0, 180);
+  return title.trim().slice(0, 180);
+}
+
 export function normalizeGeneratedMarkdownDetailed(
   output: string,
   payload: z.infer<typeof payloadSchema>,
@@ -265,7 +310,7 @@ export function normalizeGeneratedMarkdownDetailed(
   }
   const title = typeof fm.title === "string" && fm.title.trim() ? fm.title.trim() : payload.title;
   const strings = (value: unknown) => Array.isArray(value) ? value.filter((x): x is string => typeof x === "string") : [];
-  const summary = typeof fm.summary === "string" && fm.summary.trim() ? fm.summary.trim().slice(0, 300) : payload.prompt.replace(/\s+/g, " ").trim().slice(0, 180) || title;
+  const summary = extractIntroSummary(fm.summary, body, title);
   const corpus = taxonomyCorpus(title, summary, payload.repos, body);
   const topics = resolveTaxonomyTerms(strings(fm.topics), payload.suggestedTopics, taxonomy.topics, corpus, 2, 2, true);
   const tagResolution = resolveTagsWithTiers(strings(fm.tags), payload.suggestedTags, githubTopics, taxonomy, corpus);

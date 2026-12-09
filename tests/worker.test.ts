@@ -561,4 +561,17 @@ published_at: 2026-09-15
     expect(normalized).toContain("- typescript");
   });
 
+  it("extracts a clean body intro summary instead of leaking the generated prompt", () => {
+    const taxonomy = { topics: [{ id: "mcp", label: "MCP" }], tags: [] };
+    const leakedPrompt = "请深入分析所关联的 GitHub 仓库，写一篇面向开发者的「高密度可视化 + 可复现核心代码」源码导读。";
+    const normalized = normalizeGeneratedMarkdown(
+      `# 核心结论\n\n先给结论，再展开证据链。\n\n- **UI 是可寻址资源，而非工具返回值。** 工具通过 ui:// URI 指向模板资源。\n`,
+      { topicId: "t1", title: "modelcontextprotocol/ext-apps", prompt: leakedPrompt, repos: [], suggestedTopics: [], suggestedTags: [] },
+      "deep-research-default",
+      taxonomy,
+    );
+    expect(normalized).not.toContain("请深入分析所关联的 GitHub 仓库");
+    expect(normalized).toContain("UI 是可寻址资源，而非工具返回值。");
+  });
+
 });

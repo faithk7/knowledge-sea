@@ -816,4 +816,34 @@ describe("inline note editing and rewrite controls", () => {
     expect(panel.querySelector('p.error[role="alert"]')?.textContent).toBe("请求超时，请确认本地开发服务已重启并正常运行");
     expect([...panel.querySelectorAll<HTMLButtonElement>("button")].some((button) => button.textContent === "提交中…")).toBe(false);
   });
+
+  it("supports decoupled standalone quote + text notes without binding to article selection", async () => {
+    const { container, fetchMock } = await renderWorkbenchWithNote();
+    const quoteToggle = container.querySelector<HTMLButtonElement>(".composer-quote-toggle")!;
+    await act(async () => {
+      quoteToggle.click();
+      await flush();
+    });
+    const quoteInput = container.querySelector<HTMLTextAreaElement>("#new-note-quote")!;
+    const bodyInput = container.querySelector<HTMLTextAreaElement>("#new-note-body")!;
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+      setter.call(quoteInput, "外部参考原句：UI 是可寻址资源");
+      quoteInput.dispatchEvent(new Event("input", { bubbles: true }));
+      setter.call(bodyInput, "可以把这段对比放进架构章节");
+      bodyInput.dispatchEvent(new Event("input", { bubbles: true }));
+      await flush();
+    });
+    const saveBtn = container.querySelector<HTMLButtonElement>(".quick-add-actions button")!;
+    await act(async () => {
+      saveBtn.click();
+      await flush();
+    });
+    const notePost = fetchMock.mock.calls.find(([url, init]) => String(url).includes("/api/articles/article/notes/") && init?.method === "POST");
+    expect(notePost).toBeDefined();
+    const payload = JSON.parse(String(notePost?.[1]?.body)) as Record<string, unknown>;
+    expect(payload.quoteExact).toBe("外部参考原句：UI 是可寻址资源");
+    expect(payload.body).toBe("可以把这段对比放进架构章节");
+    expect(payload.blockId).toBeUndefined();
+  });
 });

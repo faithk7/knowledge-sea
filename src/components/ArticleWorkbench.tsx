@@ -347,6 +347,8 @@ export function ArticleWorkbench({ slug, html }: { slug: string; html: string })
   const [bubbleError, setBubbleError] = useState("");
   const [copied, setCopied] = useState(false);
   const [body, setBody] = useState("");
+  const [standaloneQuote, setStandaloneQuote] = useState("");
+  const [showQuoteInput, setShowQuoteInput] = useState(false);
   const [kind, setKind] = useState<"note" | "question">("note");
   const [error, setError] = useState("");
   const [status, setStatus] = useState("");
@@ -382,7 +384,16 @@ export function ArticleWorkbench({ slug, html }: { slug: string; html: string })
   const [rewriteError, setRewriteError] = useState("");
 
   useEffect(() => {
-    if (proseRef.current) return renderArticleDiagrams(proseRef.current);
+    const root = proseRef.current;
+    if (!root) return;
+    let cleanup: (() => void) | undefined;
+    const frame = requestAnimationFrame(() => {
+      if (proseRef.current === root) cleanup = renderArticleDiagrams(root);
+    });
+    return () => {
+      cancelAnimationFrame(frame);
+      cleanup?.();
+    };
   }, [html]);
 
   const load = useCallback(async () => {
@@ -753,13 +764,39 @@ export function ArticleWorkbench({ slug, html }: { slug: string; html: string })
     setRewriteMarks((current) => ({ ...current, [noteId]: true }));
   };
 
+  const parseFreeformQuoteAndText = (rawBody: string, explicitQuote: string): { quote?: string; text: string } => {
+    const trimmedQuote = explicitQuote.replace(/\s+/g, " ").trim();
+    if (trimmedQuote) return { quote: trimmedQuote.slice(0, 500), text: rawBody.trim() };
+    const lines = rawBody.split(/\r?\n/);
+    const quoted: string[] = [];
+    let index = 0;
+    while (index < lines.length && /^\s*>\s?/.test(lines[index] ?? "")) {
+      const cleaned = (lines[index] ?? "").replace(/^\s*>\s?/, "").trim();
+      if (cleaned) quoted.push(cleaned);
+      index += 1;
+    }
+    while (index < lines.length && !(lines[index] ?? "").trim()) index += 1;
+    const rest = lines.slice(index).join("\n").trim();
+    if (quoted.length > 0 && rest) {
+      return { quote: quoted.join(" ").slice(0, 500), text: rest };
+    }
+    return { text: rawBody.trim() };
+  };
+
   const submitNote = async () => {
-    if (!body.trim()) return;
+    const parsed = selection ? { text: body.trim() } : parseFreeformQuoteAndText(body, standaloneQuote);
+    const noteBody = parsed.text || (parsed.quote ? `引用：${parsed.quote.slice(0, 120)}` : "");
+    if (!noteBody) return;
     setBusy(true); setError(""); setStatus("");
     try {
-      const note = await postNote(kind, body, selection ?? {});
+      const anchor: SelectionState = selection
+        ? selection
+        : parsed.quote
+          ? { quoteExact: parsed.quote }
+          : {};
+      const note = await postNote(kind, noteBody, anchor);
       includeInRewrite(note.id);
-      setBody(""); setSelection(null);
+      setBody(""); setStandaloneQuote(""); setShowQuoteInput(false); setSelection(null);
       if (kind === "question") await ask(note.id);
       else await load();
       setStatus(kind === "question" ? "已保存问题，正在生成回答" : "已保存笔记");
@@ -1377,14 +1414,39 @@ export function ArticleWorkbench({ slug, html }: { slug: string; html: string })
                       <span>提问</span>
                     </label>
                   </div>
+                  {!selection?.text && (
+                    <button
+                      type="button"
+                      className={`linklike composer-quote-toggle${showQuoteInput || standaloneQuote ? " active" : ""}`}
+                      aria-expanded={showQuoteInput || Boolean(standaloneQuote)}
+                      onClick={() => {
+                        if (showQuoteInput && !standaloneQuote.trim()) setShowQuoteInput(false);
+                        else setShowQuoteInput((current) => !current);
+                      }}
+                    >
+                      {showQuoteInput || standaloneQuote ? "收起引用" : "+ 引用片段"}
+                    </button>
+                  )}
                 </div>
-                {selection?.text && (
+                {selection?.text ? (
                   <div className="selection-preview">
                     <blockquote>{selection.text.slice(0, 240)}</blockquote>
                     <div className="selection-preview-actions">
                       <button type="button" className="linklike" disabled={busy} onClick={() => void highlightSidebarSelection()}>划线保存</button>
                       <button type="button" className="linklike" onClick={() => { setSelection(null); setStatus("已清除选区"); }}>清除选区</button>
                     </div>
+                  </div>
+                ) : (showQuoteInput || standaloneQuote) && (
+                  <div className="standalone-quote-field">
+                    <label className="sr-only" htmlFor="new-note-quote">引用内容（可选，不绑定正文位置）</label>
+                    <textarea
+                      id="new-note-quote"
+                      className="note-quote-input"
+                      value={standaloneQuote}
+                      onChange={(e) => setStandaloneQuote(e.target.value)}
+                      rows={2}
+                      placeholder="粘贴或填写引用片段（可选，不绑定当前选区）…"
+                    />
                   </div>
                 )}
                 <label className="sr-only" htmlFor="new-note-body">{kind === "question" ? "输入问题" : "输入笔记"}</label>
@@ -1400,18 +1462,18 @@ export function ArticleWorkbench({ slug, html }: { slug: string; html: string })
                     }
                   }}
                   rows={2}
-                  placeholder={kind === "question" ? "向文章与关联仓库提问…" : "记录想法…"}
+                  placeholder={kind === "question" ? "向文章与关联仓库提问…" : "自由记录想法…（也可用 `> 引用` + 换行正文）"}
                   aria-describedby="note-composer-hint"
                 />
                 <div className="quick-add-actions">
                   <small id="note-composer-hint" className="hint">Ctrl/Cmd + Enter</small>
-                  <button type="button" disabled={busy || !body.trim()} aria-busy={busy} onClick={() => void submitNote()}>{busy ? "提交中…" : kind === "question" ? "提问" : "保存"}</button>
+                  <button type="button" disabled={busy || (!body.trim() && !standaloneQuote.trim())} aria-busy={busy} onClick={() => void submitNote()}>{busy ? "提交中…" : kind === "question" ? "提问" : "保存"}</button>
                 </div>
                 {error && !editingNoteId && <p className="error" role="alert">{error}</p>}
               </section>
 
               <section className="note-list" aria-label="全部笔记">
-                {notes.length === 0 ? <p className="hint empty-notes">还没有笔记。选中正文文字即可创建锚定笔记或提问。</p> : notes.map((note) => {
+                {notes.length === 0 ? <p className="hint empty-notes">还没有笔记。可直接记自由笔记（支持引用 + 文本），或选中正文划线提问。</p> : notes.map((note) => {
                   const displayBody = noteDisplayBody(note);
                   const editing = editingNoteId === note.id;
                   const mutationBusy = noteMutationId === note.id || editingBusyId === note.id;

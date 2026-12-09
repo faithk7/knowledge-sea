@@ -1,32 +1,25 @@
-import Link from "next/link";
 import { useEffect, useState } from "react";
-import { ArticleCard } from "../../components/ArticleCard";
+import { SearchView } from "../../app/search/SearchView";
 import { ARTICLE_DELETED_EVENT } from "../../components/DeleteArticleButton";
-import { SearchForm } from "../../components/SearchForm";
-import { featured } from "../../lib/recommend";
 import { fetchArticles, fetchTaxonomy, getCachedArticlesAndTaxonomy, removeArticleFromApiCache, useApi } from "../api";
 
-const LATEST_LIMIT = 10;
-
 export function HomePage() {
-  const [deletedSlugs, setDeletedSlugs] = useState<ReadonlySet<string>>(() => new Set());
   const { data, error, loading } = useApi(async (signal) => {
     const [articles, taxonomy] = await Promise.all([fetchArticles(signal), fetchTaxonomy(signal)]);
     return { articles, taxonomy };
   }, [], { initialData: getCachedArticlesAndTaxonomy });
+  const [deletedSlugs, setDeletedSlugs] = useState<string[]>([]);
 
   useEffect(() => {
     document.title = "KS";
+  }, []);
+
+  useEffect(() => {
     const onDeleted = (event: Event) => {
       const slug = (event as CustomEvent<{ slug?: unknown }>).detail?.slug;
-      if (typeof slug !== "string") return;
+      if (typeof slug !== "string" || !slug) return;
       removeArticleFromApiCache(slug);
-      setDeletedSlugs((current) => {
-        if (current.has(slug)) return current;
-        const next = new Set(current);
-        next.add(slug);
-        return next;
-      });
+      setDeletedSlugs((current) => current.includes(slug) ? current : [...current, slug]);
     };
     window.addEventListener(ARTICLE_DELETED_EVENT, onDeleted);
     return () => window.removeEventListener(ARTICLE_DELETED_EVENT, onDeleted);
@@ -36,44 +29,22 @@ export function HomePage() {
   if (error && !data) return <p className="error" role="alert">{error.message}</p>;
   if (!data) return null;
 
-  const index = data.articles.articles.filter((article) => !deletedSlugs.has(article.slug));
-  const labels = Object.fromEntries([...data.taxonomy.topics, ...data.taxonomy.tags].map((term) => [term.id, term.label]));
-  const picks = featured(index);
-  const picked = new Set(picks.map((article) => article.slug));
-  const latest = index.filter((article) => !picked.has(article.slug)).slice(0, LATEST_LIMIT);
+  const deleted = new Set(deletedSlugs);
+  const index = data.articles.articles.filter((article) => !deleted.has(article.slug));
+  const used = (key: "topics" | "tags") => new Set(index.flatMap((article) => article[key]));
+  const usedTopics = used("topics");
+  const usedTags = used("tags");
 
   return (
     <>
-      <h1><span className="title-line">围绕开源软件与<span className="nowrap">编程</span> Agent</span><span className="title-line">的精选阅读</span></h1>
-      <SearchForm />
-      <p>
-        <Link href="/search/">按主题和标签筛选，或浏览全部文章</Link>
-      </p>
-
-      {index.length === 0 ? (
-        <p>暂时还没有已发布的文章。</p>
-      ) : (
-        <>
-          <section aria-labelledby="featured">
-            <h2 id="featured">精选</h2>
-            <div className="list">
-              {picks.map((article) => (
-                <ArticleCard key={article.slug} article={article} labels={labels} />
-              ))}
-            </div>
-          </section>
-          {latest.length > 0 && (
-            <section aria-labelledby="latest">
-              <h2 id="latest">最新文章</h2>
-              <div className="list">
-                {latest.map((article) => (
-                  <ArticleCard key={article.slug} article={article} labels={labels} />
-                ))}
-              </div>
-            </section>
-          )}
-        </>
-      )}
+      <h1 className="home-title">围绕开源软件与<span className="nowrap">编程</span> Agent 的精选阅读</h1>
+      <SearchView
+        index={index}
+        topics={data.taxonomy.topics.filter((term) => usedTopics.has(term.id))}
+        tags={data.taxonomy.tags.filter((term) => usedTags.has(term.id))}
+        basePath="/"
+        showFeaturedWhenUnfiltered
+      />
     </>
   );
 }

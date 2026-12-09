@@ -5,7 +5,7 @@ import { ArticleWorkbench } from "../../components/ArticleWorkbench";
 import { DeleteArticleButton } from "../../components/DeleteArticleButton";
 import { StarButton } from "../../components/StarButton";
 import { formatDate } from "../../lib/format";
-import { fetchArticle, fetchTaxonomy, getCached, useApi, type ArticleResponse, type TaxonomyResponse } from "../api";
+import { fetchArticle, fetchTaxonomy, getCached, getCachedMetaBySlug, useApi, type ArticleResponse, type TaxonomyResponse } from "../api";
 import { navigate } from "../router";
 
 export function ArticlePage({ slug }: { slug: string }) {
@@ -21,23 +21,68 @@ export function ArticlePage({ slug }: { slug: string }) {
   });
 
   const response = data?.articleResponse;
+  const cachedMeta = !data ? getCachedMetaBySlug(slug) : undefined;
+  const cachedTaxonomy = !data ? getCached<TaxonomyResponse>("/api/taxonomy/") : undefined;
 
   useEffect(() => {
-    if (!response) return;
+    if (!response) {
+      if (cachedMeta) document.title = `${cachedMeta.title} · KS`;
+      return;
+    }
     if ("redirect" in response) {
       document.title = "页面已移动 · KS";
       navigate(`/articles/${response.redirect.to}/`, { replace: true });
       return;
     }
     document.title = `${response.article.title} · KS`;
-  }, [response]);
+  }, [response, cachedMeta]);
+
+  if (!data && cachedMeta && !error) {
+    const previewLabels = Object.fromEntries(
+      [...(cachedTaxonomy?.topics ?? []), ...(cachedTaxonomy?.tags ?? [])].map((term) => [term.id, term.label]),
+    );
+    return (
+      <article lang={cachedMeta.language === "zh" ? "zh-CN" : "en"}>
+        <header>
+          <h1>{cachedMeta.title}</h1>
+          <p className="summary">{cachedMeta.summary}</p>
+          <p className="meta">
+            <time dateTime={cachedMeta.publishedAt}>发布于 {formatDate(cachedMeta.publishedAt)}</time>
+            {cachedMeta.updatedAt && (
+              <>
+                {" · "}
+                <time dateTime={cachedMeta.updatedAt}>更新于 {formatDate(cachedMeta.updatedAt)}</time>
+              </>
+            )}
+          </p>
+          <ul className="chips" aria-label="主题与标签">
+            {[
+              ...cachedMeta.topics.map((id) => ["topic", id] as const),
+              ...cachedMeta.tags.map((id) => ["tag", id] as const),
+            ].map(([param, id]) => (
+              <li key={`${param}:${id}`}>
+                <Link href={`/?${param}=${encodeURIComponent(id)}`}>{previewLabels[id] ?? id}</Link>
+              </li>
+            ))}
+          </ul>
+        </header>
+        {loading && (
+          <div className="article-body-skeleton" role="status" aria-label="正在加载正文">
+            <span className="skeleton-line wide" />
+            <span className="skeleton-line" />
+            <span className="skeleton-line short" />
+          </div>
+        )}
+      </article>
+    );
+  }
 
   if (loading && !data) return <p role="status">加载中…</p>;
   if (error && !data) {
     return (
       <div className="empty-state">
         <h1>找不到这篇文章</h1>
-        <p>{error.message}。<Link href="/search/">浏览全部文章</Link></p>
+        <p>{error.message}。<Link href="/">浏览全部文章</Link></p>
       </div>
     );
   }
@@ -73,10 +118,10 @@ export function ArticlePage({ slug }: { slug: string }) {
           </p>
           <p className="meta">
             来源：{article.source?.origin === "generated" ? `AI 生成（${article.source.profile ?? "未知 Profile"}）` : "手动编写"}
-            {article.source?.repos?.length ? <> · 仓库：{article.source.repos.map((repo) => <a key={repo} href={repo}>{repo.replace(/^https?:\/\//, "")}</a>)}</> : null}
+            {article.source?.repos?.length ? <> · 仓库：{article.source.repos.map((repo) => <a key={repo} href={repo} target="_blank" rel="noopener noreferrer">{repo.replace(/^https?:\/\//, "")}</a>)}</> : null}
             {article.source?.references?.length ? <> · 参考来源 {article.source.references.length} 个</> : null}
             {" · "}<StarButton slug={article.slug} initial={starred} />
-            {" · "}<DeleteArticleButton slug={article.slug} title={article.title} redirectTo="/search/" />
+            {" · "}<DeleteArticleButton slug={article.slug} title={article.title} redirectTo="/" />
           </p>
           <ul className="chips" aria-label="主题与标签">
             {[
@@ -84,7 +129,7 @@ export function ArticlePage({ slug }: { slug: string }) {
               ...article.tags.map((id) => ["tag", id] as const),
             ].map(([param, id]) => (
               <li key={`${param}:${id}`}>
-                <Link href={`/search/?${param}=${encodeURIComponent(id)}`}>{labels[id] ?? id}</Link>
+                <Link href={`/?${param}=${encodeURIComponent(id)}`}>{labels[id] ?? id}</Link>
               </li>
             ))}
           </ul>

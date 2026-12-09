@@ -5,8 +5,6 @@ import { usePathname } from "next/navigation";
 
 const items = [
   { href: "/", label: "首页" },
-  { href: "/search/", label: "文章库" },
-  { href: "/explore/", label: "探索" },
   { href: "/queue/", label: "队列" },
 ];
 
@@ -19,8 +17,8 @@ export function SiteNav() {
       {items.map(({ href, label }) => {
         const normalized = href.length > 1 ? href.replace(/\/+$/, "") : href;
         const active = normalized === "/"
-          ? current === "/"
-          : current === normalized || current.startsWith(`${normalized}/`) || (normalized === "/search" && current.startsWith("/articles/"));
+          ? current === "/" || current === "/search" || current.startsWith("/articles/")
+          : current === normalized || current.startsWith(`${normalized}/`) || current === "/explore" || current.startsWith("/explore/");
         return (
           <Link key={href} href={href} aria-current={active ? "page" : undefined}>
             {label}

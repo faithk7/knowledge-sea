@@ -138,6 +138,11 @@ export function getCachedArticlesAndTaxonomy() {
   return articles && taxonomy ? { articles, taxonomy } : undefined;
 }
 
+export function getCachedMetaBySlug(slug: string): ArticleMeta | undefined {
+  const articles = getCached<ArticlesResponse>("/api/articles/");
+  return articles?.articles.find((item) => item.slug === slug);
+}
+
 export function prefetchRoute(href: string): void {
   let pathname = href;
   try {

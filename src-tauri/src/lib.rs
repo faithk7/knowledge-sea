@@ -21,6 +21,40 @@ struct DesktopServices {
     worker: Mutex<Option<worker::WorkerHandle>>,
 }
 
+fn is_local_webview_url(url: &tauri::Url, local_port: u16) -> bool {
+    let scheme = url.scheme();
+    if matches!(scheme, "about" | "data" | "blob") {
+        return true;
+    }
+    matches!(scheme, "http" | "https")
+        && matches!(url.host_str(), Some("127.0.0.1" | "localhost"))
+        && url.port_or_known_default() == Some(local_port)
+}
+
+fn open_in_external_browser(url: &str) {
+    #[cfg(target_os = "macos")]
+    let mut cmd = {
+        let mut c = std::process::Command::new("open");
+        c.arg(url);
+        c
+    };
+    #[cfg(target_os = "linux")]
+    let mut cmd = {
+        let mut c = std::process::Command::new("xdg-open");
+        c.arg(url);
+        c
+    };
+    #[cfg(target_os = "windows")]
+    let mut cmd = {
+        let mut c = std::process::Command::new("cmd");
+        c.args(["/C", "start", "", url]);
+        c
+    };
+    if let Err(error) = cmd.spawn() {
+        tracing::warn!(url = %url, error = %error, "failed to open external url in system browser");
+    }
+}
+
 fn headless_requested() -> bool {
     std::env::var("KNOWLEDGE_SEA_HEADLESS").ok().as_deref() == Some("1")
         || std::env::args().any(|arg| arg == "--headless")
@@ -99,6 +133,7 @@ pub fn run() {
                 let server_handle = server::start_server(startup_state, startup_shutdown).await?;
                 Ok::<_, crate::domain::DomainError>((worker_handle, server_handle))
             })?;
+            let local_port = server_handle.addr.port();
             let url = format!("http://{}", server_handle.addr);
             app.manage(DesktopServices {
                 shutdown,
@@ -113,6 +148,21 @@ pub fn run() {
             .title("KS")
             .inner_size(1200.0, 820.0)
             .min_inner_size(760.0, 520.0)
+            .on_navigation(move |nav_url| {
+                if is_local_webview_url(nav_url, local_port) {
+                    return true;
+                }
+                if matches!(nav_url.scheme(), "http" | "https" | "mailto") {
+                    open_in_external_browser(nav_url.as_str());
+                }
+                false
+            })
+            .on_new_window(move |nav_url, _features| {
+                if matches!(nav_url.scheme(), "http" | "https" | "mailto") {
+                    open_in_external_browser(nav_url.as_str());
+                }
+                tauri::webview::NewWindowResponse::Deny
+            })
             .build()?;
             tracing::info!(url = %url, "desktop shell started");
             Ok(())

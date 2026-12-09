@@ -31,7 +31,7 @@ export function ArticleCard({
           <ul className="chips" aria-label="主题与标签">
             {terms.map((t) => (
               <li key={`${t.param}:${t.id}`}>
-                <Link href={`/search/?${t.param}=${encodeURIComponent(t.id)}`}>
+                <Link href={`/?${t.param}=${encodeURIComponent(t.id)}`}>
                   {labels[t.id] ?? t.id}
                 </Link>
               </li>
