@@ -236,11 +236,19 @@ fn article_prompt_contains_visualization_and_code_requirements() {
     let taxonomy = knowledge_sea_lib::domain::Taxonomy::default();
     let article = knowledge_sea_lib::harness::prompts::article_system_prompt(&taxonomy);
     assert!(article.contains("Mermaid"));
+    assert!(article.contains("单张图节点 ≤ 8 个"));
+    assert!(article.contains("优先 `flowchart TD`（纵向）"));
+    assert!(article.contains("节点文案 ≤ 12 个汉字"));
+    assert!(article.contains("分支标签 ≤ 6 个字"));
+    assert!(article.contains("同一个判断节点不要挂 5 个以上分支"));
+    assert!(article.contains("状态矩阵表"));
+    assert!(article.contains("材料未说明"));
     assert!(article.contains("代码片段"));
     assert!(article.contains("机制：名称"));
     let rewrite = knowledge_sea_lib::harness::prompts::rewrite_system_prompt(&taxonomy);
     assert!(rewrite.contains("改写专用规则"));
     assert!(rewrite.contains("严格保留原文章的 slug"));
+    assert!(rewrite.contains("单张图节点 ≤ 8 个"));
 }
 
 #[test]

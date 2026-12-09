@@ -44,7 +44,8 @@ class MockAdapter implements HarnessAdapter {
           citations: [],
         };
       }
-      expect(req.systemPrompt).toContain("尽量少于 12 个节点");
+      expect(req.systemPrompt).toContain("单张图节点 ≤ 8 个");
+      expect(req.systemPrompt).toContain("优先 `flowchart TD`（纵向）");
       expect(req.systemPrompt).toContain("3–5 张 Mermaid sequenceDiagram");
       expect(req.systemPrompt).toContain("逐节检查图解覆盖");
       expect(req.articleTitle).toBe("org/repo");

@@ -211,6 +211,11 @@ describe("rewrite prompt", () => {
   it("reuses visualization and reproducible-code standards while requiring note and Q&A synthesis", () => {
     const prompt = rewriteSystemPrompt({ topics: [{ id: "agents", label: "Agent" }], tags: [] });
     expect(prompt).toContain("以可视化为主、避免大段纯文字堆砌");
+    expect(prompt).toContain("单张图节点 ≤ 8 个");
+    expect(prompt).toContain("优先 `flowchart TD`（纵向）");
+    expect(prompt).toContain("节点文案 ≤ 12 个汉字");
+    expect(prompt).toContain("分支标签 ≤ 6 个字");
+    expect(prompt).toContain("同一个判断节点不要挂 5 个以上分支");
     expect(prompt).toContain("stateDiagram-v2");
     expect(prompt).toContain("可视化配可复现的核心代码片段");
     expect(prompt).toContain("8–30 行");
@@ -522,7 +527,14 @@ process.stdin.on("end", () => setTimeout(() => {
       tags: [{ id: "workflow", label: "工作流" }],
     });
     expect(prompt).toContain("以可视化为主、避免大段纯文字堆砌");
+    expect(prompt).toContain("单张图节点 ≤ 8 个");
+    expect(prompt).toContain("优先 `flowchart TD`（纵向）");
+    expect(prompt).toContain("节点文案 ≤ 12 个汉字");
+    expect(prompt).toContain("分支标签 ≤ 6 个字");
+    expect(prompt).toContain("同一个判断节点不要挂 5 个以上分支");
     expect(prompt).toContain("stateDiagram-v2");
+    expect(prompt).toContain("状态矩阵表");
+    expect(prompt).toContain("材料未说明");
     expect(prompt).toContain("可视化配可复现的核心代码片段");
     expect(prompt).toContain("8–30 行");
     expect(prompt).toContain("严禁虚构不存在的 API");
