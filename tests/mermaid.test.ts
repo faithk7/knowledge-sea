@@ -127,13 +127,16 @@ describe("prepareMermaid", () => {
     }
   });
 
-  it("keeps the renderer frame measurable and lets wide diagrams scroll instead of squeezing them", () => {
+  it("keeps the renderer frame measurable in-viewport (avoiding cross-origin throttling) and lets wide diagrams scroll", () => {
     const css = readFileSync("src/app/globals.css", "utf8");
     const frameRule = /\.diagram-renderer\s*\{([^}]+)\}/.exec(css)?.[1] ?? "";
     expect(frameRule).toContain("width: 960px");
     expect(frameRule).toContain("height: 600px");
     expect(frameRule).not.toContain("height: 0");
-    expect(frameRule).toContain("left: -10000px");
+    expect(frameRule).toContain("left: 0");
+    expect(frameRule).toContain("opacity: 0");
+    expect(frameRule).toContain("z-index: -1");
+    expect(frameRule).not.toContain("left: -10000px");
     expect(frameRule).not.toContain("visibility: hidden");
     const imageRule = /\.prose \.article-diagram\s*\{([^}]+)\}/.exec(css)?.[1] ?? "";
     expect(imageRule).toContain("max-width: none");

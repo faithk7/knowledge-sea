@@ -659,7 +659,7 @@ article > header .chips { margin-top: .85rem; }
   padding: .45rem;
   border-radius: 8px;
 }
-.diagram-renderer { position: fixed; left: -10000px; top: 0; width: 960px; height: 600px; pointer-events: none; border: 0; }
+.diagram-renderer { position: fixed; top: 0; left: 0; z-index: -1; width: 960px; height: 600px; opacity: 0; pointer-events: none; border: 0; }
 .prose blockquote {
   margin: 1.55rem 0;
   padding: .85rem 1.05rem;

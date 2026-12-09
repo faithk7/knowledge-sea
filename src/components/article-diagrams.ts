@@ -47,6 +47,7 @@ export function renderArticleDiagrams(root: HTMLElement) {
   let frame: HTMLIFrameElement | undefined;
 
   const rendered = new Map<HTMLElement, HTMLImageElement>();
+  const renderedBatch = new Map<HTMLElement, number>();
   let disposed = false;
   let frameReady = false;
   let renderId = 0;
@@ -59,6 +60,7 @@ export function renderArticleDiagrams(root: HTMLElement) {
       image.remove();
     }
     rendered.clear();
+    renderedBatch.clear();
   };
 
   const createFrame = () => {
@@ -87,36 +89,48 @@ export function renderArticleDiagrams(root: HTMLElement) {
     }, "*");
   };
 
+  const applyDiagram = async (index: number, svg: unknown, batch: number) => {
+    const entry = blocks[index];
+    if (!entry || typeof svg !== "string") return;
+    const { code, title } = entry;
+    if (renderedBatch.get(code) === batch) return;
+    const image = document.createElement("img");
+    image.className = "article-diagram";
+    image.alt = title ? `${title}（Mermaid 图示）` : "Mermaid 图示";
+    image.src = `data:image/svg+xml,${encodeURIComponent(svg)}`;
+    try {
+      await image.decode();
+    } catch {
+      return;
+    }
+    if (disposed || batch !== renderId || !frame?.isConnected || !code.isConnected) return;
+    const previous = rendered.get(code);
+    if (previous) previous.replaceWith(image);
+    else code.after(image);
+    rendered.set(code, image);
+    renderedBatch.set(code, batch);
+    code.hidden = true;
+    const pre = code.parentElement!;
+    if (pre.scrollWidth > pre.clientWidth) pre.tabIndex = 0;
+  };
+
   const receive = async (event: MessageEvent) => {
     if (!frame || event.source !== frame.contentWindow || event.origin !== "null") return;
-    const data = event.data as { type?: unknown; renderId?: unknown; diagrams?: unknown };
+    const data = event.data as { type?: unknown; renderId?: unknown; index?: unknown; svg?: unknown; diagrams?: unknown };
     if (data.type === "mermaid-renderer-ready") {
       frameReady = true;
       postRender();
       return;
     }
-    if (data.renderId !== renderId || !Array.isArray(data.diagrams)) return;
+    if (data.renderId !== renderId) return;
     const batch = renderId;
-    for (const [index, { code, title }] of blocks.entries()) {
-      const svg: unknown = data.diagrams[index];
-      if (typeof svg !== "string") continue;
-      const image = document.createElement("img");
-      image.className = "article-diagram";
-      image.alt = title ? `${title}（Mermaid 图示）` : "Mermaid 图示";
-      image.src = `data:image/svg+xml,${encodeURIComponent(svg)}`;
-      try {
-        await image.decode();
-      } catch {
-        continue;
-      }
-      if (disposed || batch !== renderId || !frame.isConnected || !code.isConnected) return;
-      const previous = rendered.get(code);
-      if (previous) previous.replaceWith(image);
-      else code.after(image);
-      rendered.set(code, image);
-      code.hidden = true;
-      const pre = code.parentElement!;
-      if (pre.scrollWidth > pre.clientWidth) pre.tabIndex = 0;
+    if (data.type === "mermaid-diagram" && typeof data.index === "number") {
+      await applyDiagram(data.index, data.svg, batch);
+      return;
+    }
+    if (!Array.isArray(data.diagrams)) return;
+    for (const [index, svg] of data.diagrams.entries()) {
+      await applyDiagram(index, svg, batch);
     }
   };
 

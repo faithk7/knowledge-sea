@@ -161,7 +161,11 @@ if (typeof window !== "undefined") {
           try {
             const prepared = withSemanticClassDefs(source, theme);
             const { svg } = await mermaid.render(`article-diagram-${renderId ?? 0}-${index}`, prepared);
-            diagrams.push(decorateSvg(svg, source, theme));
+            const decorated = decorateSvg(svg, source, theme);
+            diagrams.push(decorated);
+            if (token === renderToken) {
+              window.parent.postMessage({ type: "mermaid-diagram", renderId, index, svg: decorated }, "*");
+            }
           } catch {
             diagrams.push(null);
           }
