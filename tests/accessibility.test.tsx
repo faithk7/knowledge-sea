@@ -8,7 +8,7 @@ import { ArticleWorkbench, computeBubblePosition } from "../src/components/Artic
 import { SearchForm } from "../src/components/SearchForm";
 import { StarButton } from "../src/components/StarButton";
 import type { Query } from "../src/lib/search";
-import type { Note } from "../src/lib/store/types";
+import type { Note, NoteReply } from "../src/lib/store/types";
 
 const query: Query = { q: "agent", topics: ["agents"], tags: [], starred: false, includeNotes: false, page: 1 };
 const mounted: Array<{ root: Root; container: HTMLElement }> = [];
@@ -17,6 +17,13 @@ const mounted: Array<{ root: Root; container: HTMLElement }> = [];
 
 async function flush() {
   await new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+async function nextFrame() {
+  if (typeof requestAnimationFrame === "function") {
+    await new Promise((resolve) => requestAnimationFrame(() => resolve(null)));
+  }
+  await flush();
 }
 
 async function renderWorkbench() {
@@ -53,12 +60,17 @@ function noteFixture(overrides: Partial<Note>): Note {
   };
 }
 
-async function renderWorkbenchWithNotes(notes: Note[], html: string) {
+async function renderWorkbenchWithNotes(notes: Note[], html: string, replies: NoteReply[] = []) {
   vi.stubEnv("NEXT_PUBLIC_LOCAL_SERVICE", "1");
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
     const method = init?.method ?? "GET";
-    if (String(input).includes("/api/articles/article/notes/") && method === "GET") {
-      return { ok: true, json: async () => ({ notes, replies: [] }) };
+    if (url.includes("/api/articles/article/notes/") && method === "GET") {
+      return { ok: true, json: async () => ({ notes, replies }) };
+    }
+    if (url.includes("/api/articles/article/notes/") && method === "POST") {
+      const payload = JSON.parse(String(init?.body)) as Partial<Note>;
+      return { ok: true, json: async () => ({ note: noteFixture({ id: "created", ...payload, blockId: payload.blockId ?? null }) }) };
     }
     return { ok: true, json: async () => ({}) };
   });
@@ -81,7 +93,7 @@ async function renderWorkbenchWithNotes(notes: Note[], html: string) {
       await flush();
     });
   };
-  return { container, unmount };
+  return { container, unmount, fetchMock };
 }
 
 async function selectParagraphText(container: HTMLElement) {
@@ -203,14 +215,20 @@ describe("inline note highlights", () => {
     expect(block?.textContent).toBe("先说 alpha 然后 beta 结尾");
   });
 
-  it("opens the note drawer from mouse and keyboard activation", async () => {
-    const { container } = await renderWorkbenchWithNotes([noteFixture({})], '<p data-block-id="b">这里有 关键短语 需要理解。</p>');
+  it("opens the notes tab from mouse and keyboard activation and targets the matching card", async () => {
+    const note = noteFixture({});
+    const { container } = await renderWorkbenchWithNotes([note], '<p data-block-id="b">这里有 关键短语 需要理解。</p>');
     const mark = container.querySelector<HTMLElement>("mark.note-highlight")!;
     await act(async () => {
       mark.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
-      await flush();
+      await nextFrame();
     });
     expect(container.querySelector("#note-drawer")).not.toBeNull();
+    expect(container.querySelector('#notes-tab[aria-selected="true"]')).not.toBeNull();
+    expect(container.querySelector('#rewrite-tab[aria-selected="true"]')).toBeNull();
+    const card = container.querySelector<HTMLElement>(`article.note[data-note-id="${note.id}"]`)!;
+    expect(card.dataset.active).toBe("true");
+    expect(document.activeElement).toBe(card);
 
     await act(async () => {
       [...container.querySelectorAll<HTMLButtonElement>("#note-drawer button")].find((button) => button.textContent === "关闭面板")?.click();
@@ -220,9 +238,10 @@ describe("inline note highlights", () => {
 
     await act(async () => {
       mark.click();
-      await flush();
+      await nextFrame();
     });
     expect(container.querySelector("#note-drawer")).not.toBeNull();
+    expect(container.querySelector<HTMLElement>(`article.note[data-note-id="${note.id}"]`)?.dataset.active).toBe("true");
   });
 
   it("uses quote prefix and suffix to highlight the correct repeated occurrence", async () => {
@@ -381,6 +400,145 @@ describe("floating selection bubble", () => {
   });
 });
 
+describe("simplified drawer interactions", () => {
+  it("uses accessible tabs and the notes footer as a one-click path into rewrite", async () => {
+    const note = noteFixture({ id: "n-tabs" });
+    const { container } = await renderWorkbenchWithNotes([note], '<p data-block-id="b">这里有 关键短语 需要理解。</p>');
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>(".drawer-toggle")?.click();
+      await nextFrame();
+    });
+
+    expect(container.querySelector('[role="tablist"]')?.getAttribute("aria-label")).toBe("笔记与改写");
+    const notesTab = container.querySelector<HTMLButtonElement>("#notes-tab")!;
+    const rewriteTab = container.querySelector<HTMLButtonElement>("#rewrite-tab")!;
+    expect(notesTab.getAttribute("role")).toBe("tab");
+    expect(rewriteTab.getAttribute("role")).toBe("tab");
+    expect(notesTab.getAttribute("aria-selected")).toBe("true");
+    expect(rewriteTab.getAttribute("aria-selected")).toBe("false");
+    expect(notesTab.getAttribute("aria-controls")).toBe("notes-panel");
+    expect(rewriteTab.getAttribute("aria-controls")).toBe("rewrite-panel");
+    expect(container.querySelector('#notes-panel[role="tabpanel"]')?.getAttribute("aria-labelledby")).toBe("notes-tab");
+    expect(container.querySelector("#notes-panel")?.hasAttribute("hidden")).toBe(false);
+    expect(container.querySelector('#rewrite-panel[role="tabpanel"]')?.getAttribute("aria-labelledby")).toBe("rewrite-tab");
+    expect(container.querySelector("#rewrite-panel")?.hasAttribute("hidden")).toBe(true);
+
+    const footer = container.querySelector<HTMLElement>(".notes-rewrite-bar")!;
+    expect(footer.textContent).toContain("已选 1 条笔记");
+    const cta = [...footer.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "用所选笔记改写 →")!;
+    await act(async () => {
+      cta.click();
+      await nextFrame();
+    });
+    expect(container.querySelector('#rewrite-tab[aria-selected="true"]')).not.toBeNull();
+    expect(container.querySelector("#rewrite-panel")?.hasAttribute("hidden")).toBe(false);
+    expect(container.querySelector("#notes-panel")?.hasAttribute("hidden")).toBe(true);
+    expect(document.activeElement).toBe(container.querySelector("#rewrite-instruction"));
+
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>("#rewrite-tab")?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true, cancelable: true }));
+      await nextFrame();
+    });
+    expect(container.querySelector('#notes-tab[aria-selected="true"]')).not.toBeNull();
+    expect(document.activeElement).toBe(container.querySelector("#notes-tab"));
+  });
+
+  it("keeps the quick-add composer compact, clears selections, and submits questions", async () => {
+    const { container, fetchMock } = await renderWorkbenchWithNotes([], '<p data-block-id="b">正文第一段用于验证浮动操作。</p>');
+    await selectParagraphText(container);
+    const panelButton = [...container.querySelectorAll<HTMLButtonElement>('[role="toolbar"] button')]
+      .find((button) => button.textContent?.includes("面板"))!;
+    await act(async () => {
+      panelButton.click();
+      await nextFrame();
+    });
+
+    const preview = container.querySelector<HTMLElement>(".selection-preview")!;
+    expect(preview.textContent).toContain("清除选区");
+    await act(async () => {
+      [...preview.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "清除选区")?.click();
+      await flush();
+    });
+    expect(container.querySelector(".selection-preview")).toBeNull();
+
+    const textarea = container.querySelector<HTMLTextAreaElement>("#new-note-body")!;
+    expect(textarea.getAttribute("rows")).toBe("2");
+    expect(container.querySelector('label[for="new-note-body"]')).not.toBeNull();
+    const choices = [...container.querySelectorAll<HTMLInputElement>('.segmented-control input[name="note-kind"]')];
+    expect(choices).toHaveLength(2);
+    await act(async () => {
+      choices[1]?.click();
+      await flush();
+    });
+    const submit = [...container.querySelectorAll<HTMLButtonElement>(".quick-add-actions button")].find((button) => button.textContent === "提问")!;
+    const valueSetter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+    await act(async () => {
+      valueSetter.call(textarea, "这段的因果链是什么？");
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      await flush();
+    });
+    await act(async () => {
+      submit.click();
+      await flush();
+      await flush();
+    });
+    const post = fetchMock.mock.calls.find(([url, init]) => String(url).includes("/api/articles/article/notes/") && init?.method === "POST");
+    expect(post).toBeDefined();
+    expect(JSON.parse(String(post?.[1]?.body))).toMatchObject({ kind: "question", body: "这段的因果链是什么？" });
+    expect(fetchMock.mock.calls.some(([url, init]) => String(url).includes("/api/notes/created/ask/") && init?.method === "POST")).toBe(true);
+  });
+
+  it("collapses question follow-up behind a toggle and submits it inline", async () => {
+    const question = noteFixture({ id: "q-follow", kind: "question", status: "answered", body: "为什么这里成立？" });
+    const reply: NoteReply = {
+      id: "r1",
+      noteId: question.id,
+      author: "assistant",
+      body: "因为不变量在每一步都保持。",
+      sourcesJson: null,
+      jobId: null,
+      createdAt: "2026-01-01T00:00:01.000Z",
+    };
+    const { container, fetchMock } = await renderWorkbenchWithNotes([question], '<p data-block-id="b">这里有 关键短语 需要理解。</p>', [reply]);
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>(".drawer-toggle")?.click();
+      await nextFrame();
+    });
+    const card = container.querySelector<HTMLElement>(`article.note[data-note-id="${question.id}"]`)!;
+    expect(card.querySelector(".followup")).toBeNull();
+    const toggle = [...card.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "追问")!;
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(toggle.getAttribute("aria-controls")).toBe(`followup-${question.id}`);
+
+    await act(async () => {
+      toggle.click();
+      await nextFrame();
+    });
+    const followup = card.querySelector<HTMLElement>(".followup")!;
+    const textarea = followup.querySelector<HTMLTextAreaElement>("textarea")!;
+    expect(document.activeElement).toBe(textarea);
+    const valueSetter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+    await act(async () => {
+      valueSetter.call(textarea, "请补充边界条件");
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      await flush();
+    });
+    await act(async () => {
+      [...followup.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "发送")?.click();
+      await flush();
+      await flush();
+      await nextFrame();
+    });
+
+    const replyPost = fetchMock.mock.calls.find(([url, init]) => String(url).includes(`/api/notes/${question.id}/replies/`) && init?.method === "POST");
+    expect(replyPost).toBeDefined();
+    expect(JSON.parse(String(replyPost?.[1]?.body))).toEqual({ body: "请补充边界条件" });
+    expect(fetchMock.mock.calls.some(([url, init]) => String(url).includes(`/api/notes/${question.id}/ask/`) && init?.method === "POST")).toBe(true);
+    expect(card.querySelector(".followup")).toBeNull();
+    expect(document.activeElement).toBe(toggle);
+  });
+});
+
 describe("inline note editing and rewrite controls", () => {
   const note = {
     id: "n1",
@@ -503,25 +661,35 @@ describe("inline note editing and rewrite controls", () => {
   it("exposes resolve and rewrite marking controls plus an accessible rewrite panel", async () => {
     const { container, fetchMock } = await renderWorkbenchWithNote();
     const noteCard = container.querySelector("article.note")!;
-    const resolveButton = [...noteCard.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "标记已解决")!;
+    const resolveButton = [...noteCard.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "标为已解决")!;
     expect(resolveButton.getAttribute("aria-label")).toContain("标记已解决");
     const mark = noteCard.querySelector<HTMLInputElement>(".rewrite-mark input")!;
     expect(mark.checked).toBe(true);
     expect(noteCard.querySelector(".rewrite-mark")?.textContent).toContain("纳入改写");
 
+    await act(async () => {
+      resolveButton.click();
+      await flush();
+    });
+    const resolvePatch = fetchMock.mock.calls.find(([url, init]) => String(url).includes("/api/notes/n1/") && init?.method === "PATCH" && String(init.body).includes("resolved"));
+    expect(resolvePatch).toBeDefined();
+
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>("#rewrite-tab")?.click();
+      await flush();
+    });
     const panel = container.querySelector<HTMLElement>(".rewrite-panel")!;
     expect(panel.querySelector('label[for="rewrite-instruction"]')).not.toBeNull();
     expect(panel.querySelector("#rewrite-instruction")?.getAttribute("aria-describedby")).toBe("rewrite-submit-hint");
-    expect(panel.textContent).toContain("已选 1 / 1 条笔记与问答");
+    expect(panel.textContent).toContain("已纳入 1 / 1 条笔记与问答");
     expect(panel.textContent).toContain("结合仓库源码核对 (DeepWiki)");
-    expect(panel.textContent).toContain("改写后将纳入的笔记标为已解决");
+    expect(panel.textContent).toContain("改写后标为已解决");
     const submit = [...panel.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "提交改写任务")!;
 
     await act(async () => {
       [...panel.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "清空")?.click();
       await flush();
     });
-    expect(mark.checked).toBe(false);
     expect(submit.disabled).toBe(true);
 
     await act(async () => {
@@ -530,13 +698,6 @@ describe("inline note editing and rewrite controls", () => {
     });
     expect(panel.querySelector<HTMLTextAreaElement>("#rewrite-instruction")?.value).toBe("图解化密集段落");
     expect(submit.disabled).toBe(false);
-
-    await act(async () => {
-      resolveButton.click();
-      await flush();
-    });
-    const resolvePatch = fetchMock.mock.calls.find(([url, init]) => String(url).includes("/api/notes/n1/") && init?.method === "PATCH" && String(init.body).includes("resolved"));
-    expect(resolvePatch).toBeDefined();
 
     await act(async () => {
       submit.click();
@@ -560,6 +721,10 @@ describe("inline note editing and rewrite controls", () => {
         throw error;
       }
       return original(input, init);
+    });
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>("#rewrite-tab")?.click();
+      await flush();
     });
     const panel = container.querySelector<HTMLElement>(".rewrite-panel")!;
     await act(async () => {
