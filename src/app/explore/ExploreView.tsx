@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import type { HarnessProfile } from "../../lib/harness/types";
 import type { Job, Topic } from "../../lib/store/types";
+import { QUEUE_UPDATED_EVENT } from "../queue/QueueView";
 
 type Term = { id: string; label: string };
 
@@ -21,7 +22,7 @@ function topicSummaryText(topic: Topic): string {
   return "默认源码深度导读（架构图解 + 核心代码片段）";
 }
 
-export function ExploreView() {
+export function ExploreView({ showTopicPool = false }: { showTopicPool?: boolean }) {
   const local = process.env.NEXT_PUBLIC_LOCAL_SERVICE === "1";
   const [profiles, setProfiles] = useState<HarnessProfile[]>([]);
   const [topics, setTopics] = useState<Topic[]>([]);
@@ -33,12 +34,8 @@ export function ExploreView() {
   const [busy, setBusy] = useState(false);
   const [pendingTopicId, setPendingTopicId] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
-    const [topicsResponse, profilesResponse, taxonomyResponse] = await Promise.all([fetch("/api/topics/"), fetch("/api/profiles/"), fetch("/api/taxonomy/")]);
-    if (topicsResponse.ok) {
-      const data = await topicsResponse.json();
-      setTopics(data.topics); setJobs(data.jobs);
-    }
+  const loadOptions = useCallback(async () => {
+    const [profilesResponse, taxonomyResponse] = await Promise.all([fetch("/api/profiles/"), fetch("/api/taxonomy/")]);
     if (profilesResponse.ok) setProfiles((await profilesResponse.json()).profiles);
     if (taxonomyResponse.ok) {
       const taxonomy = await taxonomyResponse.json();
@@ -46,12 +43,22 @@ export function ExploreView() {
     }
   }, []);
 
+  const loadTopics = useCallback(async () => {
+    const response = await fetch("/api/topics/");
+    if (response.ok) {
+      const data = await response.json();
+      setTopics(data.topics); setJobs(data.jobs);
+    }
+  }, []);
+
   useEffect(() => {
     if (!local) return;
-    void load();
-    const timer = setInterval(() => void load(), 4000);
+    void loadOptions();
+    if (!showTopicPool) return;
+    void loadTopics();
+    const timer = setInterval(() => void loadTopics(), 4000);
     return () => clearInterval(timer);
-  }, [load, local]);
+  }, [loadOptions, loadTopics, local, showTopicPool]);
 
   if (!local) return <p>探索功能只在本地工作台模式可用；静态导出版本为只读。</p>;
 
@@ -74,7 +81,8 @@ export function ExploreView() {
       if (!response.ok) throw new Error(result.error ?? "创建失败");
       form.reset();
       setStatus(enqueue ? "研究任务已提交并加入队列" : "研究主题已保存到待研究列表");
-      await load();
+      window.dispatchEvent(new Event(QUEUE_UPDATED_EVENT));
+      if (showTopicPool) await loadTopics();
     } catch (e) { setError(e instanceof Error ? e.message : "创建失败"); }
     finally { setBusy(false); }
   };
@@ -86,7 +94,8 @@ export function ExploreView() {
       const response = await fetch(`/api/topics/${topic.id}/enqueue/`, { method: "POST", headers: { "x-knowledge-sea-mutation": "1" } });
       if (!response.ok) throw new Error((await response.json()).error ?? "加入队列失败");
       setStatus(`「${topic.title}」已加入生成队列`);
-      await load();
+      window.dispatchEvent(new Event(QUEUE_UPDATED_EVENT));
+      await loadTopics();
     } catch (e) { setError(e instanceof Error ? e.message : "加入队列失败"); }
     finally { setPendingTopicId((current) => current === topic.id ? null : current); }
   };
@@ -117,23 +126,25 @@ export function ExploreView() {
         <button type="submit" disabled={busy} aria-busy={busy}>{busy ? "提交中…" : "提交研究任务"}</button>
       </form>
       {error && <p className="error" role="alert">{error}</p>}
-      <section>
-        <h2>主题池</h2>
-        {topics.length === 0 ? <p className="hint">还没有研究主题。</p> : <div className="list">{topics.map((topic) => {
-          const job = jobs.find((j) => j.id === topic.latestJobId);
-          const pending = pendingTopicId === topic.id;
-          return <article className="card" key={topic.id}>
-            <h3>{topic.title}</h3>
-            <p className="topic-summary">{topicSummaryText(topic)}</p>
-            <div className="meta">
-              <span className={`status-badge ${topic.status}`}>{topic.status}</span>
-              {job && <Link href={`/queue/?job=${job.id}`}>任务 {job.status}</Link>}
-              {topic.resultSlug && <Link href={`/articles/${topic.resultSlug}/`}>阅读成果</Link>}
-              {topic.status === "backlog" && <button type="button" className="secondary" disabled={pending} aria-busy={pending} onClick={() => void enqueueTopic(topic)}>{pending ? "加入中…" : "加入队列"}</button>}
-            </div>
-          </article>;
-        })}</div>}
-      </section>
+      {showTopicPool && (
+        <section>
+          <h2>主题池</h2>
+          {topics.length === 0 ? <p className="hint">还没有研究主题。</p> : <div className="list">{topics.map((topic) => {
+            const job = jobs.find((j) => j.id === topic.latestJobId);
+            const pending = pendingTopicId === topic.id;
+            return <article className="card" key={topic.id}>
+              <h3>{topic.title}</h3>
+              <p className="topic-summary">{topicSummaryText(topic)}</p>
+              <div className="meta">
+                <span className={`status-badge ${topic.status}`}>{topic.status}</span>
+                {job && <Link href={`/queue/?job=${job.id}`}>任务 {job.status}</Link>}
+                {topic.resultSlug && <Link href={`/articles/${topic.resultSlug}/`}>阅读成果</Link>}
+                {topic.status === "backlog" && <button type="button" className="secondary" disabled={pending} aria-busy={pending} onClick={() => void enqueueTopic(topic)}>{pending ? "加入中…" : "加入队列"}</button>}
+              </div>
+            </article>;
+          })}</div>}
+        </section>
+      )}
     </>
   );
 }

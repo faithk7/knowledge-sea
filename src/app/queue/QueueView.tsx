@@ -10,6 +10,8 @@ function parseJobData(json: string | null): { title?: unknown; slug?: unknown; p
 
 type JobAction = "cancel" | "retry" | "up" | "down";
 
+export const QUEUE_UPDATED_EVENT = "knowledge-sea:queue-updated";
+
 const actionMessages: Record<JobAction, string> = {
   cancel: "任务已取消",
   retry: "任务已重新排队",
@@ -40,8 +42,13 @@ export function QueueView({ articleTitles }: { articleTitles: Record<string, str
   useEffect(() => {
     if (!local) return;
     void load();
+    const refreshNow = () => void load();
+    window.addEventListener(QUEUE_UPDATED_EVENT, refreshNow);
     const timer = setInterval(() => void load(), 3000);
-    return () => clearInterval(timer);
+    return () => {
+      window.removeEventListener(QUEUE_UPDATED_EVENT, refreshNow);
+      clearInterval(timer);
+    };
   }, [load, local]);
 
   const expandedStatus = jobs.find((job) => job.id === expanded)?.status;

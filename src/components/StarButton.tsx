@@ -38,7 +38,8 @@ export function StarButton({ slug, initial = false }: { slug: string; initial?: 
           }
         }}
       >
-        <span aria-hidden="true">{starred ? "★" : "☆"}</span> {starred ? "已星标" : "星标"}
+        <span aria-hidden="true">{starred ? "★" : "☆"}</span>
+        <span>{starred ? "已星标" : "星标"}</span>
       </button>
       {error && <span className="error" role="alert" id={errorId}>{error}</span>}
     </>

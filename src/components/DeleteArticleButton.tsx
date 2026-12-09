@@ -91,7 +91,7 @@ export function DeleteArticleButton({
 
   return (
     <>
-      <span ref={rootRef} style={{ display: "inline-flex", gap: ".5rem", alignItems: "baseline" }}>
+      <span ref={rootRef} style={{ display: "inline-flex", gap: ".5rem", alignItems: "center" }}>
         {confirming ? (
           <>
             <button

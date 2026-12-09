@@ -118,7 +118,8 @@ export function SearchForm({
                     checked={current.starred}
                     onChange={() => toggleFlag("starred")}
                   />
-                  <span>★ 仅星标</span>
+                  <span aria-hidden="true">★</span>
+                  <span>仅星标</span>
                 </label>
                 <label className={`filter-pill flag${current.includeNotes ? " active" : ""}`}>
                   <input

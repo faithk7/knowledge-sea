@@ -12,6 +12,7 @@ import { navigate, refresh } from "../src/desktop/router";
 import { HomePage } from "../src/desktop/pages/HomePage";
 import { ArticleWorkbench } from "../src/components/ArticleWorkbench";
 import { QueueView } from "../src/app/queue/QueueView";
+import { QueuePage } from "../src/desktop/pages/QueuePage";
 import type { Job } from "../src/lib/store/types";
 import type { Note } from "../src/lib/store/types";
 
@@ -479,6 +480,86 @@ describe("desktop instant navigation cache", () => {
 
     expect(articleCalls()).toBeGreaterThan(callsBeforeRefresh);
     expect(container.textContent).toContain("刷新后");
+  });
+});
+
+describe("desktop queue explore layout", () => {
+  it("renders collapsible explore before the queue and hides the topic pool by default", async () => {
+    vi.stubEnv("NEXT_PUBLIC_LOCAL_SERVICE", "1");
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "/api/articles/") return json({ articles: [meta], redirects: {} });
+      if (url === "/api/profiles/") return json({ profiles: [] });
+      if (url === "/api/taxonomy/") return json(taxonomy);
+      if (url === "/api/jobs/") return json({ jobs: [] });
+      return json({ error: "not found" }, 404);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const container = await render(<QueuePage />);
+    const details = container.querySelector<HTMLDetailsElement>("details.collapsible-explore");
+    const queueHeading = Array.from(container.querySelectorAll("h2")).find((heading) => heading.textContent === "任务列表");
+    expect(details).not.toBeNull();
+    expect(queueHeading).not.toBeNull();
+    expect(details!.open).toBe(false);
+    expect(details!.compareDocumentPosition(queueHeading!) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+    expect(container.textContent).toContain("探索新主题");
+    expect(container.textContent).not.toContain("主题池");
+    expect(fetchMock.mock.calls.some(([input]) => String(input) === "/api/topics/")).toBe(false);
+
+    const expandedContainer = await render(<QueuePage defaultExploreOpen />);
+    expect(expandedContainer.querySelector<HTMLDetailsElement>("details.collapsible-explore")?.open).toBe(true);
+  });
+
+  it("keeps the web queue and explore pages ordered explore-first", () => {
+    for (const path of ["src/app/queue/page.tsx", "src/app/explore/page.tsx", "src/desktop/pages/QueuePage.tsx"]) {
+      const source = readFileSync(path, "utf8");
+      const exploreIndex = source.indexOf('className="collapsible-explore"');
+      const queueIndex = source.indexOf("<QueueView");
+      expect(exploreIndex, path).toBeGreaterThanOrEqual(0);
+      expect(queueIndex, path).toBeGreaterThan(exploreIndex);
+    }
+    expect(readFileSync("src/app/queue/page.tsx", "utf8")).toContain('<details className="collapsible-explore">');
+    expect(readFileSync("src/app/explore/page.tsx", "utf8")).toContain('<details className="collapsible-explore" open>');
+  });
+
+  it("refreshes the queue immediately after a research task is submitted", async () => {
+    vi.stubEnv("NEXT_PUBLIC_LOCAL_SERVICE", "1");
+    let topicPosts = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      if (url === "/api/articles/") return json({ articles: [meta], redirects: {} });
+      if (url === "/api/profiles/") return json({ profiles: [] });
+      if (url === "/api/taxonomy/") return json(taxonomy);
+      if (url === "/api/jobs/" && method === "GET") return json({ jobs: [] });
+      if (url === "/api/topics/" && method === "POST") {
+        topicPosts += 1;
+        return json({ topic: { id: "topic-1" }, job: { id: "job-new" } }, 201);
+      }
+      return json({ error: "not found" }, 404);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const container = await render(<QueuePage />);
+    const jobListCalls = () => fetchMock.mock.calls.filter(([input, init]) => String(input) === "/api/jobs/" && !init?.method).length;
+    const callsBeforeSubmit = jobListCalls();
+    expect(callsBeforeSubmit).toBeGreaterThan(0);
+
+    const repos = container.querySelector<HTMLTextAreaElement>('textarea[name="repos"]');
+    const form = container.querySelector<HTMLFormElement>("form.panel");
+    expect(repos).not.toBeNull();
+    expect(form).not.toBeNull();
+    const textareaSetter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+    await act(async () => {
+      textareaSetter.call(repos, "https://github.com/example/project");
+      repos!.dispatchEvent(new Event("input", { bubbles: true }));
+      form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      await settle(6);
+    });
+
+    expect(topicPosts).toBe(1);
+    expect(jobListCalls()).toBeGreaterThan(callsBeforeSubmit);
   });
 });
 

@@ -13,8 +13,6 @@ export default async function QueuePage() {
     <>
       <h1>任务队列</h1>
       <noscript><p>查看任务队列需要启用 JavaScript。</p></noscript>
-      <QueueView articleTitles={articleTitles} />
-
       <details className="collapsible-explore">
         <summary>
           <span className="collapsible-explore-title">探索新主题</span>
@@ -24,6 +22,7 @@ export default async function QueuePage() {
           <ExploreView />
         </div>
       </details>
+      <QueueView articleTitles={articleTitles} />
     </>
   );
 }
