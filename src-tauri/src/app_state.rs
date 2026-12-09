@@ -181,10 +181,16 @@ impl AppState {
 
         let content = load_content(&self.workspace_root);
         if !content.errors.is_empty() {
-            return Err(DomainError::Internal(format!(
-                "内容校验失败：\n{}",
+            if content.articles.is_empty() {
+                return Err(DomainError::Internal(format!(
+                    "内容校验失败：\n{}",
+                    content.errors.join("\n")
+                )));
+            }
+            tracing::warn!(
+                "内容校验存在非致命警告（已继续加载文章库）：\n{}",
                 content.errors.join("\n")
-            )));
+            );
         }
         let content = Arc::new(content);
         let mut cache = write_lock(&self.content_cache);

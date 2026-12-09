@@ -767,6 +767,62 @@ async fn delete_article_prunes_warm_content_cache_and_search_index() {
 }
 
 #[tokio::test]
+async fn server_survives_stale_internal_link_after_linked_article_is_deleted() {
+    let server = spawn_test_server().await;
+    common::write_file(
+        server.root.path(),
+        "content/articles/target-doc/index.md",
+        &common::article_markdown("target-doc", "目标文章", "正文。", "2026-09-14", None),
+    );
+    common::write_file(
+        server.root.path(),
+        "content/articles/linking-doc/index.md",
+        &common::article_markdown(
+            "linking-doc",
+            "引用文章",
+            "参考 [目标文章](/articles/target-doc/)。",
+            "2026-09-16",
+            None,
+        ),
+    );
+
+    let client = reqwest::Client::new();
+    let deleted = mutation(
+        &client,
+        Method::DELETE,
+        format!("{}/api/articles/target-doc/", server.url),
+    )
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(deleted.status(), StatusCode::OK);
+
+    // Simulate a cold app restart by clearing cache and calling sync_search_index + GET /api/articles/.
+    server.state.invalidate_content_cache();
+    server
+        .state
+        .sync_search_index()
+        .expect("cold restart sync should tolerate stale cross-article links");
+
+    let list = client
+        .get(format!("{}/api/articles/", server.url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(list.status(), StatusCode::OK);
+    let body = body_json(list).await;
+    let articles = body["articles"].as_array().unwrap();
+    assert!(articles
+        .iter()
+        .any(|article| article["slug"] == "linking-doc"));
+    assert!(articles
+        .iter()
+        .all(|article| article["slug"] != "target-doc"));
+
+    server.handle.shutdown().await;
+}
+
+#[tokio::test]
 async fn delete_article_moves_it_to_trash() {
     let server = spawn_test_server().await;
     let client = reqwest::Client::new();

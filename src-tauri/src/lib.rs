@@ -41,7 +41,9 @@ fn run_headless() {
             server::configured_port(),
         )
         .expect("failed to open application state");
-        state.sync_search_index().expect("failed to sync search index");
+        if let Err(error) = state.sync_search_index() {
+            tracing::warn!("初始搜索索引同步失败（将继续启动）：{error}");
+        }
         let shutdown = CancellationToken::new();
         let worker = worker::start_worker(
             workspace_root,
@@ -79,7 +81,9 @@ pub fn run() {
                 frontend_dir,
                 server::configured_port(),
             )?;
-            state.sync_search_index()?;
+            if let Err(error) = state.sync_search_index() {
+                tracing::warn!("初始搜索索引同步失败（将继续启动）：{error}");
+            }
 
             let shutdown = CancellationToken::new();
             let startup_shutdown = shutdown.clone();
