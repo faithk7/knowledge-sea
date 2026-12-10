@@ -25,9 +25,10 @@ function resolveAnchor(article: Article, note: Note) {
   );
 }
 
-const defaultInstruction = "请在不改变文章核心事实与结构的前提下，吸收下列笔记与问答中的澄清、补充和批评，重写出更准确、更易读、图解与代码证据更充分的版本。";
+export const defaultRewriteGuidance =
+  "请在不改变文章核心事实与结构的前提下，吸收下列笔记与问答中的澄清、补充和批评，重写出更准确、更易读、图解与代码证据更充分的版本；同时检查并完善文末「## 参考来源」，按「### 目标仓库与核心源码」「### 相关高星 GitHub 仓库」「### 相关深度文章与官方资料」三分组补充经检索核验的高星仓库与深度资料（保留已有核验引用，严禁虚构链接，并同步至 frontmatter 的 source.references）。";
 
-/** 组装改写上下文；改写指令完整保留，正文在剩余预算内裁剪。 */
+/** 组装改写上下文；改写指令与基础改写指引完整保留，正文在剩余预算内裁剪。 */
 export function buildRewriteContext(input: {
   article: Article;
   instruction: string;
@@ -38,10 +39,14 @@ export function buildRewriteContext(input: {
   includeReplies?: boolean;
 }): string {
   const { article, notes, replies, budgetChars, useDeepWiki } = input;
-  const instruction = input.instruction.trim() || defaultInstruction;
+  const userInstruction = input.instruction.trim();
+  const instruction = userInstruction || defaultRewriteGuidance;
   const includeReplies = input.includeReplies ?? true;
   const fixed = `# 改写指令（完整保留）\n${instruction}`;
-  let remaining = Math.max(0, budgetChars - fixed.length);
+  const trailingGuidance = userInstruction && userInstruction !== defaultRewriteGuidance
+    ? `\n\n# 基础改写指引（始终遵守）\n${defaultRewriteGuidance}`
+    : "";
+  let remaining = Math.max(0, budgetChars - fixed.length - trailingGuidance.length);
   const parts = [fixed];
 
   const add = (title: string, body: string, prioritySize = body.length) => {
@@ -93,5 +98,6 @@ export function buildRewriteContext(input: {
     add("DeepWiki 提示", `可使用 DeepWiki MCP 查询这些仓库以核对源码事实：${article.source?.repos.join(", ")}`);
   }
   add("原文完整 Markdown（按剩余预算裁剪）", article.markdown);
+  if (trailingGuidance) parts.push(trailingGuidance);
   return parts.join("");
 }

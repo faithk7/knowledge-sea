@@ -193,6 +193,10 @@ describe("rewrite context packing", () => {
     expect(context).toContain("slug：rewrite-me");
     expect(context).toContain("source.references：https://example.com/ref");
     expect(context).toContain("DeepWiki 提示");
+    expect(context).toContain("# 基础改写指引（始终遵守）");
+    expect(context).toContain("### 相关高星 GitHub 仓库");
+    expect(context).toContain("### 相关深度文章与官方资料");
+    expect(context.trimEnd().endsWith("source.references）。")).toBe(true);
     expect(context.length).toBeLessThanOrEqual(5000);
   });
 
@@ -217,6 +221,7 @@ describe("rewrite prompt", () => {
     expect(prompt).toContain("分支标签 ≤ 6 个字");
     expect(prompt).toContain("同一个判断节点不要挂 5 个以上分支");
     expect(prompt).toContain("deep-research-sources");
+    expect(prompt).toContain("文末「## 参考来源」始终按 deep-research-sources 的三分组规范检查与完善");
     expect(prompt).toContain("相关高星 GitHub 仓库");
     expect(prompt).toContain("相关深度文章与官方资料");
     expect(prompt).toContain("必须严格从上述已有清单的 ID 中精确选择");

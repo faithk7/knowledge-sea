@@ -261,6 +261,7 @@ fn article_prompt_contains_visualization_and_code_requirements() {
     assert!(rewrite.contains("严格保留原文章的 slug"));
     assert!(rewrite.contains("单张图节点 ≤ 8 个"));
     assert!(rewrite.contains("相关高星 GitHub 仓库"));
+    assert!(rewrite.contains("文末「## 参考来源」始终按 deep-research-sources 的三分组规范检查与完善"));
 }
 
 #[test]
@@ -578,4 +579,6 @@ fn rewrite_context_groups_by_section_and_can_omit_replies() {
     assert!(context.contains("## 第一节"), "{context}");
     assert!(!context.contains("不应出现的回复"));
     assert!(context.contains("……（已裁剪）"));
+    assert!(context.contains("# 基础改写指引（始终遵守）"));
+    assert!(context.ends_with(knowledge_sea_lib::rewrite::DEFAULT_REWRITE_INSTRUCTION));
 }

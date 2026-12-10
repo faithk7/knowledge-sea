@@ -312,6 +312,9 @@ function BubbleIcon({ children }: { children: ReactNode }) {
   );
 }
 
+const REWRITE_PRESETS = ["图解化密集段落", "补充核心源码片段", "融入笔记与问答结论", "完善参考来源与延伸阅读", "精简重构"] as const;
+const REWRITE_GUIDANCE = "默认保留核心事实与结构，融合已选笔记/问答，补充图解与可复现源码片段，并按三分组完善文末「参考来源」（源码、高星相关仓库、深度文章/官方资料）。";
+
 function noteStatusLabel(status: Note["status"]): string | null {
   if (status === "queued") return "回答中…";
   if (status === "answered") return "已回答";
@@ -357,6 +360,7 @@ export function ArticleWorkbench({ slug, html }: { slug: string; html: string })
   const editTextareaRef = useRef<HTMLTextAreaElement>(null);
   const editButtonRefs = useRef(new Map<string, HTMLButtonElement>());
   const rewriteInstructionRef = useRef<HTMLTextAreaElement>(null);
+  const quickRewriteInstructionRef = useRef<HTMLTextAreaElement>(null);
   const stickyRewriteRef = useRef<HTMLDivElement>(null);
   const followupTextareaRef = useRef<HTMLTextAreaElement>(null);
   const followupButtonRefs = useRef(new Map<string, HTMLButtonElement>());
@@ -1294,6 +1298,7 @@ export function ArticleWorkbench({ slug, html }: { slug: string; html: string })
               <label htmlFor="quick-rewrite-instruction">改写指令</label>
               <textarea
                 id="quick-rewrite-instruction"
+                ref={quickRewriteInstructionRef}
                 value={rewriteInstruction}
                 onChange={(e) => setRewriteInstruction(e.target.value)}
                 onKeyDown={(e) => {
@@ -1304,12 +1309,34 @@ export function ArticleWorkbench({ slug, html }: { slug: string; html: string })
                 }}
                 rows={3}
                 placeholder="说明想如何改写；也可以只勾选笔记与问答。"
+                aria-describedby="quick-rewrite-guidance"
               />
               <label className="check"><input type="checkbox" checked={clearNotes} onChange={(e) => updateClearNotes(e.target.checked)} />改写完成后清除已纳入笔记</label>
               {rewriteError && <p className="error" role="alert">{rewriteError}</p>}
               <div className="actions quick-rewrite-actions">
                 <button type="button" disabled={rewriteBusy || rewriteJobActive || (!rewriteInstruction.trim() && markedNotes.length === 0)} aria-busy={rewriteBusy || rewriteJobActive} onClick={() => void submitRewrite()}>{rewriteBusy ? "提交中…" : rewriteJobActive ? "改写进行中…" : rewriteJobTerminal ? "重新提交改写" : "提交改写"}</button>
                 <button type="button" className="linklike" onClick={focusRewritePanel}>展开侧栏</button>
+              </div>
+              <div className="quick-rewrite-footer">
+                <p id="quick-rewrite-guidance" className="hint rewrite-guidance">{REWRITE_GUIDANCE}</p>
+                <div className="quick-rewrite-suggestions">
+                  <span className="quick-rewrite-suggestions-label">建议精修</span>
+                  <div className="prompt-chips rewrite-presets" aria-label="常用改写指令">
+                    {REWRITE_PRESETS.map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        className="prompt-chip"
+                        onClick={() => {
+                          appendRewritePreset(preset);
+                          quickRewriteInstructionRef.current?.focus();
+                        }}
+                      >
+                        {preset}
+                      </button>
+                    ))}
+                  </div>
+                </div>
               </div>
             </div>
           )}
@@ -1365,7 +1392,7 @@ export function ArticleWorkbench({ slug, html }: { slug: string; html: string })
                 </div>
 
                 <div className="prompt-chips rewrite-presets" aria-label="常用改写指令">
-                  {["图解化密集段落", "补充核心源码片段", "融入笔记与问答结论", "精简重构"].map((preset) => (
+                  {REWRITE_PRESETS.map((preset) => (
                     <button key={preset} type="button" className="prompt-chip" onClick={() => appendRewritePreset(preset)}>{preset}</button>
                   ))}
                 </div>
@@ -1397,6 +1424,7 @@ export function ArticleWorkbench({ slug, html }: { slug: string; html: string })
                   <button type="button" disabled={rewriteBusy || rewriteJobActive || (!rewriteInstruction.trim() && markedNotes.length === 0)} aria-busy={rewriteBusy || rewriteJobActive} onClick={() => void submitRewrite()}>{rewriteBusy ? "提交中…" : rewriteJobActive ? "改写进行中…" : rewriteSubmitLabel}</button>
                   <small id="rewrite-submit-hint" className="hint">Ctrl/Cmd + Enter</small>
                 </div>
+                <p className="hint rewrite-guidance">{REWRITE_GUIDANCE}</p>
               </div>
             )}
           </section>

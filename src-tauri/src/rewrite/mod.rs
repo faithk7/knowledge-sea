@@ -19,9 +19,9 @@ fn take(text: &str, budget: usize) -> String {
     format!("{}{}", take_chars(text, budget - suffix_len), suffix)
 }
 
-pub const DEFAULT_REWRITE_INSTRUCTION: &str = "请在不改变文章核心事实与结构的前提下，吸收下列笔记与问答中的澄清、补充和批评，重写出更准确、更易读、图解与代码证据更充分的版本。";
+pub const DEFAULT_REWRITE_INSTRUCTION: &str = "请在不改变文章核心事实与结构的前提下，吸收下列笔记与问答中的澄清、补充和批评，重写出更准确、更易读、图解与代码证据更充分的版本；同时检查并完善文末「## 参考来源」，按「### 目标仓库与核心源码」「### 相关高星 GitHub 仓库」「### 相关深度文章与官方资料」三分组补充经检索核验的高星仓库与深度资料（保留已有核验引用，严禁虚构链接，并同步至 frontmatter 的 source.references）。";
 
-/// 组装改写上下文；改写指令完整保留，正文在剩余预算内裁剪。
+/// 组装改写上下文；改写指令与基础改写指引完整保留，正文在剩余预算内裁剪。
 pub fn build_rewrite_context(
     article: &Article,
     instruction: &str,
@@ -31,14 +31,23 @@ pub fn build_rewrite_context(
     use_deepwiki: bool,
     include_replies: Option<bool>,
 ) -> String {
-    let instruction = if instruction.trim().is_empty() {
+    let user_instruction = instruction.trim();
+    let instruction = if user_instruction.is_empty() {
         DEFAULT_REWRITE_INSTRUCTION
     } else {
-        instruction.trim()
+        user_instruction
     };
     let include_replies = include_replies.unwrap_or(true);
     let fixed = format!("# 改写指令（完整保留）\n{instruction}");
-    let mut remaining = budget_chars.saturating_sub(char_len(&fixed));
+    let trailing_guidance =
+        if !user_instruction.is_empty() && user_instruction != DEFAULT_REWRITE_INSTRUCTION {
+            format!("\n\n# 基础改写指引（始终遵守）\n{DEFAULT_REWRITE_INSTRUCTION}")
+        } else {
+            String::new()
+        };
+    let mut remaining = budget_chars
+        .saturating_sub(char_len(&fixed))
+        .saturating_sub(char_len(&trailing_guidance));
     let mut parts = vec![fixed];
 
     let mut add = |title: &str, body: String, priority_size: Option<usize>| {
@@ -156,5 +165,8 @@ pub fn build_rewrite_context(
         article.markdown.clone(),
         None,
     );
+    if !trailing_guidance.is_empty() {
+        parts.push(trailing_guidance);
+    }
     parts.join("")
 }

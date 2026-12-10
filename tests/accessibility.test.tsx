@@ -476,7 +476,18 @@ describe("simplified drawer interactions", () => {
     const popover = container.querySelector<HTMLElement>("#quick-rewrite-popover")!;
     expect(popover.textContent).toContain("已选 1 / 1 条笔记");
     expect(popover.textContent).toContain("改写完成后清除已纳入笔记");
-    expect(popover.querySelector<HTMLTextAreaElement>("#quick-rewrite-instruction")).not.toBeNull();
+    expect(popover.textContent).toContain("默认保留核心事实与结构");
+    expect(popover.textContent).toContain("参考来源");
+    expect(popover.textContent).toContain("建议精修");
+    const presetLabels = [...popover.querySelectorAll<HTMLButtonElement>(".rewrite-presets .prompt-chip")].map((button) => button.textContent);
+    expect(presetLabels).toEqual(["图解化密集段落", "补充核心源码片段", "融入笔记与问答结论", "完善参考来源与延伸阅读", "精简重构"]);
+    const instructionInput = popover.querySelector<HTMLTextAreaElement>("#quick-rewrite-instruction")!;
+    expect(instructionInput).not.toBeNull();
+    await act(async () => {
+      popover.querySelector<HTMLButtonElement>(".rewrite-presets .prompt-chip")?.click();
+      await flush();
+    });
+    expect(instructionInput.value).toBe("图解化密集段落");
 
     const submit = [...popover.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "提交改写")!;
     await act(async () => {
@@ -485,7 +496,7 @@ describe("simplified drawer interactions", () => {
     });
     const rewritePost = fetchMock.mock.calls.find(([url, init]) => String(url).includes("/api/articles/article/rewrite/") && init?.method === "POST");
     expect(rewritePost).toBeDefined();
-    expect(JSON.parse(String(rewritePost?.[1]?.body))).toMatchObject({ noteIds: [note.id], clearNotes: false, markNotesResolved: false });
+    expect(JSON.parse(String(rewritePost?.[1]?.body))).toMatchObject({ instruction: "图解化密集段落", noteIds: [note.id], clearNotes: false, markNotesResolved: false });
   });
 
   it("saves a highlight directly from the sidebar selection preview and includes it in rewrite", async () => {

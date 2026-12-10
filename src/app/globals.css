@@ -1363,12 +1363,14 @@ article pre[data-lang]::before {
 .rewrite-panel > label:not(.check) { display: block; margin-top: .65rem; font-weight: 650; }
 .rewrite-panel textarea { margin-top: .4rem; }
 .rewrite-presets { margin: .2rem 0 .55rem; }
-.rewrite-panel .prompt-chip {
+.rewrite-panel .prompt-chip,
+.rewrite-presets .prompt-chip {
   color: var(--fg);
   background: var(--chip);
   border-color: var(--line);
 }
-.rewrite-panel .prompt-chip:hover:not(:disabled) {
+.rewrite-panel .prompt-chip:hover:not(:disabled),
+.rewrite-presets .prompt-chip:hover:not(:disabled) {
   color: var(--accent-strong);
   background: var(--accent-soft);
   border-color: color-mix(in srgb, var(--accent) 38%, transparent);
@@ -1720,10 +1722,11 @@ article pre[data-lang]::before {
 .rewrite-summary strong { color: var(--fg); font-size: .88rem; }
 .rewrite-selection-actions { margin: 0; }
 .rewrite-presets { gap: .32rem; margin: 0; }
-.rewrite-panel .prompt-chip {
-  min-height: 1.9rem;
-  padding: .22rem .58rem;
-  font-size: .8rem;
+.rewrite-panel .prompt-chip,
+.rewrite-presets .prompt-chip {
+  min-height: 1.85rem;
+  padding: .2rem .58rem;
+  font-size: .79rem;
   box-shadow: none;
 }
 .rewrite-panel > label:not(.check) { margin-top: .1rem; font-size: .9rem; }
@@ -1805,6 +1808,8 @@ article pre[data-lang]::before {
 .quick-rewrite-popover {
   display: grid;
   width: min(22rem, calc(100vw - 2.5rem));
+  max-height: calc(100vh - 6.5rem);
+  overflow-y: auto;
   gap: .55rem;
   padding: .78rem;
   background: var(--surface);
@@ -1828,6 +1833,28 @@ article pre[data-lang]::before {
 .quick-rewrite-popover .check { font-size: .84rem; }
 .quick-rewrite-actions { justify-content: space-between; margin-top: .1rem; }
 .quick-rewrite-actions button:not(.linklike) { min-height: 2.15rem; padding: .38rem .8rem; font-size: .86rem; }
+.quick-rewrite-footer {
+  display: grid;
+  gap: .45rem;
+  margin-top: .1rem;
+  padding-top: .6rem;
+  border-top: 1px solid var(--line);
+}
+.rewrite-guidance {
+  margin: 0;
+  color: var(--muted);
+  font-size: .78rem;
+  line-height: 1.5;
+}
+.quick-rewrite-suggestions {
+  display: grid;
+  gap: .35rem;
+}
+.quick-rewrite-suggestions-label {
+  color: var(--muted);
+  font-size: .76rem;
+  font-weight: 650;
+}
 
 .note-drawer .rewrite-top-region {
   flex: 0 0 auto;
