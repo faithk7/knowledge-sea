@@ -205,6 +205,8 @@ describe("worker handlers", () => {
     const { topic, job } = await response.json();
     expect(topic).toMatchObject({ title: "org/repo", repos: ["https://github.com/org/repo"], latestJobId: job.id });
     expect(topic.prompt).toContain("Mermaid");
+    expect(topic.prompt).toContain("只列「### 相关高星 GitHub 仓库」和「### 相关深度文章与官方资料」两组");
+    expect(topic.prompt).not.toContain("### 目标仓库与核心源码");
     const duplicate = await submitTopic({ repos: ["https://github.com/org/repo/tree/main"] });
     expect(await duplicate.json()).toMatchObject({ deduplicated: true, job: { id: job.id } });
     expect(state.listTopics()).toHaveLength(1);

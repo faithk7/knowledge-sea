@@ -244,6 +244,9 @@ fn article_prompt_contains_visualization_and_code_requirements() {
     assert!(article.contains("状态矩阵表"));
     assert!(article.contains("材料未说明"));
     assert!(article.contains("deep-research-sources"));
+    assert!(article.contains("新文章的文末 `## 参考来源` 仅包含以下两组"));
+    assert!(article.contains("不要为文末参考来源逐个查找或罗列目标仓库"));
+    assert!(!article.contains("### 目标仓库与核心源码"));
     assert!(article.contains("相关高星 GitHub 仓库"));
     assert!(article.contains("相关深度文章与官方资料"));
     assert!(article.contains("必须严格从上述已有清单的 ID 中精确选择"));
@@ -261,7 +264,8 @@ fn article_prompt_contains_visualization_and_code_requirements() {
     assert!(rewrite.contains("严格保留原文章的 slug"));
     assert!(rewrite.contains("单张图节点 ≤ 8 个"));
     assert!(rewrite.contains("相关高星 GitHub 仓库"));
-    assert!(rewrite.contains("文末「## 参考来源」始终按 deep-research-sources 的三分组规范检查与完善"));
+    assert!(rewrite.contains("文末「## 参考来源」按改写专用的三分组检查与完善"));
+    assert!(rewrite.contains("### 目标仓库与核心源码"));
 }
 
 #[test]

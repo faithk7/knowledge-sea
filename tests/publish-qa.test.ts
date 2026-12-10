@@ -221,7 +221,8 @@ describe("rewrite prompt", () => {
     expect(prompt).toContain("分支标签 ≤ 6 个字");
     expect(prompt).toContain("同一个判断节点不要挂 5 个以上分支");
     expect(prompt).toContain("deep-research-sources");
-    expect(prompt).toContain("文末「## 参考来源」始终按 deep-research-sources 的三分组规范检查与完善");
+    expect(prompt).toContain("文末「## 参考来源」按改写专用的三分组检查与完善");
+    expect(prompt).toContain("### 目标仓库与核心源码");
     expect(prompt).toContain("相关高星 GitHub 仓库");
     expect(prompt).toContain("相关深度文章与官方资料");
     expect(prompt).toContain("必须严格从上述已有清单的 ID 中精确选择");
@@ -549,6 +550,9 @@ process.stdin.on("end", () => setTimeout(() => {
     expect(prompt).toContain("分支标签 ≤ 6 个字");
     expect(prompt).toContain("同一个判断节点不要挂 5 个以上分支");
     expect(prompt).toContain("deep-research-sources");
+    expect(prompt).toContain("新文章的文末 `## 参考来源` 仅包含以下两组");
+    expect(prompt).toContain("不要为文末参考来源逐个查找或罗列目标仓库");
+    expect(prompt).not.toContain("### 目标仓库与核心源码");
     expect(prompt).toContain("相关高星 GitHub 仓库");
     expect(prompt).toContain("相关深度文章与官方资料");
     expect(prompt).toContain("必须严格从上述已有清单的 ID 中精确选择");
