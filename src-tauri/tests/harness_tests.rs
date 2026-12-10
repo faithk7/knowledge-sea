@@ -266,14 +266,15 @@ fn article_prompt_contains_visualization_and_code_requirements() {
 
 #[test]
 fn github_repo_parser_is_strict() {
-    assert_eq!(
-        repo_name_from_url("github.com/org/repo.git/"),
-        Some("org/repo".into())
-    );
-    assert_eq!(
-        repo_name_from_url("https://github.com/org/repo/tree/main"),
-        Some("org/repo".into())
-    );
+    for (url, expected) in [
+        ("github.com/org/repo.git/", "org/repo"),
+        ("https://github.com/org/repo/tree/main", "org/repo"),
+        ("http://github.com/Owner/Repo/", "owner/repo"),
+        ("https://www.github.com/OWNER/repo.git", "owner/repo"),
+        ("www.github.com/owner/repo/blob/main/README.md?x=1#readme", "owner/repo"),
+    ] {
+        assert_eq!(repo_name_from_url(url), Some(expected.into()), "{url}");
+    }
     assert_eq!(repo_name_from_url("https://github.com/org"), None);
     assert_eq!(repo_name_from_url("https://github.com.evil/org/repo"), None);
     assert_eq!(repo_name_from_url("https://user@github.com/org/repo"), None);

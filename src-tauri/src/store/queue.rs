@@ -1,6 +1,6 @@
 use crate::domain::{DomainResult, Job, JobLog, JobStatus};
 use crate::store::db::{lock_db, now_iso, SharedDb};
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::HashSet;
 use uuid::Uuid;
 
@@ -58,6 +58,64 @@ fn iso_at_epoch(ms: i64) -> String {
         .to_string()
 }
 
+fn get_job_conn(conn: &Connection, id: &str) -> DomainResult<Option<Job>> {
+    Ok(conn
+        .query_row("SELECT * FROM jobs WHERE id = ?", [id], job_from_row)
+        .optional()?)
+}
+
+pub(crate) fn find_active_by_idempotency_conn(conn: &Connection, key: &str) -> DomainResult<Option<Job>> {
+    Ok(conn.query_row("SELECT * FROM jobs WHERE idempotency_key = ? AND status IN ('queued', 'running') LIMIT 1", [key], job_from_row).optional()?)
+}
+
+pub(crate) fn list_active_jobs_conn(conn: &Connection) -> DomainResult<Vec<Job>> {
+    let mut stmt = conn.prepare("SELECT * FROM jobs WHERE status IN ('queued', 'running') ORDER BY created_at DESC")?;
+    let rows = stmt
+        .query_map([], job_from_row)?
+        .collect::<Result<Vec<_>, _>>()?;
+    drop(stmt);
+    Ok(rows)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn enqueue_job_conn(
+    conn: &Connection,
+    job_type: &str,
+    payload: &serde_json::Value,
+    profile_id: &str,
+    idempotency_key: Option<&str>,
+    priority: Option<i64>,
+    max_attempts: Option<i64>,
+    run_after: Option<&str>,
+) -> DomainResult<(Job, bool)> {
+    if let Some(key) = idempotency_key {
+        if let Some(job) = find_active_by_idempotency_conn(conn, key)? {
+            return Ok((job, true));
+        }
+    }
+    let id = Uuid::new_v4().to_string();
+    let ts = now_iso();
+    let insert = conn.execute(
+        "INSERT INTO jobs (id, type, idempotency_key, profile_id, payload_json, status, priority, max_attempts, run_after, created_at) VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?)",
+        params![id, job_type, idempotency_key, profile_id, serde_json::to_string(payload)?, priority.unwrap_or(0), max_attempts.unwrap_or(3), run_after.unwrap_or(&ts), ts],
+    );
+    match insert {
+        Ok(_) => Ok((get_job_conn(conn, &id)?.expect("inserted job"), false)),
+        Err(error)
+            if idempotency_key.is_some()
+                && error.to_string().to_ascii_lowercase().contains("unique") =>
+        {
+            let key = idempotency_key.expect("checked");
+            if let Some(job) = find_active_by_idempotency_conn(conn, key)? {
+                Ok((job, true))
+            } else {
+                Err(error.into())
+            }
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
 #[derive(Clone)]
 pub struct QueueStore {
     pub db: SharedDb,
@@ -79,47 +137,32 @@ impl QueueStore {
         max_attempts: Option<i64>,
         run_after: Option<&str>,
     ) -> DomainResult<(Job, bool)> {
-        if let Some(key) = idempotency_key {
-            if let Some(job) = self.find_active_by_idempotency(key)? {
-                return Ok((job, true));
-            }
-        }
-        let id = Uuid::new_v4().to_string();
-        let ts = now_iso();
-        let insert = {
-            let conn = lock_db(&self.db)?;
-            conn.execute(
-                "INSERT INTO jobs (id, type, idempotency_key, profile_id, payload_json, status, priority, max_attempts, run_after, created_at) VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?)",
-                params![id, job_type, idempotency_key, profile_id, serde_json::to_string(payload)?, priority.unwrap_or(0), max_attempts.unwrap_or(3), run_after.unwrap_or(&ts), ts],
-            )
-        };
-        match insert {
-            Ok(_) => Ok((self.get_job(&id)?.expect("inserted job"), false)),
-            Err(error)
-                if idempotency_key.is_some()
-                    && error.to_string().to_ascii_lowercase().contains("unique") =>
-            {
-                let key = idempotency_key.expect("checked");
-                if let Some(job) = self.find_active_by_idempotency(key)? {
-                    Ok((job, true))
-                } else {
-                    Err(error.into())
-                }
-            }
-            Err(error) => Err(error.into()),
-        }
+        let conn = lock_db(&self.db)?;
+        enqueue_job_conn(
+            &conn,
+            job_type,
+            payload,
+            profile_id,
+            idempotency_key,
+            priority,
+            max_attempts,
+            run_after,
+        )
     }
 
     pub fn find_active_by_idempotency(&self, key: &str) -> DomainResult<Option<Job>> {
         let conn = lock_db(&self.db)?;
-        Ok(conn.query_row("SELECT * FROM jobs WHERE idempotency_key = ? AND status IN ('queued', 'running') LIMIT 1", [key], job_from_row).optional()?)
+        find_active_by_idempotency_conn(&conn, key)
     }
 
     pub fn get_job(&self, id: &str) -> DomainResult<Option<Job>> {
         let conn = lock_db(&self.db)?;
-        Ok(conn
-            .query_row("SELECT * FROM jobs WHERE id = ?", [id], job_from_row)
-            .optional()?)
+        get_job_conn(&conn, id)
+    }
+
+    pub fn list_active_jobs(&self) -> DomainResult<Vec<Job>> {
+        let conn = lock_db(&self.db)?;
+        list_active_jobs_conn(&conn)
     }
 
     pub fn list_jobs(&self, limit: Option<usize>) -> DomainResult<Vec<Job>> {

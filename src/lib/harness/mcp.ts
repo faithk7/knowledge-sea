@@ -92,12 +92,12 @@ export async function callMcpTool(
 export function repoNameFromUrl(url: string): string | null {
   try {
     const input = url.trim();
-    const { protocol, hostname, port, username, password, pathname } = new URL(/^github\.com\//i.test(input) ? `https://${input}` : input);
-    if ((protocol !== "https:" && protocol !== "http:") || hostname !== "github.com" || port || username || password) return null;
+    const { protocol, hostname, port, username, password, pathname } = new URL(/^(?:www\.)?github\.com\//i.test(input) ? `https://${input}` : input);
+    if ((protocol !== "https:" && protocol !== "http:") || (hostname !== "github.com" && hostname !== "www.github.com") || port || username || password) return null;
     const match = /^\/([a-z\d-]{1,39})\/([a-z\d_.-]{1,104})(?:\/|$)/i.exec(pathname);
     if (!match) return null;
     const repo = match[2]!.replace(/\.git$/i, "");
-    return repo && repo.length <= 100 ? `${match[1]}/${repo}` : null;
+    return repo && repo.length <= 100 ? `${match[1]}/${repo}`.toLowerCase() : null;
   } catch {
     return null;
   }

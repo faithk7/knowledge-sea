@@ -170,18 +170,20 @@ pub async fn call_mcp_tool(
 
 pub fn repo_name_from_url(input: &str) -> Option<String> {
     let input = input.trim();
-    let candidate = if input.len() >= 11
-        && input
-            .get(..11)
-            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("github.com/"))
-    {
+    let bare_github = input
+        .get(..11)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("github.com/"))
+        || input
+            .get(..15)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("www.github.com/"));
+    let candidate = if bare_github {
         format!("https://{input}")
     } else {
         input.to_string()
     };
     let url = url::Url::parse(&candidate).ok()?;
     if !matches!(url.scheme(), "http" | "https")
-        || url.host_str()? != "github.com"
+        || !matches!(url.host_str()?, "github.com" | "www.github.com")
         || url.port().is_some()
         || !url.username().is_empty()
         || url.password().is_some()
@@ -195,7 +197,7 @@ pub fn repo_name_from_url(input: &str) -> Option<String> {
     }
     let owner = parts[0];
     let mut repo = parts[1];
-    if repo.len() > 4 && repo.to_ascii_lowercase().ends_with(".git") {
+    if repo.len() >= 4 && repo.to_ascii_lowercase().ends_with(".git") {
         repo = &repo[..repo.len() - 4];
     }
     let valid_owner = !owner.is_empty()
@@ -208,5 +210,5 @@ pub fn repo_name_from_url(input: &str) -> Option<String> {
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
         && repo.is_ascii();
-    (valid_owner && valid_repo).then(|| format!("{owner}/{repo}"))
+    (valid_owner && valid_repo).then(|| format!("{owner}/{repo}").to_lowercase())
 }

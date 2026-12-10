@@ -116,6 +116,16 @@ fn mutation(client: &reqwest::Client, method: Method, url: String) -> reqwest::R
         .header("x-knowledge-sea-mutation", "1")
 }
 
+fn write_repo_article(root: &Path, slug: &str, title: &str, repo_url: &str) {
+    write_file(
+        root,
+        &format!("content/articles/{slug}/index.md"),
+        &format!(
+            "---\nslug: {slug}\ntitle: {title}\nsummary: 摘要\ntopics: [agents]\ntags: [setup]\nlanguage: zh\nstatus: published\naccess: free\npublished_at: 2026-09-15\nsource:\n  origin: generated\n  repos:\n    - {repo_url}\n  references: []\n---\n\n正文\n"
+        ),
+    );
+}
+
 #[cfg(unix)]
 fn restore_mtime(path: &Path, modified: std::time::SystemTime) {
     use std::os::unix::ffi::OsStrExt;
@@ -559,6 +569,187 @@ async fn star_notes_replies_ask_promote_and_rewrite_round_trip() {
     .await
     .unwrap();
     assert_eq!(deleted_again.status(), StatusCode::NOT_FOUND);
+
+    server.handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn duplicate_github_repo_generation_is_rejected_but_terminal_jobs_can_be_retried() {
+    let server = spawn_test_server().await;
+    let client = reqwest::Client::new();
+    let base = server.url.clone();
+    write_repo_article(
+        server.root.path(),
+        "existing",
+        "已有仓库文章",
+        "https://github.com/Owner/Repo/tree/main",
+    );
+
+    let article_conflict = mutation(&client, Method::POST, format!("{base}/api/topics/"))
+        .json(&json!({ "title": "换个题目", "prompt": "换个要求", "repos": ["https://www.github.com/owner/repo.git/"] }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(article_conflict.status(), StatusCode::CONFLICT);
+    let body = body_json(article_conflict).await;
+    assert_eq!(
+        body["error"],
+        "仓库 owner/repo 已生成文章《已有仓库文章》，请直接阅读或使用改写功能"
+    );
+    assert_eq!(body["duplicateRepo"], "https://github.com/owner/repo");
+    assert_eq!(body["existingArticle"]["slug"], "existing");
+    assert_eq!(body["existingArticle"]["title"], "已有仓库文章");
+
+    fs::remove_dir_all(server.root.path().join("content/articles/existing")).unwrap();
+    let first_input = json!({ "repos": ["https://github.com/Owner/Repo", "github.com/owner/repo.git"] });
+    let first = mutation(&client, Method::POST, format!("{base}/api/topics/"))
+        .json(&first_input)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(first.status(), StatusCode::ACCEPTED);
+    let first_body = body_json(first).await;
+    assert_eq!(
+        first_body["topic"]["repos"],
+        json!(["https://github.com/owner/repo"])
+    );
+    let first_job_id = first_body["job"]["id"].as_str().unwrap().to_string();
+
+    let exact_repeat = mutation(&client, Method::POST, format!("{base}/api/topics/"))
+        .json(&first_input)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(exact_repeat.status(), StatusCode::OK);
+    assert_eq!(body_json(exact_repeat).await["deduplicated"], true);
+
+    let job_conflict = mutation(&client, Method::POST, format!("{base}/api/topics/"))
+        .json(&json!({ "title": "不同主题", "prompt": "不同要求", "repos": ["http://www.github.com/owner/repo/tree/main?x=1#readme"] }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(job_conflict.status(), StatusCode::CONFLICT);
+    let body = body_json(job_conflict).await;
+    assert_eq!(body["duplicateRepo"], "https://github.com/owner/repo");
+    assert_eq!(body["existingJob"]["id"], first_job_id);
+    assert_eq!(body["existingJob"]["status"], "queued");
+
+    let claimed = server
+        .state
+        .queue
+        .claim_next_job("test-worker", None)
+        .unwrap()
+        .unwrap();
+    assert!(server
+        .state
+        .queue
+        .finish_failed(&claimed.id, "test-worker", "模拟失败")
+        .unwrap());
+    let after_failure = mutation(&client, Method::POST, format!("{base}/api/topics/"))
+        .json(&json!({ "title": "失败后重试", "prompt": "不同要求", "repos": ["https://github.com/ORG/REPO.git"] }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(after_failure.status(), StatusCode::ACCEPTED);
+    let retry_job_id = body_json(after_failure).await["job"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(server
+        .state
+        .queue
+        .cancel_job(&retry_job_id)
+        .unwrap()
+        .is_some());
+    let after_cancel = mutation(&client, Method::POST, format!("{base}/api/topics/"))
+        .json(&json!({ "title": "取消后重试", "prompt": "另一要求", "repos": ["https://github.com/owner/repo"] }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(after_cancel.status(), StatusCode::ACCEPTED);
+
+    server.handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn backlog_duplicate_and_enqueue_repo_conflicts_are_rejected() {
+    let server = spawn_test_server().await;
+    let client = reqwest::Client::new();
+    let base = server.url.clone();
+
+    let backlog = mutation(&client, Method::POST, format!("{base}/api/topics/"))
+        .json(&json!({ "title": "待研究仓库", "prompt": "要求", "enqueue": false, "repos": ["https://github.com/Owner/Repo/"] }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(backlog.status(), StatusCode::CREATED);
+    let backlog = body_json(backlog).await;
+    let backlog_id = backlog["topic"]["id"].as_str().unwrap().to_string();
+
+    let duplicate_backlog = mutation(&client, Method::POST, format!("{base}/api/topics/"))
+        .json(&json!({ "title": "另一个主题", "prompt": "另一个要求", "enqueue": false, "repos": ["www.github.com/owner/repo.git"] }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(duplicate_backlog.status(), StatusCode::CONFLICT);
+    let body = body_json(duplicate_backlog).await;
+    assert_eq!(body["duplicateRepo"], "https://github.com/owner/repo");
+    assert_eq!(body["existingTopic"]["id"], backlog_id);
+
+    let direct = mutation(&client, Method::POST, format!("{base}/api/topics/"))
+        .json(&json!({ "title": "直接生成", "prompt": "不同要求", "repos": ["https://github.com/OWNER/repo.git"] }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(direct.status(), StatusCode::ACCEPTED);
+    let direct_body = body_json(direct).await;
+    let direct_job_id = direct_body["job"]["id"].as_str().unwrap().to_string();
+
+    let enqueue = mutation(
+        &client,
+        Method::POST,
+        format!("{base}/api/topics/{backlog_id}/enqueue/"),
+    )
+    .json(&json!({}))
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(enqueue.status(), StatusCode::CONFLICT);
+    let body = body_json(enqueue).await;
+    assert_eq!(body["duplicateRepo"], "https://github.com/owner/repo");
+    assert_eq!(body["existingJob"]["id"], direct_job_id);
+    assert_eq!(body["existingJob"]["status"], "queued");
+    let topic = server.state.state.get_topic(&backlog_id).unwrap().unwrap();
+    assert_eq!(topic.status, knowledge_sea_lib::domain::TopicStatus::Backlog);
+
+    let article_backlog = mutation(&client, Method::POST, format!("{base}/api/topics/"))
+        .json(&json!({ "title": "文章仓库待研究", "prompt": "要求", "enqueue": false, "repos": ["https://github.com/example/other"] }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(article_backlog.status(), StatusCode::CREATED);
+    let article_backlog = body_json(article_backlog).await;
+    let article_backlog_id = article_backlog["topic"]["id"].as_str().unwrap().to_string();
+    write_repo_article(
+        server.root.path(),
+        "repo-article",
+        "仓库已写",
+        "https://github.com/EXAMPLE/other.git",
+    );
+    let enqueue = mutation(
+        &client,
+        Method::POST,
+        format!("{base}/api/topics/{article_backlog_id}/enqueue/"),
+    )
+    .json(&json!({}))
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(enqueue.status(), StatusCode::CONFLICT);
+    let body = body_json(enqueue).await;
+    assert_eq!(body["duplicateRepo"], "https://github.com/example/other");
+    assert_eq!(body["existingArticle"]["slug"], "repo-article");
+    assert_eq!(body["existingArticle"]["title"], "仓库已写");
 
     server.handle.shutdown().await;
 }

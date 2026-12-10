@@ -1,13 +1,21 @@
 use super::{json_response, parse_json, ApiError};
 use crate::app_state::AppState;
-use crate::domain::TopicStatus;
+use crate::domain::{Article, Job, JobStatus, Topic, TopicStatus};
 use crate::harness::mcp::repo_name_from_url;
+use crate::store::db::lock_db;
+use crate::store::queue::{
+    enqueue_job_conn, find_active_by_idempotency_conn, list_active_jobs_conn,
+};
+use crate::store::state::{
+    create_topic_conn, get_topic_conn, list_topics_conn, update_topic_conn,
+};
 use axum::{
     body::Bytes,
     extract::{Path, State},
     http::StatusCode,
     response::Response,
 };
+use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -82,6 +90,225 @@ fn validate_profile(state: &AppState, profile_id: &str) -> Result<(), ApiError> 
     }
 }
 
+struct ArticleRepoConflict {
+    repo_name: String,
+    slug: String,
+    title: String,
+}
+
+struct JobRepoConflict {
+    repo_name: String,
+    id: String,
+    status: JobStatus,
+}
+
+struct TopicRepoConflict {
+    repo_name: String,
+    id: String,
+    title: String,
+}
+
+fn canonical_repo_url(name: &str) -> String {
+    format!("https://github.com/{name}")
+}
+
+fn normalize_repo_names(repos: &[String]) -> Vec<String> {
+    let mut names = Vec::new();
+    for repo in repos {
+        if let Some(name) = repo_name_from_url(repo) {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+    }
+    names
+}
+
+fn overlap(wanted: &[String], candidates: &[String]) -> Option<String> {
+    wanted
+        .iter()
+        .find(|name| candidates.contains(*name))
+        .cloned()
+}
+
+fn find_published_article_repo_conflict(
+    articles: &[Article],
+    repos: &[String],
+) -> Option<ArticleRepoConflict> {
+    let wanted = normalize_repo_names(repos);
+    if wanted.is_empty() {
+        return None;
+    }
+    for article in articles {
+        let candidates = article
+            .source
+            .as_ref()
+            .map(|source| normalize_repo_names(&source.repos))
+            .unwrap_or_default();
+        if let Some(repo_name) = overlap(&wanted, &candidates) {
+            return Some(ArticleRepoConflict {
+                repo_name,
+                slug: article.slug.clone(),
+                title: article.title.clone(),
+            });
+        }
+    }
+    None
+}
+
+fn job_payload_repos(payload_json: &str) -> Vec<String> {
+    serde_json::from_str::<serde_json::Value>(payload_json)
+        .ok()
+        .and_then(|payload| {
+            payload
+                .get("repos")
+                .and_then(serde_json::Value::as_array)
+                .map(|repos| {
+                    repos
+                        .iter()
+                        .filter_map(serde_json::Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+        })
+        .unwrap_or_default()
+}
+
+fn job_payload_topic_id(payload_json: &str) -> Option<String> {
+    serde_json::from_str::<serde_json::Value>(payload_json)
+        .ok()
+        .and_then(|payload| {
+            payload
+                .get("topicId")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string)
+        })
+}
+
+fn find_active_generate_job_repo_conflict(
+    jobs: &[Job],
+    repos: &[String],
+    exclude_topic_id: Option<&str>,
+) -> Option<JobRepoConflict> {
+    let wanted = normalize_repo_names(repos);
+    if wanted.is_empty() {
+        return None;
+    }
+    for job in jobs {
+        if job.job_type != "generate_article"
+            || !matches!(job.status, JobStatus::Queued | JobStatus::Running)
+        {
+            continue;
+        }
+        if exclude_topic_id
+            .is_some_and(|topic_id| job_payload_topic_id(&job.payload_json).as_deref() == Some(topic_id))
+        {
+            continue;
+        }
+        let candidates = normalize_repo_names(&job_payload_repos(&job.payload_json));
+        if let Some(repo_name) = overlap(&wanted, &candidates) {
+            return Some(JobRepoConflict {
+                repo_name,
+                id: job.id.clone(),
+                status: job.status,
+            });
+        }
+    }
+    None
+}
+
+fn find_backlog_topic_repo_conflict(topics: &[Topic], repos: &[String]) -> Option<TopicRepoConflict> {
+    let wanted = normalize_repo_names(repos);
+    if wanted.is_empty() {
+        return None;
+    }
+    for topic in topics {
+        if topic.status != TopicStatus::Backlog {
+            continue;
+        }
+        let candidates = normalize_repo_names(&topic.repos);
+        if let Some(repo_name) = overlap(&wanted, &candidates) {
+            return Some(TopicRepoConflict {
+                repo_name,
+                id: topic.id.clone(),
+                title: topic.title.clone(),
+            });
+        }
+    }
+    None
+}
+
+fn article_conflict_response(conflict: ArticleRepoConflict) -> Response {
+    json_response(
+        StatusCode::CONFLICT,
+        json!({
+            "error": format!("仓库 {} 已生成文章《{}》，请直接阅读或使用改写功能", conflict.repo_name, conflict.title),
+            "duplicateRepo": canonical_repo_url(&conflict.repo_name),
+            "existingArticle": { "slug": conflict.slug, "title": conflict.title },
+        }),
+    )
+}
+
+fn job_status_name(status: JobStatus) -> &'static str {
+    match status {
+        JobStatus::Queued => "queued",
+        JobStatus::Running => "running",
+        JobStatus::Done => "done",
+        JobStatus::Failed => "failed",
+        JobStatus::Cancelled => "cancelled",
+    }
+}
+
+fn job_conflict_response(conflict: JobRepoConflict) -> Response {
+    json_response(
+        StatusCode::CONFLICT,
+        json!({
+            "error": format!("仓库 {} 已在生成队列中（任务状态：{}），请查看队列任务", conflict.repo_name, job_status_name(conflict.status)),
+            "duplicateRepo": canonical_repo_url(&conflict.repo_name),
+            "existingJob": { "id": conflict.id, "status": conflict.status },
+        }),
+    )
+}
+
+fn topic_conflict_response(conflict: TopicRepoConflict) -> Response {
+    json_response(
+        StatusCode::CONFLICT,
+        json!({
+            "error": format!("仓库 {} 已在待研究主题《{}》中，请勿重复保存", conflict.repo_name, conflict.title),
+            "duplicateRepo": canonical_repo_url(&conflict.repo_name),
+            "existingTopic": { "id": conflict.id, "title": conflict.title },
+        }),
+    )
+}
+
+fn in_transaction<T>(
+    conn: &Connection,
+    operation: impl FnOnce(&Connection) -> Result<T, ApiError>,
+) -> Result<T, ApiError> {
+    conn.execute_batch("BEGIN IMMEDIATE")?;
+    match operation(conn) {
+        Ok(value) => {
+            conn.execute_batch("COMMIT")?;
+            Ok(value)
+        }
+        Err(error) => {
+            let _ = conn.execute_batch("ROLLBACK");
+            Err(error)
+        }
+    }
+}
+
+fn published_article_conflict_response(
+    state: &AppState,
+    repos: &[String],
+) -> Result<Option<Response>, ApiError> {
+    if repos.is_empty() {
+        return Ok(None);
+    }
+    let content = crate::content::load::load_content(&state.workspace_root);
+    Ok(find_published_article_repo_conflict(&content.articles, repos).map(article_conflict_response))
+}
+
 pub async fn create_topic(
     State(state): State<AppState>,
     body: Bytes,
@@ -149,20 +376,36 @@ pub async fn create_topic(
         }
     }
 
+    if let Some(response) = published_article_conflict_response(&state, &repos)? {
+        return Ok(response);
+    }
+
     if !input.enqueue {
-        let topic = state.state.create_topic(
-            &title,
-            &prompt,
-            &repos,
-            &input.profile_id,
-            Some(TopicStatus::Backlog),
-            &input.suggested_topics,
-            &input.suggested_tags,
-        )?;
-        return Ok(json_response(
-            StatusCode::CREATED,
-            json!({ "topic": topic, "job": serde_json::Value::Null }),
-        ));
+        let conn = lock_db(&state.state.db)?;
+        return in_transaction(&conn, |conn| -> Result<Response, ApiError> {
+            let jobs = list_active_jobs_conn(conn)?;
+            if let Some(conflict) = find_active_generate_job_repo_conflict(&jobs, &repos, None) {
+                return Ok(job_conflict_response(conflict));
+            }
+            let topics = list_topics_conn(conn)?;
+            if let Some(conflict) = find_backlog_topic_repo_conflict(&topics, &repos) {
+                return Ok(topic_conflict_response(conflict));
+            }
+            let topic = create_topic_conn(
+                conn,
+                &title,
+                &prompt,
+                &repos,
+                &input.profile_id,
+                Some(TopicStatus::Backlog),
+                &input.suggested_topics,
+                &input.suggested_tags,
+            )?;
+            Ok(json_response(
+                StatusCode::CREATED,
+                json!({ "topic": topic, "job": serde_json::Value::Null }),
+            ))
+        });
     }
 
     let key_input = TopicKey {
@@ -176,52 +419,59 @@ pub async fn create_topic(
     };
     let canonical = serde_json::to_string(&key_input)?;
     let key = sha256_hex(&format!("generate:{canonical}"));
-    if let Some(active) = state.queue.find_active_by_idempotency(&key)? {
-        let payload: serde_json::Value = serde_json::from_str(&active.payload_json)?;
-        let topic = payload
-            .get("topicId")
-            .and_then(serde_json::Value::as_str)
-            .and_then(|topic_id| state.state.get_topic(topic_id).ok().flatten());
-        return Ok(json_response(
-            StatusCode::OK,
-            json!({ "topic": topic, "job": active, "deduplicated": true }),
-        ));
-    }
+    let conn = lock_db(&state.state.db)?;
+    in_transaction(&conn, |conn| -> Result<Response, ApiError> {
+        if let Some(active) = find_active_by_idempotency_conn(conn, &key)? {
+            let payload: serde_json::Value = serde_json::from_str(&active.payload_json)?;
+            let topic = payload
+                .get("topicId")
+                .and_then(serde_json::Value::as_str)
+                .and_then(|topic_id| get_topic_conn(conn, topic_id).ok().flatten());
+            return Ok(json_response(
+                StatusCode::OK,
+                json!({ "topic": topic, "job": active, "deduplicated": true }),
+            ));
+        }
+        let jobs = list_active_jobs_conn(conn)?;
+        if let Some(conflict) = find_active_generate_job_repo_conflict(&jobs, &repos, None) {
+            return Ok(job_conflict_response(conflict));
+        }
 
-    let topic = state.state.create_topic(
-        &title,
-        &prompt,
-        &repos,
-        &input.profile_id,
-        Some(TopicStatus::Queued),
-        &input.suggested_topics,
-        &input.suggested_tags,
-    )?;
-    let payload = json!({
-        "topicId": topic.id,
-        "title": title,
-        "prompt": prompt,
-        "repos": repos,
-        "suggestedTopics": input.suggested_topics,
-        "suggestedTags": input.suggested_tags,
-    });
-    let (job, _) = state.queue.enqueue_job(
-        "generate_article",
-        &payload,
-        &input.profile_id,
-        Some(&key),
-        None,
-        None,
-        None,
-    )?;
-    let topic = state
-        .state
-        .update_topic(&topic.id, None, None, Some(Some(&job.id)))?
-        .ok_or_else(|| ApiError::not_found("主题不存在"))?;
-    Ok(json_response(
-        StatusCode::ACCEPTED,
-        json!({ "topic": topic, "job": job }),
-    ))
+        let topic = create_topic_conn(
+            conn,
+            &title,
+            &prompt,
+            &repos,
+            &input.profile_id,
+            Some(TopicStatus::Queued),
+            &input.suggested_topics,
+            &input.suggested_tags,
+        )?;
+        let payload = json!({
+            "topicId": topic.id,
+            "title": title,
+            "prompt": prompt,
+            "repos": repos,
+            "suggestedTopics": input.suggested_topics,
+            "suggestedTags": input.suggested_tags,
+        });
+        let (job, _) = enqueue_job_conn(
+            conn,
+            "generate_article",
+            &payload,
+            &input.profile_id,
+            Some(&key),
+            None,
+            None,
+            None,
+        )?;
+        let topic = update_topic_conn(conn, &topic.id, None, None, Some(Some(&job.id)))?
+            .ok_or_else(|| ApiError::not_found("主题不存在"))?;
+        Ok(json_response(
+            StatusCode::ACCEPTED,
+            json!({ "topic": topic, "job": job }),
+        ))
+    })
 }
 
 pub async fn enqueue_topic(
@@ -240,6 +490,9 @@ pub async fn enqueue_topic(
             "当前状态 {status} 不能直接入队"
         )));
     }
+    if let Some(response) = published_article_conflict_response(&state, &topic.repos)? {
+        return Ok(response);
+    }
     let key = sha256_hex(&format!("topic:{id}"));
     let payload = json!({
         "topicId": topic.id,
@@ -249,25 +502,41 @@ pub async fn enqueue_topic(
         "suggestedTopics": topic.suggested_topics,
         "suggestedTags": topic.suggested_tags,
     });
-    let (job, deduplicated) = state.queue.enqueue_job(
-        "generate_article",
-        &payload,
-        &topic.profile_id,
-        Some(&key),
-        None,
-        None,
-        None,
-    )?;
-    let topic = state
-        .state
-        .update_topic(&id, Some(TopicStatus::Queued), None, Some(Some(&job.id)))?
+    let conn = lock_db(&state.state.db)?;
+    in_transaction(&conn, |conn| -> Result<Response, ApiError> {
+        if find_active_by_idempotency_conn(conn, &key)?.is_none() {
+            let jobs = list_active_jobs_conn(conn)?;
+            if let Some(conflict) =
+                find_active_generate_job_repo_conflict(&jobs, &topic.repos, Some(&topic.id))
+            {
+                return Ok(job_conflict_response(conflict));
+            }
+        }
+        let (job, deduplicated) = enqueue_job_conn(
+            conn,
+            "generate_article",
+            &payload,
+            &topic.profile_id,
+            Some(&key),
+            None,
+            None,
+            None,
+        )?;
+        let topic = update_topic_conn(
+            conn,
+            &id,
+            Some(TopicStatus::Queued),
+            None,
+            Some(Some(&job.id)),
+        )?
         .ok_or_else(|| ApiError::not_found("主题不存在"))?;
-    Ok(json_response(
-        if deduplicated {
-            StatusCode::OK
-        } else {
-            StatusCode::ACCEPTED
-        },
-        json!({ "topic": topic, "job": job, "deduplicated": deduplicated }),
-    ))
+        Ok(json_response(
+            if deduplicated {
+                StatusCode::OK
+            } else {
+                StatusCode::ACCEPTED
+            },
+            json!({ "topic": topic, "job": job, "deduplicated": deduplicated }),
+        ))
+    })
 }

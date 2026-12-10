@@ -112,6 +112,13 @@ export class QueueStore {
       .map((r) => jobRow(r as Row));
   }
 
+  listActiveJobs(): Job[] {
+    return this.db
+      .prepare("SELECT * FROM jobs WHERE status IN ('queued', 'running') ORDER BY created_at DESC")
+      .all()
+      .map((r) => jobRow(r as Row));
+  }
+
   activeJobIds(): Set<string> {
     return new Set(
       this.db

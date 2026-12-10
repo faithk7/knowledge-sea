@@ -3,9 +3,18 @@ import { z } from "zod";
 import { repoNameFromUrl } from "../../../lib/harness/mcp";
 import { getProfile } from "../../../lib/harness/profiles";
 import { assertMutation, jsonError, parseJson } from "../../../lib/server/api";
+import { ArticleStore } from "../../../lib/store/articles";
 import { QueueStore } from "../../../lib/store/queue";
 import { StateStore } from "../../../lib/store/state";
 import { taxonomySummary } from "../../../lib/store/publish";
+import {
+  articleConflictBody,
+  findActiveGenerateJobRepoConflict,
+  findBacklogTopicRepoConflict,
+  findPublishedArticleRepoConflict,
+  jobConflictBody,
+  topicConflictBody,
+} from "../../../lib/topics/repo-duplicates";
 
 const schema = z.object({
   title: z.string().trim().max(160).default(""),
@@ -61,12 +70,36 @@ export async function POST(request: Request) {
     const badTag = input.suggestedTags.find((id) => !validTags.has(id));
     if (badTopic) return Response.json({ error: `建议主题「${badTopic}」不存在` }, { status: 400 });
     if (badTag) return Response.json({ error: `建议标签「${badTag}」不存在` }, { status: 400 });
-    const state = new StateStore();
-    if (!input.enqueue) {
-      const topic = state.createTopic({ ...input, status: "backlog" });
-      return Response.json({ topic, job: null }, { status: 201 });
+    if (input.repos.length > 0) {
+      const articleConflict = findPublishedArticleRepoConflict(await new ArticleStore().listArticles(), input.repos);
+      if (articleConflict) return Response.json(articleConflictBody(articleConflict), { status: 409 });
     }
+    const state = new StateStore();
     const queue = new QueueStore(state.db);
+    if (!input.enqueue) {
+      state.db.exec("BEGIN IMMEDIATE");
+      try {
+        const jobConflict = findActiveGenerateJobRepoConflict(queue.listActiveJobs(), input.repos);
+        if (jobConflict) {
+          const response = Response.json(jobConflictBody(jobConflict), { status: 409 });
+          state.db.exec("COMMIT");
+          return response;
+        }
+        const backlogConflict = findBacklogTopicRepoConflict(state.listTopics(), input.repos);
+        if (backlogConflict) {
+          const response = Response.json(topicConflictBody(backlogConflict), { status: 409 });
+          state.db.exec("COMMIT");
+          return response;
+        }
+        const topic = state.createTopic({ ...input, status: "backlog" });
+        const response = Response.json({ topic, job: null }, { status: 201 });
+        state.db.exec("COMMIT");
+        return response;
+      } catch (error) {
+        state.db.exec("ROLLBACK");
+        throw error;
+      }
+    }
     const key = createHash("sha256").update(`generate:${JSON.stringify(input)}`).digest("hex");
     state.db.exec("BEGIN IMMEDIATE");
     try {
@@ -74,6 +107,12 @@ export async function POST(request: Request) {
       if (active) {
         const payload = JSON.parse(active.payloadJson) as { topicId?: string };
         const response = Response.json({ topic: payload.topicId ? state.getTopic(payload.topicId) : null, job: active, deduplicated: true });
+        state.db.exec("COMMIT");
+        return response;
+      }
+      const jobConflict = findActiveGenerateJobRepoConflict(queue.listActiveJobs(), input.repos);
+      if (jobConflict) {
+        const response = Response.json(jobConflictBody(jobConflict), { status: 409 });
         state.db.exec("COMMIT");
         return response;
       }

@@ -5,8 +5,10 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parse as parseYaml } from "yaml";
 import { POST as createTopic } from "../src/app/api/topics/route.local";
+import { POST as enqueueTopic } from "../src/app/api/topics/[id]/enqueue/route.local";
 import { POST as createRewrite } from "../src/app/api/articles/[slug]/rewrite/route.local";
 import * as database from "../src/lib/db";
+import { repoNameFromUrl } from "../src/lib/harness/mcp";
 import { registerHarnessAdapter } from "../src/lib/harness/registry";
 import type { HarnessAdapter } from "../src/lib/harness/types";
 import { QueueStore } from "../src/lib/store/queue";
@@ -112,6 +114,37 @@ function submitTopic(input: unknown) {
   }));
 }
 
+function enqueueTopicRequest(id: string) {
+  return enqueueTopic(new Request(`http://127.0.0.1:3000/api/topics/${id}/enqueue/`, {
+    method: "POST",
+    headers: { "x-knowledge-sea-mutation": "1" },
+  }), { params: Promise.resolve({ id }) });
+}
+
+function writeRepoArticle(slug: string, title: string, repoUrl: string) {
+  file(`content/articles/${slug}/index.md`, `---
+slug: ${slug}
+title: ${title}
+summary: 摘要
+topics: [agents]
+tags: [setup]
+language: zh
+status: published
+access: free
+published_at: 2026-09-15
+source:
+  origin: generated
+  repos:
+    - ${repoUrl}
+  references: []
+---
+
+## 机制
+
+已有正文。
+`);
+}
+
 function submitRewrite(slug: string, input: unknown) {
   return createRewrite(new Request(`http://127.0.0.1:3000/api/articles/${slug}/rewrite/`, {
     method: "POST",
@@ -167,7 +200,7 @@ describe("worker handlers", () => {
   it("queues a GitHub URL with a default brief, publishes the article and updates topic/search state", async () => {
     const { state, queue } = stores();
     vi.spyOn(database, "getDb").mockReturnValue(state.db);
-    const response = await submitTopic({ repos: ["github.com/org/repo.git/"] });
+    const response = await submitTopic({ repos: ["github.com/org/repo.git/", "https://github.com/ORG/repo/tree/main"] });
     expect(response.status).toBe(202);
     const { topic, job } = await response.json();
     expect(topic).toMatchObject({ title: "org/repo", repos: ["https://github.com/org/repo"], latestJobId: job.id });
@@ -196,6 +229,140 @@ describe("worker handlers", () => {
     expect(response.status).toBe(201);
     expect(await response.json()).toMatchObject({ topic: { title: input.title, prompt: input.prompt, status: "backlog" }, job: null });
     expect(state.listTopics()).toHaveLength(1);
+    expect(queue.listJobs()).toHaveLength(0);
+  });
+
+  it("normalizes GitHub repo identity case-insensitively across URL variants", () => {
+    const variants = [
+      "https://github.com/Owner/Repo",
+      "http://github.com/owner/repo/",
+      "https://www.github.com/OWNER/repo.git",
+      "github.com/owner/repo/tree/main?version=1#readme",
+      "https://github.com/owner/repo/blob/main/README.md",
+    ];
+    expect(variants.map((url) => repoNameFromUrl(url))).toEqual(variants.map(() => "owner/repo"));
+    expect(repoNameFromUrl("https://github.com.evil/owner/repo")).toBeNull();
+    expect(repoNameFromUrl("https://user@github.com/owner/repo")).toBeNull();
+    expect(repoNameFromUrl("https://github.com:444/owner/repo")).toBeNull();
+  });
+
+  it("rejects a repo URL that already has a published article using canonical matching", async () => {
+    const { state, queue } = stores();
+    vi.spyOn(database, "getDb").mockReturnValue(state.db);
+    writeRepoArticle("existing", "已有仓库文章", "https://github.com/Owner/Repo/tree/main");
+
+    const response = await submitTopic({ title: "换个题目", prompt: "换个要求", repos: ["https://www.github.com/owner/repo.git/"] });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({
+      error: "仓库 owner/repo 已生成文章《已有仓库文章》，请直接阅读或使用改写功能",
+      duplicateRepo: "https://github.com/owner/repo",
+      existingArticle: { slug: "existing", title: "已有仓库文章" },
+    });
+    expect(state.listTopics()).toHaveLength(0);
+    expect(queue.listJobs()).toHaveLength(0);
+  });
+
+  it("allows generation again after the previously published article is deleted", async () => {
+    const { state } = stores();
+    vi.spyOn(database, "getDb").mockReturnValue(state.db);
+    writeRepoArticle("existing", "已有仓库文章", "https://github.com/org/repo");
+    expect((await submitTopic({ repos: ["https://github.com/ORG/REPO"] })).status).toBe(409);
+
+    rmSync(join(root, "content", "articles", "existing"), { recursive: true, force: true });
+    const response = await submitTopic({ repos: ["https://github.com/org/repo.git"] });
+    expect(response.status).toBe(202);
+    expect(state.listTopics()).toHaveLength(1);
+  });
+
+  it("rejects a different request for a repo already covered by an active generate job", async () => {
+    const { state, queue } = stores();
+    vi.spyOn(database, "getDb").mockReturnValue(state.db);
+    const first = await submitTopic({ repos: ["https://github.com/Owner/Repo"] });
+    expect(first.status).toBe(202);
+    const firstData = await first.json();
+
+    const conflict = await submitTopic({
+      title: "换一个研究主题",
+      prompt: "换一个研究要求",
+      repos: ["http://www.github.com/owner/repo.git/"],
+    });
+    expect(conflict.status).toBe(409);
+    expect(await conflict.json()).toMatchObject({
+      duplicateRepo: "https://github.com/owner/repo",
+      existingJob: { id: firstData.job.id, status: "queued" },
+    });
+    expect(state.listTopics()).toHaveLength(1);
+    expect(queue.listJobs()).toHaveLength(1);
+  });
+
+  it("allows generation again after prior jobs failed or were cancelled", async () => {
+    const { state, queue } = stores();
+    vi.spyOn(database, "getDb").mockReturnValue(state.db);
+    const first = await submitTopic({ repos: ["https://github.com/org/repo"] });
+    const firstData = await first.json();
+    const claimed = queue.claimNext("test-worker")!;
+    expect(claimed.id).toBe(firstData.job.id);
+    expect(queue.finishFailed(claimed.id, "test-worker", "模拟失败")).toBe(true);
+
+    const afterFailure = await submitTopic({ title: "失败后重试", prompt: "不同要求", repos: ["https://github.com/ORG/REPO.git"] });
+    expect(afterFailure.status).toBe(202);
+    const secondData = await afterFailure.json();
+    expect(queue.cancelJob(secondData.job.id)?.status).toBe("cancelled");
+
+    const afterCancel = await submitTopic({ title: "取消后重试", prompt: "另一个要求", repos: ["http://www.github.com/org/repo/tree/main?x=1#readme"] });
+    expect(afterCancel.status).toBe(202);
+    expect(state.listTopics()).toHaveLength(3);
+  });
+
+  it("rejects piling duplicate repos into backlog", async () => {
+    const { state } = stores();
+    vi.spyOn(database, "getDb").mockReturnValue(state.db);
+    const first = await submitTopic({ title: "仓库主题", prompt: "要求", enqueue: false, repos: ["https://github.com/Owner/Repo/"] });
+    expect(first.status).toBe(201);
+
+    const duplicate = await submitTopic({ title: "另一个主题", prompt: "另一个要求", enqueue: false, repos: ["www.github.com/owner/repo.git"] });
+    expect(duplicate.status).toBe(409);
+    expect(await duplicate.json()).toMatchObject({
+      duplicateRepo: "https://github.com/owner/repo",
+      existingTopic: { title: "仓库主题" },
+    });
+    expect(state.listTopics()).toHaveLength(1);
+  });
+
+  it("blocks enqueueing a backlog topic when another active job covers the repo", async () => {
+    const { state, queue } = stores();
+    vi.spyOn(database, "getDb").mockReturnValue(state.db);
+    const backlog = await submitTopic({ title: "待研究仓库", prompt: "要求", enqueue: false, repos: ["https://github.com/org/repo"] });
+    expect(backlog.status).toBe(201);
+    const backlogData = await backlog.json();
+    const direct = await submitTopic({ title: "直接生成", prompt: "不同要求", repos: ["https://github.com/ORG/repo.git"] });
+    expect(direct.status).toBe(202);
+    const directData = await direct.json();
+
+    const response = await enqueueTopicRequest(backlogData.topic.id);
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({
+      duplicateRepo: "https://github.com/org/repo",
+      existingJob: { id: directData.job.id, status: "queued" },
+    });
+    expect(state.getTopic(backlogData.topic.id)?.status).toBe("backlog");
+    expect(queue.listJobs()).toHaveLength(1);
+  });
+
+  it("blocks enqueueing a backlog topic when a published article covers the repo", async () => {
+    const { state, queue } = stores();
+    vi.spyOn(database, "getDb").mockReturnValue(state.db);
+    const backlog = await submitTopic({ title: "待研究仓库", prompt: "要求", enqueue: false, repos: ["https://github.com/org/repo"] });
+    const backlogData = await backlog.json();
+    writeRepoArticle("repo-article", "仓库已写", "https://github.com/ORG/repo.git");
+
+    const response = await enqueueTopicRequest(backlogData.topic.id);
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({
+      duplicateRepo: "https://github.com/org/repo",
+      existingArticle: { slug: "repo-article", title: "仓库已写" },
+    });
+    expect(state.getTopic(backlogData.topic.id)?.status).toBe("backlog");
     expect(queue.listJobs()).toHaveLength(0);
   });
 

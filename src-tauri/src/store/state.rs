@@ -2,7 +2,7 @@ use crate::domain::{
     Article, DomainResult, Note, NoteKind, NoteReply, NoteStatus, ReplyAuthor, Topic, TopicStatus,
 };
 use crate::store::db::{lock_db, now_iso, SharedDb};
-use rusqlite::{params, params_from_iter, OptionalExtension};
+use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
 use std::collections::HashSet;
 use uuid::Uuid;
 
@@ -96,6 +96,64 @@ pub fn fts_match_query(text: &str) -> Option<String> {
         .map(|t| format!("\"{}\"", t.replace('"', "\"\"")))
         .collect();
     (!tokens.is_empty()).then(|| tokens.join(" AND "))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn create_topic_conn(
+    conn: &Connection,
+    title: &str,
+    prompt: &str,
+    repos: &[String],
+    profile_id: &str,
+    status: Option<TopicStatus>,
+    suggested_topics: &[String],
+    suggested_tags: &[String],
+) -> DomainResult<Topic> {
+    let id = Uuid::new_v4().to_string();
+    let ts = now_iso();
+    conn.execute(
+        "INSERT INTO topics (id, title, prompt, repos_json, profile_id, status, suggested_topics_json, suggested_tags_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        params![id, title, prompt, serde_json::to_string(repos)?, profile_id, enum_code(&status.unwrap_or(TopicStatus::Backlog)), serde_json::to_string(suggested_topics)?, serde_json::to_string(suggested_tags)?, ts, ts],
+    )?;
+    Ok(get_topic_conn(conn, &id)?.expect("created topic"))
+}
+
+pub(crate) fn get_topic_conn(conn: &Connection, id: &str) -> DomainResult<Option<Topic>> {
+    Ok(conn
+        .query_row("SELECT * FROM topics WHERE id = ?", [id], topic_row)
+        .optional()?)
+}
+
+pub(crate) fn list_topics_conn(conn: &Connection) -> DomainResult<Vec<Topic>> {
+    let mut stmt = conn.prepare("SELECT * FROM topics ORDER BY created_at DESC")?;
+    let rows = stmt
+        .query_map([], topic_row)?
+        .collect::<Result<Vec<_>, _>>()?;
+    drop(stmt);
+    Ok(rows)
+}
+
+pub(crate) fn update_topic_conn(
+    conn: &Connection,
+    id: &str,
+    status: Option<TopicStatus>,
+    result_slug: Option<Option<&str>>,
+    latest_job_id: Option<Option<&str>>,
+) -> DomainResult<Option<Topic>> {
+    let Some(current) = get_topic_conn(conn, id)? else {
+        return Ok(None);
+    };
+    let result = result_slug
+        .map(|v| v.map(str::to_string))
+        .unwrap_or(current.result_slug);
+    let latest = latest_job_id
+        .map(|v| v.map(str::to_string))
+        .unwrap_or(current.latest_job_id);
+    conn.execute(
+        "UPDATE topics SET status = ?, result_slug = ?, latest_job_id = ?, updated_at = ? WHERE id = ?",
+        params![enum_code(&status.unwrap_or(current.status)), result, latest, now_iso(), id],
+    )?;
+    get_topic_conn(conn, id)
 }
 
 #[derive(Clone)]
@@ -271,29 +329,27 @@ impl StateStore {
         suggested_topics: &[String],
         suggested_tags: &[String],
     ) -> DomainResult<Topic> {
-        let id = Uuid::new_v4().to_string();
-        let ts = now_iso();
-        lock_db(&self.db)?.execute(
-            "INSERT INTO topics (id, title, prompt, repos_json, profile_id, status, suggested_topics_json, suggested_tags_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            params![id, title, prompt, serde_json::to_string(repos)?, profile_id, enum_code(&status.unwrap_or(TopicStatus::Backlog)), serde_json::to_string(suggested_topics)?, serde_json::to_string(suggested_tags)?, ts, ts],
-        )?;
-        Ok(self.get_topic(&id)?.expect("created topic"))
+        let conn = lock_db(&self.db)?;
+        create_topic_conn(
+            &conn,
+            title,
+            prompt,
+            repos,
+            profile_id,
+            status,
+            suggested_topics,
+            suggested_tags,
+        )
     }
 
     pub fn get_topic(&self, id: &str) -> DomainResult<Option<Topic>> {
         let conn = lock_db(&self.db)?;
-        Ok(conn
-            .query_row("SELECT * FROM topics WHERE id = ?", [id], topic_row)
-            .optional()?)
+        get_topic_conn(&conn, id)
     }
 
     pub fn list_topics(&self) -> DomainResult<Vec<Topic>> {
         let conn = lock_db(&self.db)?;
-        let mut stmt = conn.prepare("SELECT * FROM topics ORDER BY created_at DESC")?;
-        let rows = stmt
-            .query_map([], topic_row)?
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(rows)
+        list_topics_conn(&conn)
     }
 
     pub fn update_topic(
@@ -303,20 +359,8 @@ impl StateStore {
         result_slug: Option<Option<&str>>,
         latest_job_id: Option<Option<&str>>,
     ) -> DomainResult<Option<Topic>> {
-        let Some(current) = self.get_topic(id)? else {
-            return Ok(None);
-        };
-        let result = result_slug
-            .map(|v| v.map(str::to_string))
-            .unwrap_or(current.result_slug);
-        let latest = latest_job_id
-            .map(|v| v.map(str::to_string))
-            .unwrap_or(current.latest_job_id);
-        lock_db(&self.db)?.execute(
-            "UPDATE topics SET status = ?, result_slug = ?, latest_job_id = ?, updated_at = ? WHERE id = ?",
-            params![enum_code(&status.unwrap_or(current.status)), result, latest, now_iso(), id],
-        )?;
-        self.get_topic(id)
+        let conn = lock_db(&self.db)?;
+        update_topic_conn(&conn, id, status, result_slug, latest_job_id)
     }
 
     pub fn delete_topic(&self, id: &str) -> DomainResult<bool> {

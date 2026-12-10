@@ -7,6 +7,19 @@ import type { Job, Topic } from "../../lib/store/types";
 import { QUEUE_UPDATED_EVENT } from "../queue/QueueView";
 
 type Term = { id: string; label: string };
+type DuplicateTarget = { href: string; label: string } | null;
+
+function duplicateTargetFrom(result: unknown): DuplicateTarget {
+  if (!result || typeof result !== "object") return null;
+  const body = result as { existingArticle?: { slug?: unknown }; existingJob?: { id?: unknown } };
+  if (typeof body.existingArticle?.slug === "string") {
+    return { href: `/articles/${encodeURIComponent(body.existingArticle.slug)}/`, label: "查看已有文章" };
+  }
+  if (typeof body.existingJob?.id === "string") {
+    return { href: `/queue/?job=${encodeURIComponent(body.existingJob.id)}`, label: "查看队列任务" };
+  }
+  return null;
+}
 
 function topicSummaryText(topic: Topic): string {
   const prompt = topic.prompt.replace(/\s+/g, " ").trim();
@@ -33,6 +46,7 @@ export function ExploreView({ showTopicPool = false }: { showTopicPool?: boolean
   const [status, setStatus] = useState("");
   const [busy, setBusy] = useState(false);
   const [pendingTopicId, setPendingTopicId] = useState<string | null>(null);
+  const [duplicateTarget, setDuplicateTarget] = useState<DuplicateTarget>(null);
 
   const loadOptions = useCallback(async () => {
     const [profilesResponse, taxonomyResponse] = await Promise.all([fetch("/api/profiles/"), fetch("/api/taxonomy/")]);
@@ -65,7 +79,7 @@ export function ExploreView({ showTopicPool = false }: { showTopicPool?: boolean
   const submit = async (form: HTMLFormElement) => {
     const data = new FormData(form);
     const enqueue = data.get("enqueue") === "on";
-    setBusy(true); setError(""); setStatus("");
+    setBusy(true); setError(""); setStatus(""); setDuplicateTarget(null);
     try {
       const response = await fetch("/api/topics/", {
         method: "POST", headers: { "content-type": "application/json", "x-knowledge-sea-mutation": "1" },
@@ -78,8 +92,12 @@ export function ExploreView({ showTopicPool = false }: { showTopicPool?: boolean
         }),
       });
       const result = await response.json();
-      if (!response.ok) throw new Error(result.error ?? "创建失败");
+      if (!response.ok) {
+        setDuplicateTarget(response.status === 409 ? duplicateTargetFrom(result) : null);
+        throw new Error(result.error ?? "创建失败");
+      }
       form.reset();
+      setDuplicateTarget(null);
       setStatus(enqueue ? "研究任务已提交并加入队列" : "研究主题已保存到待研究列表");
       window.dispatchEvent(new Event(QUEUE_UPDATED_EVENT));
       if (showTopicPool) await loadTopics();
@@ -89,10 +107,15 @@ export function ExploreView({ showTopicPool = false }: { showTopicPool?: boolean
 
   const enqueueTopic = async (topic: Topic) => {
     if (pendingTopicId === topic.id) return;
-    setPendingTopicId(topic.id); setError(""); setStatus("");
+    setPendingTopicId(topic.id); setError(""); setStatus(""); setDuplicateTarget(null);
     try {
       const response = await fetch(`/api/topics/${topic.id}/enqueue/`, { method: "POST", headers: { "x-knowledge-sea-mutation": "1" } });
-      if (!response.ok) throw new Error((await response.json()).error ?? "加入队列失败");
+      const result = await response.json();
+      if (!response.ok) {
+        setDuplicateTarget(response.status === 409 ? duplicateTargetFrom(result) : null);
+        throw new Error(result.error ?? "加入队列失败");
+      }
+      setDuplicateTarget(null);
       setStatus(`「${topic.title}」已加入生成队列`);
       window.dispatchEvent(new Event(QUEUE_UPDATED_EVENT));
       await loadTopics();
@@ -125,7 +148,10 @@ export function ExploreView({ showTopicPool = false }: { showTopicPool?: boolean
         </details>
         <button type="submit" disabled={busy} aria-busy={busy}>{busy ? "提交中…" : "提交研究任务"}</button>
       </form>
-      {error && <p className="error" role="alert">{error}</p>}
+      {error && <p className="error" role="alert">
+        {error}
+        {duplicateTarget && <>{" "}<Link href={duplicateTarget.href}>{duplicateTarget.label}</Link></>}
+      </p>}
       {showTopicPool && (
         <section>
           <h2>主题池</h2>
