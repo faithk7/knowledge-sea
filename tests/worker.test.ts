@@ -537,7 +537,7 @@ describe("worker handlers", () => {
     expect(state.ftsLookup("自动生成").filter((hit) => hit.entityId === "colliding-slug")).toHaveLength(1);
   });
 
-  it("accepts a rewrite without rendering or validating unrelated articles", async () => {
+  it("accepts a default rewrite without rendering or validating unrelated articles", async () => {
     const { state, queue } = stores();
     vi.spyOn(database, "getDb").mockReturnValue(state.db);
     file("content/articles/broken-unrelated/index.md", `---
@@ -555,19 +555,21 @@ published_at: 2026-09-15
 坏正文。
 `);
     const started = performance.now();
-    const response = await submitRewrite("existing", { instruction: "补充图解", noteIds: [] });
+    const response = await submitRewrite("existing", {});
     expect(performance.now() - started).toBeLessThan(200);
     expect(response.status).toBe(202);
     expect(queue.listJobs()).toHaveLength(1);
+    const { job } = await response.json();
+    expect(JSON.parse(job.payloadJson)).toMatchObject({ instruction: "", noteIds: [] });
   });
 
-  it("rejects a rewrite with neither an instruction nor valid notes", async () => {
+  it("rejects a rewrite with only notes that do not belong to the article", async () => {
     const { state, queue } = stores();
     vi.spyOn(database, "getDb").mockReturnValue(state.db);
     const foreign = state.createNote({ slug: "other-article", kind: "note", body: "不属于本文" });
     const response = await submitRewrite("existing", { instruction: "", noteIds: [foreign.id] });
     expect(response.status).toBe(400);
-    expect((await response.json()).error).toContain("改写指令");
+    expect((await response.json()).error).toContain("所选笔记或问答不可用");
     expect(queue.listJobs()).toHaveLength(0);
   });
 

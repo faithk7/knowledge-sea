@@ -1097,8 +1097,8 @@ export function ArticleWorkbench({ slug, html }: { slug: string; html: string })
     setRewriteInstruction((current) => current.trim() ? `${current.trimEnd()}\n${text}` : text);
   };
   const submitRewrite = async () => {
+    if (rewriteBusy || rewriteJobActive) return;
     const noteIds = markedNotes.map((note) => note.id);
-    if (rewriteBusy || (!rewriteInstruction.trim() && noteIds.length === 0)) return;
     setRewriteBusy(true); setRewriteError(""); setStatus("");
     try {
       const response = await mutationFetch(`/api/articles/${encodeURIComponent(slug)}/rewrite/`, {
@@ -1295,7 +1295,7 @@ export function ArticleWorkbench({ slug, html }: { slug: string; html: string })
                 <strong>快速改写</strong>
                 <span>已选 {markedNotes.length} / {notes.length} 条笔记</span>
               </div>
-              <label htmlFor="quick-rewrite-instruction">改写指令</label>
+              <label htmlFor="quick-rewrite-instruction">改写指令（可选）</label>
               <textarea
                 id="quick-rewrite-instruction"
                 ref={quickRewriteInstructionRef}
@@ -1308,13 +1308,13 @@ export function ArticleWorkbench({ slug, html }: { slug: string; html: string })
                   }
                 }}
                 rows={3}
-                placeholder="说明想如何改写；也可以只勾选笔记与问答。"
+                placeholder="留空则按默认指引改写"
                 aria-describedby="quick-rewrite-guidance"
               />
               <label className="check"><input type="checkbox" checked={clearNotes} onChange={(e) => updateClearNotes(e.target.checked)} />改写完成后清除已纳入笔记</label>
               {rewriteError && <p className="error" role="alert">{rewriteError}</p>}
               <div className="actions quick-rewrite-actions">
-                <button type="button" disabled={rewriteBusy || rewriteJobActive || (!rewriteInstruction.trim() && markedNotes.length === 0)} aria-busy={rewriteBusy || rewriteJobActive} onClick={() => void submitRewrite()}>{rewriteBusy ? "提交中…" : rewriteJobActive ? "改写进行中…" : rewriteJobTerminal ? "重新提交改写" : "提交改写"}</button>
+                <button type="button" disabled={rewriteBusy || rewriteJobActive} aria-busy={rewriteBusy || rewriteJobActive} onClick={() => void submitRewrite()}>{rewriteBusy ? "提交中…" : rewriteJobActive ? "改写进行中…" : rewriteJobTerminal ? "重新提交改写" : "提交改写"}</button>
                 <button type="button" className="linklike" onClick={focusRewritePanel}>展开侧栏</button>
               </div>
               <div className="quick-rewrite-footer">
@@ -1396,7 +1396,7 @@ export function ArticleWorkbench({ slug, html }: { slug: string; html: string })
                     <button key={preset} type="button" className="prompt-chip" onClick={() => appendRewritePreset(preset)}>{preset}</button>
                   ))}
                 </div>
-                <label htmlFor="rewrite-instruction">改写指令</label>
+                <label htmlFor="rewrite-instruction">改写指令（可选）</label>
                 <textarea
                   id="rewrite-instruction"
                   ref={rewriteInstructionRef}
@@ -1409,7 +1409,7 @@ export function ArticleWorkbench({ slug, html }: { slug: string; html: string })
                     }
                   }}
                   rows={3}
-                  placeholder="说明想如何改写；也可以只勾选笔记与问答。"
+                  placeholder="留空则按默认指引改写"
                   aria-describedby="rewrite-submit-hint"
                 />
                 <div className="rewrite-options">
@@ -1421,7 +1421,7 @@ export function ArticleWorkbench({ slug, html }: { slug: string; html: string })
                 </div>
                 {rewriteError && <p className="error" role="alert">{rewriteError}</p>}
                 <div className="actions rewrite-submit-row">
-                  <button type="button" disabled={rewriteBusy || rewriteJobActive || (!rewriteInstruction.trim() && markedNotes.length === 0)} aria-busy={rewriteBusy || rewriteJobActive} onClick={() => void submitRewrite()}>{rewriteBusy ? "提交中…" : rewriteJobActive ? "改写进行中…" : rewriteSubmitLabel}</button>
+                  <button type="button" disabled={rewriteBusy || rewriteJobActive} aria-busy={rewriteBusy || rewriteJobActive} onClick={() => void submitRewrite()}>{rewriteBusy ? "提交中…" : rewriteJobActive ? "改写进行中…" : rewriteSubmitLabel}</button>
                   <small id="rewrite-submit-hint" className="hint">Ctrl/Cmd + Enter</small>
                 </div>
                 <p className="hint rewrite-guidance">{REWRITE_GUIDANCE}</p>

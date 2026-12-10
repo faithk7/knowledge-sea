@@ -229,9 +229,9 @@ pub async fn enqueue_rewrite(
         })
         .cloned()
         .collect::<Vec<_>>();
-    if instruction.is_empty() && valid_note_ids.is_empty() {
+    if instruction.is_empty() && !input.note_ids.is_empty() && valid_note_ids.is_empty() {
         return Err(ApiError::bad(
-            "请填写改写指令，或至少选择一条属于本文的笔记或问答",
+            "所选笔记或问答不可用，请重新选择或取消选择",
         ));
     }
     let payload = json!({

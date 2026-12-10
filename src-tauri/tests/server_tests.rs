@@ -508,24 +508,24 @@ async fn star_notes_replies_ask_promote_and_rewrite_round_trip() {
         .unwrap();
     assert_eq!(body_json(rewrite_job).await["job"], Value::Null);
 
-    let empty_rewrite = mutation(
+    let invalid_notes_rewrite = mutation(
         &client,
         Method::POST,
         format!("{base}/api/articles/existing/rewrite/"),
     )
-    .json(&json!({}))
+    .json(&json!({ "noteIds": ["missing-note"] }))
     .send()
     .await
     .unwrap();
-    assert_eq!(empty_rewrite.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(invalid_notes_rewrite.status(), StatusCode::BAD_REQUEST);
     assert_eq!(
-        body_json(empty_rewrite).await["error"],
-        "请填写改写指令，或至少选择一条属于本文的笔记或问答"
+        body_json(invalid_notes_rewrite).await["error"],
+        "所选笔记或问答不可用，请重新选择或取消选择"
     );
 
     let rewrite_url = format!("{base}/api/articles/existing/rewrite/");
     let rewrite = mutation(&client, Method::POST, rewrite_url.clone())
-        .json(&json!({ "instruction": "精简表达", "clearNotes": true }))
+        .json(&json!({ "clearNotes": true }))
         .send()
         .await
         .unwrap();
@@ -542,6 +542,8 @@ async fn star_notes_replies_ask_promote_and_rewrite_round_trip() {
     let rewrite_detail = body_json(rewrite_detail).await;
     let rewrite_payload: Value =
         serde_json::from_str(rewrite_detail["job"]["payloadJson"].as_str().unwrap()).unwrap();
+    assert_eq!(rewrite_payload["instruction"], "");
+    assert_eq!(rewrite_payload["noteIds"], json!([]));
     assert_eq!(rewrite_payload["clearNotes"], true);
     let rewrite_again = mutation(&client, Method::POST, rewrite_url)
         .json(&json!({ "instruction": "精简表达" }))

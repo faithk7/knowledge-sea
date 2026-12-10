@@ -38,8 +38,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ slu
     }
     const state = new StateStore();
     const validNoteIds = [...new Set(input.noteIds)].filter((id) => state.getNote(id)?.slug === slug);
-    if (!input.instruction && validNoteIds.length === 0) {
-      throw new ApiError(400, "请填写改写指令，或至少选择一条属于本文的笔记或问答");
+    if (!input.instruction && input.noteIds.length > 0 && validNoteIds.length === 0) {
+      throw new ApiError(400, "所选笔记或问答不可用，请重新选择或取消选择");
     }
     const { job, deduplicated } = new QueueStore(state.db).enqueueJob({
       type: "rewrite_article",

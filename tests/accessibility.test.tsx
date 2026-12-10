@@ -499,6 +499,24 @@ describe("simplified drawer interactions", () => {
     expect(JSON.parse(String(rewritePost?.[1]?.body))).toMatchObject({ instruction: "图解化密集段落", noteIds: [note.id], clearNotes: false, markNotesResolved: false });
   });
 
+  it("submits a quick rewrite with default guidance and no notes", async () => {
+    const { container, fetchMock } = await renderWorkbenchWithNotes([], "<p>正文</p>");
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>(".sticky-rewrite-trigger")?.click();
+      await flush();
+    });
+    const submit = container.querySelector<HTMLButtonElement>(".quick-rewrite-actions button")!;
+    expect(submit.disabled).toBe(false);
+    fetchMock.mockResolvedValueOnce({ ok: true, json: async () => ({ job: { id: "job-rewrite", status: "queued" } }) });
+    await act(async () => {
+      submit.click();
+      await flush();
+    });
+    const rewritePost = fetchMock.mock.calls.find(([url, init]) => String(url).includes("/api/articles/article/rewrite/") && init?.method === "POST");
+    expect(JSON.parse(String(rewritePost?.[1]?.body))).toMatchObject({ instruction: "", noteIds: [], clearNotes: false });
+    expect(submit.disabled).toBe(true);
+  });
+
   it("saves a highlight directly from the sidebar selection preview and includes it in rewrite", async () => {
     const { container, fetchMock } = await renderWorkbenchWithNotes([], '<p data-block-id="b">正文第一段用于验证浮动操作。</p>');
     await selectParagraphText(container);
@@ -782,7 +800,7 @@ describe("inline note editing and rewrite controls", () => {
       [...panel.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "清空")?.click();
       await flush();
     });
-    expect(submit.disabled).toBe(true);
+    expect(submit.disabled).toBe(false);
 
     await act(async () => {
       [...panel.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "图解化密集段落")?.click();
