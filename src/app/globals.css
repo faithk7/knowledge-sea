@@ -654,7 +654,8 @@ article > header .chips { margin-top: .85rem; }
   transition: color 160ms var(--ease), background-color 160ms var(--ease);
 }
 .article-toc a:hover, .article-toc a:focus-visible { color: var(--accent-strong); background: var(--accent-soft); text-decoration: none; }
-.article-toc a:active, .article-toc a[aria-current="true"] { color: var(--accent-strong); background: color-mix(in srgb, var(--accent-soft) 72%, var(--surface)); }
+.article-toc a:active, .article-toc a[aria-current="location"] { color: var(--accent-strong); background: color-mix(in srgb, var(--accent-soft) 72%, var(--surface)); }
+.article-toc a[aria-current="location"] { box-shadow: inset 2px 0 var(--accent); }
 .prose [id^="section-"] { scroll-margin-top: 5.6rem; }
 
 @media (min-width: 62rem) {

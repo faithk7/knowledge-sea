@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ArticleCard } from "../../../components/ArticleCard";
+import { ArticleToc } from "../../../components/ArticleToc";
 import { formatDate } from "../../../lib/format";
 import { toMeta } from "../../../lib/meta";
 import { relatedTo } from "../../../lib/recommend";
@@ -84,16 +85,7 @@ export async function ArticlePageImpl({ params, starredSlugs }: ArticleParams & 
           </ul>
         </header>
         {article.headings.length > 0 && (
-          <nav className="article-toc" aria-labelledby="article-toc-title">
-            <p id="article-toc-title">{article.language === "zh" ? "目录" : "Contents"}</p>
-            <ul>
-              {article.headings.map(({ id, text, depth }) => (
-                <li key={id} style={{ paddingInlineStart: `${(depth - 2) * 0.65}rem` }}>
-                  <a href={`#${id}`}>{text}</a>
-                </li>
-              ))}
-            </ul>
-          </nav>
+          <ArticleToc headings={article.headings} language={article.language} />
         )}
         <div className="article-reading">
           <ArticleWorkbench slug={article.slug} html={article.html} />

@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
+import { ArticleToc } from "../src/components/ArticleToc";
 import { ArticleWorkbench, computeBubblePosition } from "../src/components/ArticleWorkbench";
 import { SearchForm } from "../src/components/SearchForm";
 import { StarButton } from "../src/components/StarButton";
@@ -161,6 +162,46 @@ describe("accessibility markup", () => {
     expect(html).toContain('aria-label="取消星标（当前已星标）"');
     expect(html).toContain('<span aria-hidden="true">★</span>');
   });
+});
+
+it("follows the current article heading inside the table of contents without moving focus", async () => {
+  const headings = [
+    { id: "section-first", text: "First", depth: 2 },
+    { id: "section-second", text: "Second", depth: 3 },
+  ];
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  mounted.push({ root, container });
+  await act(async () => {
+    root.render(
+      <article>
+        <ArticleToc language="en" headings={headings} />
+        <h2 id="section-first">First</h2>
+        <h3 id="section-second">Second</h3>
+      </article>,
+    );
+  });
+  const toc = container.querySelector("nav")!;
+  const first = toc.querySelector<HTMLAnchorElement>('a[href="#section-first"]')!;
+  const second = toc.querySelector<HTMLAnchorElement>('a[href="#section-second"]')!;
+  const secondHeading = vi.spyOn(container.querySelector("h3")!, "getBoundingClientRect");
+  vi.spyOn(toc, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 100, 200, 100));
+  vi.spyOn(toc, "clientHeight", "get").mockReturnValue(100);
+  vi.spyOn(first, "getBoundingClientRect").mockImplementation(() => new DOMRect(0, 110 - toc.scrollTop, 180, 25));
+  vi.spyOn(second, "getBoundingClientRect").mockImplementation(() => new DOMRect(0, 240 - toc.scrollTop, 180, 25));
+  first.focus();
+
+  for (const [offset, current, scrollTop] of [[400, first, 0], [0, second, 65], [400, first, 10]] as const) {
+    secondHeading.mockReturnValue(new DOMRect(0, offset, 400, 24));
+    await act(async () => {
+      window.dispatchEvent(new Event("scroll"));
+      await nextFrame();
+    });
+    expect(toc.querySelector('[aria-current="location"]')).toBe(current);
+    expect(toc.scrollTop).toBe(scrollTop);
+  }
+  expect(document.activeElement).toBe(first);
 });
 
 describe("inline note highlights", () => {
