@@ -137,12 +137,162 @@ export function buildDshPatchYaml(
     },
   );
   if (jobType === "generate_article" || jobType === "rewrite_article") {
-    entries.push({
-      id: "skill-filesystem",
-      config: { includeDefaultRoots: false, customSkillDirs: [join(process.cwd(), "config", "dsh-skills")] },
-    });
+    entries.push(
+      {
+        id: "skill-filesystem",
+        config: { includeDefaultRoots: false, customSkillDirs: [join(process.cwd(), "config", "dsh-skills")] },
+      },
+      { id: "subagent", config: { maxDepth: 1, maxActiveSubagents: 3 } },
+      { id: "workflow-ptc", config: { maxConcurrentAgents: 3, maxTotalAgents: 8 } },
+      { id: "tool-workflow", config: { enableRunInBackground: false } },
+    );
+  } else if (jobType === "answer_question") {
+    entries.push(
+      { id: "tool-workflow", disabled: true },
+      { id: "tool-subagent", disabled: true },
+      { id: "tool-subagent-fork", disabled: true },
+    );
   }
   return stringifyYaml(entries);
+}
+
+type DshLogLevel = "info" | "warn";
+type DshEvent = {
+  type?: unknown;
+  phase?: unknown;
+  step?: unknown;
+  tool?: unknown;
+  callId?: unknown;
+  status?: unknown;
+  text?: unknown;
+  input?: unknown;
+  result?: unknown;
+};
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function sanitizeDisplayLabel(value: string, maxChars: number): string {
+  return Array.from(value.replace(/\s+/g, " ").trim()).slice(0, maxChars).join("");
+}
+
+function sanitizedField(value: unknown, maxChars: number): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const sanitized = sanitizeDisplayLabel(value, maxChars);
+  return sanitized || undefined;
+}
+
+function workflowCallMessage(input: unknown): string {
+  const meta = isRecord(input) ? input.meta : undefined;
+  const name = sanitizedField(isRecord(meta) ? meta.name : undefined, 60);
+  if (!name) return "DSH：调用工具 workflow";
+  const phases = (isRecord(meta) && Array.isArray(meta.phases) ? meta.phases : [])
+    .map((phase) => sanitizedField(isRecord(phase) ? phase.title : undefined, 24))
+    .filter((phase): phase is string => Boolean(phase))
+    .slice(0, 6);
+  return phases.length > 0
+    ? `DSH：启动动态工作流「${name}」（阶段：${phases.join(" → ")}）`
+    : `DSH：启动动态工作流「${name}」`;
+}
+
+function subagentCallMessage(input: unknown, tool: string): string {
+  if (isRecord(input)) {
+    for (const key of ["name", "description", "label"]) {
+      const label = sanitizedField(input[key], 60);
+      if (label) return `DSH：委派子代理（${label}）`;
+    }
+  }
+  return `DSH：调用工具 ${tool}`;
+}
+
+function agentsStartedFromStructured(value: unknown): number | undefined {
+  if (!isRecord(value)) return undefined;
+  const direct = value.agentsStarted;
+  if (Number.isSafeInteger(direct)) return direct as number;
+  return agentsStartedFromNested(value.result);
+}
+
+function agentsStartedFromNested(value: unknown): number | undefined {
+  if (!isRecord(value)) return undefined;
+  const count = value.agentsStarted;
+  return Number.isSafeInteger(count) ? count as number : undefined;
+}
+
+function agentsStartedFromText(text: string): number | undefined {
+  try {
+    const count = agentsStartedFromStructured(JSON.parse(text));
+    if (count !== undefined) return count;
+  } catch {}
+  const match = /^workflow "[^"\r\n]+" completed \((\d+) agents?\)\./m.exec(text);
+  return match ? Number.parseInt(match[1]!, 10) : undefined;
+}
+
+function agentsStartedFromResult(result: unknown): number | undefined {
+  if (typeof result === "string") return agentsStartedFromText(result);
+  return agentsStartedFromStructured(result);
+}
+
+export class DshEventParser {
+  private readonly calls = new Map<string, string>();
+  outputText = "";
+
+  parseLine(line: string): Array<[DshLogLevel, string]> {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(line);
+    } catch {
+      return [];
+    }
+    if (!isRecord(parsed)) return [];
+    const event = parsed as DshEvent;
+    const logs: Array<[DshLogLevel, string]> = [];
+    switch (event.type) {
+      case "session":
+        logs.push(["info", "DSH：会话已启动"]);
+        break;
+      case "status":
+        if (event.phase === "step_start" && Number.isSafeInteger(event.step)) logs.push(["info", `DSH：开始分析步骤 ${event.step}`]);
+        break;
+      case "tool_call": {
+        if (typeof event.callId !== "string" || typeof event.tool !== "string" || !/^[a-z0-9_.:-]{1,100}$/i.test(event.tool)) break;
+        this.calls.set(event.callId, event.tool);
+        const message = event.tool === "workflow"
+          ? workflowCallMessage(event.input)
+          : event.tool === "subagent" || event.tool === "subagent_fork"
+            ? subagentCallMessage(event.input, event.tool)
+            : `DSH：调用工具 ${event.tool}`;
+        logs.push(["info", message]);
+        break;
+      }
+      case "tool_result": {
+        if (typeof event.callId !== "string") break;
+        const tool = this.calls.get(event.callId);
+        if (!tool) break;
+        this.calls.delete(event.callId);
+        const error = event.status === "error";
+        const message = error
+          ? `DSH：工具 ${tool} 失败`
+          : tool === "workflow"
+            ? (() => {
+                const count = agentsStartedFromResult(event.result);
+                return count === undefined ? "DSH：工具 workflow 完成" : `DSH：动态工作流完成（子代理数：${count}）`;
+              })()
+            : `DSH：工具 ${tool} 完成`;
+        logs.push([error ? "warn" : "info", message]);
+        break;
+      }
+      case "text":
+        if (typeof event.text === "string" && event.text.startsWith("研究进度：")) {
+          logs.push(["info", Array.from(event.text.split(/\r?\n/, 1)[0]!).slice(0, 240).join("")]);
+        }
+        break;
+      case "final":
+        if (typeof event.text === "string") this.outputText = event.text.trim();
+        break;
+    }
+    return logs;
+  }
 }
 
 async function runDshBackend(
@@ -168,44 +318,13 @@ async function runDshBackend(
 
   req.onLog("info", `调用 DeepSeek Harness (${backend.binary} --profile ${backend.dshProfile}, provider=${backend.provider}, model=${req.profile.model})`);
   try {
-    let outputText = "";
-    const calls = new Map<string, string>();
+    const parser = new DshEventParser();
     const { stderr, code } = await spawnWithAbort(backend.binary, args, {
       cwd: req.workingDir ?? process.cwd(),
       signal: req.signal,
       stdinText: combinedPrompt,
       onStdoutLine(line) {
-        let event: { type?: string; phase?: string; step?: number; tool?: string; callId?: string; status?: string; text?: string } | null;
-        try { event = JSON.parse(line); } catch { return; }
-        switch (event?.type) {
-          case "session":
-            req.onLog("info", "DSH：会话已启动");
-            break;
-          case "status":
-            if (event.phase === "step_start" && Number.isSafeInteger(event.step)) req.onLog("info", `DSH：开始分析步骤 ${event.step}`);
-            break;
-          case "tool_call":
-            if (typeof event.callId !== "string" || typeof event.tool !== "string" || !/^[a-z0-9_.:-]{1,100}$/i.test(event.tool)) break;
-            calls.set(event.callId, event.tool);
-            req.onLog("info", `DSH：调用工具 ${event.tool}`);
-            break;
-          case "tool_result": {
-            if (typeof event.callId !== "string") break;
-            const tool = calls.get(event.callId);
-            if (!tool) break;
-            calls.delete(event.callId);
-            req.onLog(event.status === "error" ? "warn" : "info", `DSH：工具 ${tool} ${event.status === "error" ? "失败" : "完成"}`);
-            break;
-          }
-          case "text":
-            if (typeof event.text === "string" && event.text.startsWith("研究进度：")) {
-              req.onLog("info", event.text.split(/\r?\n/, 1)[0]!.slice(0, 240));
-            }
-            break;
-          case "final":
-            if (typeof event.text === "string") outputText = event.text.trim();
-            break;
-        }
+        for (const [level, message] of parser.parseLine(line)) req.onLog(level, message);
       },
     });
     if (code !== 0) {
@@ -214,9 +333,9 @@ async function runDshBackend(
       if (/401|402|403|insufficient_balance|invalid_api_key|model_not_found/i.test(detail)) error.retryable = false;
       throw error;
     }
-    if (!outputText) throw new Error(`dsh 返回了空内容${stderr ? `：${stderr.slice(-500)}` : ""}`);
+    if (!parser.outputText) throw new Error(`dsh 返回了空内容${stderr ? `：${stderr.slice(-500)}` : ""}`);
     req.onLog("info", "DSH：已收到最终结果");
-    return { outputText, citations: [] };
+    return { outputText: parser.outputText, citations: [] };
   } finally {
     rmSync(patchFile, { force: true });
   }

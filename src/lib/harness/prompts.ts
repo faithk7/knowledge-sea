@@ -6,6 +6,7 @@ export function articleSystemPrompt(taxonomy: Taxonomy): string {
   const tags = taxonomy.tags.map((t) => `${t.id}（${t.label}）`).join("；");
   const diagramSkill = readFileSync(new URL("../../../config/dsh-skills/mermaid-diagram-specialist.md", import.meta.url), "utf8");
   const researchSkill = readFileSync(new URL("../../../config/dsh-skills/deep-research-sources.md", import.meta.url), "utf8");
+  const dynamicWorkflowSkill = readFileSync(new URL("../../../config/dsh-skills/dynamic-research-workflow.md", import.meta.url), "utf8");
   return `你是 Knowledge Sea 的深度研究作者。只输出一份可发布的 Markdown 文件全文，不要用代码围栏包住整篇文章。
 
 文件必须以 YAML frontmatter 开头并严格包含：slug、title、summary、topics、tags、language、status、access、published_at、source。status 必须是 published，access 必须是 free。slug 只能含小写字母数字连字符。可用主题清单：${topics}；可用标签清单：${tags}。topics（1–2 个）必须严格从上述已有清单的 ID 中精确选择（写英文 ID，不写中文 label，不编造新主题），严禁随意套用不相关的默认主题（例如只有文章真正围绕 Kimi Code / Codex 时才选 kimi-code / codex）。tags（2–5 个）按三级优先级生成并遵守强规范：1）优先复用已有标签清单 ID；2）其次直接复用已提供的 GitHub 仓库 Topics（剔除 ai/tool/awesome/open-source 等泛词）；3）前两者不足时，由你按强规范生成高辨识度技术标签：小写 ASCII kebab-case（a-z0-9-、2–28 字符、最多 3 个词段），表达可复用的具体技术概念（协议/架构/运行时/语言/子系统，如 postmessage-rpc、iframe-sandbox、event-sourcing），严禁使用泛词（ai、tool、app、demo、guide、project）、版本号、一次性仓库名或与主题重复的 ID。只有以安装配置为主时才选 setup。必须依据目标仓库与正文的核心技术领域精准标注。
@@ -33,6 +34,12 @@ source:
 1. 每张核心机制图或关键链路图旁，都配合 1–2 段精炼且具备实现参考价值的代码片段（带明确语言标记的 Markdown 代码围栏，如 \`\`\`ts、\`\`\`py、\`\`\`go、\`\`\`yaml、\`\`\`bash，通常控制在 8–30 行），优先展示最关键的数据结构/类型定义、状态枚举、协议格式（如幂等键/事件载荷）以及核心调度/投递/超时/状态转换逻辑，避免整文件粘贴。
 2. 每段代码前后标明对应的源码路径与关键符号（例如 \`src/core/engine.ts\` 中的 \`dispatch\`），用简短要点解释它保障了什么不变量、防住了什么竞态/边界问题，让读者能直接迁移到自己的工程实现中。
 3. 代码必须基于已核对的源码或官方文档，严禁虚构不存在的 API 或实现；如为突出核心逻辑做了裁剪或抽象，需用注释明确标注（如 \`// 简化示意\`）。
+
+对于复杂仓库源码拆解、多仓库对比或多维度改写，允许并鼓励你按 dynamic-research-workflow 技能动态调用 \`workflow\` 或 \`subagent\` 组织并行研究子代理团队；简单聚焦任务直接单代理完成即可。
+
+按以下 dynamic-research-workflow 技能说明动态组织研究子代理团队，技能元数据仅供参考：
+
+${dynamicWorkflowSkill.trim()}
 
 按以下 deep-research-sources 技能说明检索、核验并组织参考来源，技能元数据仅供参考：
 

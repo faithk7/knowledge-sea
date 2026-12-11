@@ -4,8 +4,8 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parse as parseYaml } from "yaml";
 import type { Article } from "../src/lib/content/load";
-import { DeepSeekHarnessAdapter, buildDshPatchYaml } from "../src/lib/harness/deepseek";
-import { articleSystemPrompt, rewriteSystemPrompt } from "../src/lib/harness/prompts";
+import { DeepSeekHarnessAdapter, DshEventParser, buildDshPatchYaml } from "../src/lib/harness/deepseek";
+import { answerSystemPrompt, articleSystemPrompt, rewriteSystemPrompt } from "../src/lib/harness/prompts";
 import { callMcpTool } from "../src/lib/harness/mcp";
 import { getProfile } from "../src/lib/harness/profiles";
 import { buildQuestionContext } from "../src/lib/qa/context";
@@ -241,6 +241,10 @@ describe("rewrite prompt", () => {
     expect(prompt).toContain("分支标签 ≤ 6 个字");
     expect(prompt).toContain("同一个判断节点不要挂 5 个以上分支");
     expect(prompt).toContain("deep-research-sources");
+    expect(prompt).toContain("dynamic-research-workflow");
+    expect(prompt).toContain("允许并鼓励你按 dynamic-research-workflow 技能动态调用 `workflow` 或 `subagent`");
+    expect(prompt).toContain("任务分级矩阵");
+    expect(prompt).toContain("单一写作者不变量");
     expect(prompt).toContain("文末「## 参考来源」按改写专用的三分组检查与完善");
     expect(prompt).toContain("### 目标仓库与核心源码");
     expect(prompt).toContain("相关高星 GitHub 仓库");
@@ -304,20 +308,143 @@ describe("configurable harness backends", () => {
     expect(profile.timeoutSec).toBe(1800);
 
     if (profile.backend.type !== "dsh") throw new Error("Expected dsh backend");
-    const patch = parseYaml(buildDshPatchYaml(profile.backend, profile.model, true, "answer_question")) as Array<{ id: string }>;
-    expect(patch.map((e) => e.id)).toEqual(["credentials", "agent-default-model", "llm-pi-ai"]);
-    const withSkill = [
-      ...patch,
-      { id: "skill-filesystem", config: { includeDefaultRoots: false, customSkillDirs: [join(process.cwd(), "config", "dsh-skills")] } },
-    ];
-    expect(parseYaml(buildDshPatchYaml(profile.backend, profile.model, true, "generate_article"))).toEqual(withSkill);
-    expect(parseYaml(buildDshPatchYaml(profile.backend, profile.model, true, "rewrite_article"))).toEqual(withSkill);
+    type PatchEntry = { id: string; disabled?: boolean; config?: Record<string, unknown> };
+    const answerPatch = parseYaml(buildDshPatchYaml(profile.backend, profile.model, true, "answer_question")) as PatchEntry[];
+    expect(answerPatch.map((e) => e.id)).toEqual([
+      "credentials",
+      "agent-default-model",
+      "llm-pi-ai",
+      "tool-workflow",
+      "tool-subagent",
+      "tool-subagent-fork",
+    ]);
+    expect(answerPatch.slice(3)).toEqual([
+      { id: "tool-workflow", disabled: true },
+      { id: "tool-subagent", disabled: true },
+      { id: "tool-subagent-fork", disabled: true },
+    ]);
+    expect(answerPatch.some((entry) => entry.id === "skill-filesystem")).toBe(false);
+
+    for (const jobType of ["generate_article", "rewrite_article"] as const) {
+      const entries = parseYaml(buildDshPatchYaml(profile.backend, profile.model, true, jobType)) as PatchEntry[];
+      expect(entries.map((entry) => entry.id)).toEqual([
+        "credentials",
+        "agent-default-model",
+        "llm-pi-ai",
+        "skill-filesystem",
+        "subagent",
+        "workflow-ptc",
+        "tool-workflow",
+      ]);
+      expect(entries[3]?.config).toEqual({ includeDefaultRoots: false, customSkillDirs: [join(process.cwd(), "config", "dsh-skills")] });
+      expect(entries[4]?.config).toEqual({ maxDepth: 1, maxActiveSubagents: 3 });
+      expect(entries[5]?.config).toEqual({ maxConcurrentAgents: 3, maxTotalAgents: 8 });
+      expect(entries[6]?.config).toEqual({ enableRunInBackground: false });
+    }
 
     process.env.KNOWLEDGE_SEA_BACKEND = "oneapi-http";
     process.env.KNOWLEDGE_SEA_MODEL = "DeepSeek-V4.1-Flash";
     const overridden = getProfile("deep-research-default");
     expect(overridden.backend.type).toBe("openai-compatible");
     expect(overridden.model).toBe("DeepSeek-V4.1-Flash");
+  });
+
+  it("parses dynamic workflow and subagent events without leaking prompts or payloads", () => {
+    const parser = new DshEventParser();
+    const line = (event: unknown) => JSON.stringify(event);
+
+    expect(parser.parseLine(line({
+      type: "tool_call",
+      callId: "w1",
+      tool: "workflow",
+      input: {
+        script: "SECRET-SCRIPT",
+        meta: {
+          name: "repo-deep-dive\n内部",
+          description: "desc",
+          phases: [{ title: "架构侦察\n源码" }, { title: "证据综合" }, { title: "   " }],
+        },
+      },
+    }))[0]).toEqual(["info", "DSH：启动动态工作流「repo-deep-dive 内部」（阶段：架构侦察 源码 → 证据综合）"]);
+    expect(parser.parseLine(line({
+      type: "tool_result",
+      callId: "w1",
+      status: "completed",
+      result: 'workflow "repo-deep-dive" completed (3 agents).\nReturn value:\n{}',
+    }))[0]).toEqual(["info", "DSH：动态工作流完成（子代理数：3）"]);
+
+    expect(parser.parseLine(line({ type: "tool_call", callId: "w-object", tool: "workflow", input: { meta: { name: "source-walkthrough", description: "desc" } } }))[0]).toEqual(["info", "DSH：启动动态工作流「source-walkthrough」"]);
+    expect(parser.parseLine(line({
+      type: "tool_result",
+      callId: "w-object",
+      status: "completed",
+      result: { kind: "foreground", runId: "r1", agentsStarted: 4, result: {} },
+    }))[0]).toEqual(["info", "DSH：动态工作流完成（子代理数：4）"]);
+
+    parser.parseLine(line({ type: "tool_call", callId: "w-json", tool: "workflow", input: { meta: { name: "compare-repos", description: "desc" } } }));
+    expect(parser.parseLine(line({
+      type: "tool_result",
+      callId: "w-json",
+      status: "completed",
+      result: JSON.stringify({ kind: "foreground", agentsStarted: 5, result: {} }),
+    }))[0]).toEqual(["info", "DSH：动态工作流完成（子代理数：5）"]);
+
+    parser.parseLine(line({ type: "tool_call", callId: "w-plain", tool: "workflow", input: { meta: { name: "single-phase", description: "desc" } } }));
+    expect(parser.parseLine(line({
+      type: "tool_result",
+      callId: "w-plain",
+      status: "completed",
+      result: 'workflow "single-phase" completed.\nReturn value:\n{}',
+    }))[0]).toEqual(["info", "DSH：工具 workflow 完成"]);
+
+    expect(parser.parseLine(line({
+      type: "tool_call",
+      callId: "w-anon",
+      tool: "workflow",
+      input: { script: "SECRET-SCRIPT", meta: { description: "desc" } },
+    }))[0]).toEqual(["info", "DSH：调用工具 workflow"]);
+    const errorLog = parser.parseLine(line({
+      type: "tool_result",
+      callId: "w-anon",
+      status: "error",
+      result: "SECRET-ERROR-PAYLOAD",
+    }))[0]?.[1];
+    expect(errorLog).toBe("DSH：工具 workflow 失败");
+    expect(errorLog).not.toContain("SECRET");
+
+    expect(parser.parseLine(line({
+      type: "tool_call",
+      callId: "w-long",
+      tool: "workflow",
+      input: { meta: { name: `${"仓".repeat(65)}\n后缀`, description: "desc", phases: [{ title: "深".repeat(30) }] } },
+    }))[0]).toEqual(["info", `DSH：启动动态工作流「${"仓".repeat(60)}」（阶段：${"深".repeat(24)}）`]);
+
+    const subagentLog = parser.parseLine(line({
+      type: "tool_call",
+      callId: "s1",
+      tool: "subagent",
+      input: { description: "分析 并发\n协议", prompt: "SECRET-PROMPT" },
+    }))[0]?.[1];
+    expect(subagentLog).toBe("DSH：委派子代理（分析 并发 协议）");
+    expect(subagentLog).not.toContain("SECRET");
+    expect(parser.parseLine(line({
+      type: "tool_call",
+      callId: "s2",
+      tool: "subagent_fork",
+      input: { label: "审查证据一致性", prompt: "SECRET-PROMPT" },
+    }))[0]).toEqual(["info", "DSH：委派子代理（审查证据一致性）"]);
+    expect(parser.parseLine(line({
+      type: "tool_call",
+      callId: "s3",
+      tool: "subagent",
+      input: { name: "repo-scout", description: "描述", label: "标签", prompt: "SECRET-PROMPT" },
+    }))[0]).toEqual(["info", "DSH：委派子代理（repo-scout）"]);
+    expect(parser.parseLine(line({
+      type: "tool_call",
+      callId: "s4",
+      tool: "subagent",
+      input: { prompt: "SECRET-PROMPT" },
+    }))[0]).toEqual(["info", "DSH：调用工具 subagent"]);
   });
 
   it("uses DSH structured progress without logging internal text or tool payloads, and returns the final answer", async () => {
@@ -570,6 +697,10 @@ process.stdin.on("end", () => setTimeout(() => {
     expect(prompt).toContain("分支标签 ≤ 6 个字");
     expect(prompt).toContain("同一个判断节点不要挂 5 个以上分支");
     expect(prompt).toContain("deep-research-sources");
+    expect(prompt).toContain("dynamic-research-workflow");
+    expect(prompt).toContain("允许并鼓励你按 dynamic-research-workflow 技能动态调用 `workflow` 或 `subagent`");
+    expect(prompt).toContain("任务分级矩阵");
+    expect(prompt).toContain("单一写作者不变量");
     expect(prompt).toContain("新文章的文末 `## 参考来源` 仅包含以下两组");
     expect(prompt).toContain("不要为文末参考来源逐个查找或罗列目标仓库");
     expect(prompt).not.toContain("### 目标仓库与核心源码");
@@ -589,6 +720,8 @@ process.stdin.on("end", () => setTimeout(() => {
     expect(prompt).toContain("可视化配可复现的核心代码片段");
     expect(prompt).toContain("8–30 行");
     expect(prompt).toContain("严禁虚构不存在的 API");
+    expect(answerSystemPrompt).not.toContain("dynamic-research-workflow");
+    expect(answerSystemPrompt).not.toContain("workflow");
   });
 
 });

@@ -50,7 +50,7 @@ fn request(profile: HarnessProfile, cancellation: CancellationToken) -> HarnessR
 }
 
 #[test]
-fn dsh_patch_yaml_matches_generate_and_answer_modes() {
+fn dsh_patch_yaml_matches_generate_rewrite_and_answer_modes() {
     let root = tempfile::tempdir().expect("tempdir");
     write_profiles(root.path());
     let profile = resolve_profile(
@@ -59,45 +59,75 @@ fn dsh_patch_yaml_matches_generate_and_answer_modes() {
         ProfileKind::GenerateArticle,
     )
     .expect("profile");
-    let yaml = build_dsh_patch_yaml(
-        &profile.backend,
-        &profile.model,
-        true,
-        Some("generate_article"),
-        root.path(),
-    )
-    .expect("yaml");
-    let entries_value = serde_yaml::from_str::<serde_yaml::Value>(&yaml)
-        .ok()
-        .and_then(|v| serde_json::to_value(v).ok())
-        .expect("json entries");
-    let entries = entries_value.as_array().expect("entries array").clone();
-    assert!(entries
-        .iter()
-        .any(|e| e.get("id") == Some(&json!("credentials"))));
-    let agent = entries
-        .iter()
-        .find(|e| e.get("id") == Some(&json!("agent-default-model")))
-        .expect("agent entry");
-    assert_eq!(agent["config"]["model"], json!(profile.model.clone()));
-    let llm = entries
-        .iter()
-        .find(|e| e.get("id") == Some(&json!("llm-pi-ai")))
-        .expect("llm entry");
-    let provider = llm["config"]["providers"]
-        .as_object()
-        .expect("providers")
-        .keys()
-        .next()
-        .expect("provider")
-        .clone();
-    assert_eq!(
-        llm["config"]["providers"][provider]["reasoning"],
-        json!("max")
-    );
-    assert!(entries
-        .iter()
-        .any(|e| e.get("id") == Some(&json!("skill-filesystem"))));
+    let parse_entries = |yaml: &str| {
+        serde_yaml::from_str::<serde_yaml::Value>(yaml)
+            .ok()
+            .and_then(|v| serde_json::to_value(v).ok())
+            .expect("json entries")
+            .as_array()
+            .expect("entries array")
+            .clone()
+    };
+    for job_type in ["generate_article", "rewrite_article"] {
+        let yaml = build_dsh_patch_yaml(
+            &profile.backend,
+            &profile.model,
+            true,
+            Some(job_type),
+            root.path(),
+        )
+        .expect("yaml");
+        let entries = parse_entries(&yaml);
+        assert!(entries
+            .iter()
+            .any(|e| e.get("id") == Some(&json!("credentials"))));
+        let agent = entries
+            .iter()
+            .find(|e| e.get("id") == Some(&json!("agent-default-model")))
+            .expect("agent entry");
+        assert_eq!(agent["config"]["model"], json!(profile.model.clone()));
+        let llm = entries
+            .iter()
+            .find(|e| e.get("id") == Some(&json!("llm-pi-ai")))
+            .expect("llm entry");
+        let provider = llm["config"]["providers"]
+            .as_object()
+            .expect("providers")
+            .keys()
+            .next()
+            .expect("provider")
+            .clone();
+        assert_eq!(
+            llm["config"]["providers"][provider]["reasoning"],
+            json!("max")
+        );
+        let skill = entries
+            .iter()
+            .find(|e| e.get("id") == Some(&json!("skill-filesystem")))
+            .expect("skill entry");
+        assert_eq!(skill["config"]["includeDefaultRoots"], json!(false));
+        assert!(skill["config"]["customSkillDirs"][0]
+            .as_str()
+            .expect("skill dir")
+            .ends_with("config/dsh-skills"));
+        let subagent = entries
+            .iter()
+            .find(|e| e.get("id") == Some(&json!("subagent")))
+            .expect("subagent entry");
+        assert_eq!(subagent["config"]["maxDepth"], json!(1));
+        assert_eq!(subagent["config"]["maxActiveSubagents"], json!(3));
+        let workflow_ptc = entries
+            .iter()
+            .find(|e| e.get("id") == Some(&json!("workflow-ptc")))
+            .expect("workflow-ptc entry");
+        assert_eq!(workflow_ptc["config"]["maxConcurrentAgents"], json!(3));
+        assert_eq!(workflow_ptc["config"]["maxTotalAgents"], json!(8));
+        let workflow = entries
+            .iter()
+            .find(|e| e.get("id") == Some(&json!("tool-workflow")))
+            .expect("tool-workflow entry");
+        assert_eq!(workflow["config"]["enableRunInBackground"], json!(false));
+    }
 
     let answer_yaml = build_dsh_patch_yaml(
         &profile.backend,
@@ -109,6 +139,14 @@ fn dsh_patch_yaml_matches_generate_and_answer_modes() {
     .expect("answer yaml");
     assert!(!answer_yaml.contains("skill-filesystem"));
     assert!(!answer_yaml.contains("reasoning: max"));
+    let answer_entries = parse_entries(&answer_yaml);
+    for id in ["tool-workflow", "tool-subagent", "tool-subagent-fork"] {
+        let entry = answer_entries
+            .iter()
+            .find(|e| e.get("id") == Some(&json!(id)))
+            .unwrap_or_else(|| panic!("missing {id}"));
+        assert_eq!(entry["disabled"], json!(true));
+    }
 }
 
 #[test]
@@ -167,6 +205,170 @@ fn dsh_ndjson_parser_tracks_tools_progress_and_final() {
     );
     parser.parse_line(r#"{"type":"final","text":" 最终正文 "}"#);
     assert_eq!(parser.output_text, "最终正文");
+}
+
+#[test]
+fn dsh_ndjson_parser_summarizes_dynamic_workflow_and_subagent_events() {
+    let mut parser = DshEventParser::default();
+    let event = |value: Value| value.to_string();
+
+    let workflow_call = event(json!({
+        "type":"tool_call",
+        "callId":"w1",
+        "tool":"workflow",
+        "input":{
+            "script":"SECRET-SCRIPT",
+            "meta":{
+                "name":"repo-deep-dive\n内部",
+                "description":"不会进入单行日志的长描述",
+                "phases":[
+                    {"title":"架构侦察\n源码"},
+                    {"title":"证据综合"},
+                    {"title":"   "}
+                ]
+            }
+        }
+    }));
+    assert_eq!(
+        parser.parse_line(&workflow_call)[0].1,
+        "DSH：启动动态工作流「repo-deep-dive 内部」（阶段：架构侦察 源码 → 证据综合）"
+    );
+    let summary = "workflow \"repo-deep-dive\" completed (3 agents).\nReturn value:\n{}";
+    let workflow_result = event(json!({
+        "type":"tool_result",
+        "callId":"w1",
+        "status":"completed",
+        "result":summary
+    }));
+    assert_eq!(
+        parser.parse_line(&workflow_result)[0].1,
+        "DSH：动态工作流完成（子代理数：3）"
+    );
+
+    assert_eq!(
+        parser.parse_line(&event(json!({
+            "type":"tool_call",
+            "callId":"w-name-only",
+            "tool":"workflow",
+            "input":{"meta":{"name":"source-walkthrough","description":"desc"}}
+        })))[0].1,
+        "DSH：启动动态工作流「source-walkthrough」"
+    );
+    assert_eq!(
+        parser.parse_line(&event(json!({
+            "type":"tool_result",
+            "callId":"w-name-only",
+            "status":"completed",
+            "result":{"kind":"foreground","runId":"r1","agentsStarted":4,"result":{}}
+        })))[0].1,
+        "DSH：动态工作流完成（子代理数：4）"
+    );
+
+    parser.parse_line(&event(json!({
+        "type":"tool_call",
+        "callId":"w-json",
+        "tool":"workflow",
+        "input":{"meta":{"name":"compare-repos","description":"desc"}}
+    })));
+    assert_eq!(
+        parser.parse_line(&event(json!({
+            "type":"tool_result",
+            "callId":"w-json",
+            "status":"completed",
+            "result":"{\"kind\":\"foreground\",\"agentsStarted\":5,\"result\":{}}"
+        })))[0].1,
+        "DSH：动态工作流完成（子代理数：5）"
+    );
+
+    parser.parse_line(&event(json!({
+        "type":"tool_call",
+        "callId":"w-plain",
+        "tool":"workflow",
+        "input":{"meta":{"name":"single-phase","description":"desc"}}
+    })));
+    assert_eq!(
+        parser.parse_line(&event(json!({
+            "type":"tool_result",
+            "callId":"w-plain",
+            "status":"completed",
+            "result":"workflow \"single-phase\" completed.\nReturn value:\n{}"
+        })))[0].1,
+        "DSH：工具 workflow 完成"
+    );
+
+    assert_eq!(
+        parser.parse_line(&event(json!({
+            "type":"tool_call",
+            "callId":"w-anon",
+            "tool":"workflow",
+            "input":{"script":"SECRET-SCRIPT","meta":{"description":"desc"}}
+        })))[0].1,
+        "DSH：调用工具 workflow"
+    );
+    let error_log = parser.parse_line(&event(json!({
+        "type":"tool_result",
+        "callId":"w-anon",
+        "status":"error",
+        "result":"SECRET-ERROR-PAYLOAD"
+    })))[0].1.clone();
+    assert_eq!(error_log, "DSH：工具 workflow 失败");
+    assert!(!error_log.contains("SECRET"));
+
+    let oversized = parser.parse_line(&event(json!({
+        "type":"tool_call",
+        "callId":"w-long",
+        "tool":"workflow",
+        "input":{"meta":{
+            "name":format!("{}\n后缀", "仓".repeat(65)),
+            "description":"desc",
+            "phases":[{"title":"深".repeat(30)}]
+        }}
+    })))[0].1.clone();
+    assert_eq!(
+        oversized,
+        format!(
+            "DSH：启动动态工作流「{}」（阶段：{}）",
+            "仓".repeat(60),
+            "深".repeat(24)
+        )
+    );
+    assert!(!oversized.contains('\n'));
+
+    let subagent_log = parser.parse_line(&event(json!({
+        "type":"tool_call",
+        "callId":"s1",
+        "tool":"subagent",
+        "input":{"description":"分析 并发\n协议","prompt":"SECRET-PROMPT"}
+    })))[0].1.clone();
+    assert_eq!(subagent_log, "DSH：委派子代理（分析 并发 协议）");
+    assert!(!subagent_log.contains("SECRET"));
+    assert_eq!(
+        parser.parse_line(&event(json!({
+            "type":"tool_call",
+            "callId":"s2",
+            "tool":"subagent_fork",
+            "input":{"label":"审查证据一致性","prompt":"SECRET-PROMPT"}
+        })))[0].1,
+        "DSH：委派子代理（审查证据一致性）"
+    );
+    assert_eq!(
+        parser.parse_line(&event(json!({
+            "type":"tool_call",
+            "callId":"s3",
+            "tool":"subagent",
+            "input":{"name":"repo-scout","description":"描述","label":"标签","prompt":"SECRET-PROMPT"}
+        })))[0].1,
+        "DSH：委派子代理（repo-scout）"
+    );
+    assert_eq!(
+        parser.parse_line(&event(json!({
+            "type":"tool_call",
+            "callId":"s4",
+            "tool":"subagent",
+            "input":{"prompt":"SECRET-PROMPT"}
+        })))[0].1,
+        "DSH：调用工具 subagent"
+    );
 }
 
 #[tokio::test]
@@ -244,6 +446,10 @@ fn article_prompt_contains_visualization_and_code_requirements() {
     assert!(article.contains("状态矩阵表"));
     assert!(article.contains("材料未说明"));
     assert!(article.contains("deep-research-sources"));
+    assert!(article.contains("dynamic-research-workflow"));
+    assert!(article.contains("允许并鼓励你按 dynamic-research-workflow 技能动态调用 `workflow` 或 `subagent`"));
+    assert!(article.contains("任务分级矩阵"));
+    assert!(article.contains("单一写作者不变量"));
     assert!(article.contains("新文章的文末 `## 参考来源` 仅包含以下两组"));
     assert!(article.contains("不要为文末参考来源逐个查找或罗列目标仓库"));
     assert!(!article.contains("### 目标仓库与核心源码"));
@@ -261,11 +467,15 @@ fn article_prompt_contains_visualization_and_code_requirements() {
     assert!(article.contains("机制：名称"));
     let rewrite = knowledge_sea_lib::harness::prompts::rewrite_system_prompt(&taxonomy);
     assert!(rewrite.contains("改写专用规则"));
+    assert!(rewrite.contains("dynamic-research-workflow"));
     assert!(rewrite.contains("严格保留原文章的 slug"));
     assert!(rewrite.contains("单张图节点 ≤ 8 个"));
     assert!(rewrite.contains("相关高星 GitHub 仓库"));
     assert!(rewrite.contains("文末「## 参考来源」按改写专用的三分组检查与完善"));
     assert!(rewrite.contains("### 目标仓库与核心源码"));
+    let answer = knowledge_sea_lib::harness::prompts::answer_system_prompt();
+    assert!(!answer.contains("dynamic-research-workflow"));
+    assert!(!answer.contains("workflow"));
 }
 
 #[test]

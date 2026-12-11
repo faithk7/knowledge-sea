@@ -6,6 +6,8 @@ const EMBEDDED_DIAGRAM_SKILL: &str =
     include_str!("../../../config/dsh-skills/mermaid-diagram-specialist.md");
 const EMBEDDED_RESEARCH_SKILL: &str =
     include_str!("../../../config/dsh-skills/deep-research-sources.md");
+const EMBEDDED_DYNAMIC_WORKFLOW_SKILL: &str =
+    include_str!("../../../config/dsh-skills/dynamic-research-workflow.md");
 
 fn diagram_skill(root: Option<&Path>) -> String {
     root.and_then(|root| {
@@ -19,6 +21,13 @@ fn research_skill(root: Option<&Path>) -> String {
         fs::read_to_string(root.join("config/dsh-skills/deep-research-sources.md")).ok()
     })
     .unwrap_or_else(|| EMBEDDED_RESEARCH_SKILL.to_string())
+}
+
+fn dynamic_workflow_skill(root: Option<&Path>) -> String {
+    root.and_then(|root| {
+        fs::read_to_string(root.join("config/dsh-skills/dynamic-research-workflow.md")).ok()
+    })
+    .unwrap_or_else(|| EMBEDDED_DYNAMIC_WORKFLOW_SKILL.to_string())
 }
 
 pub fn article_system_prompt(taxonomy: &Taxonomy) -> String {
@@ -40,6 +49,7 @@ pub fn article_system_prompt_with_root(taxonomy: &Taxonomy, root: Option<&Path>)
         .join("；");
     let diagram_skill = diagram_skill(root);
     let research_skill = research_skill(root);
+    let dynamic_workflow_skill = dynamic_workflow_skill(root);
     format!(
         r#"你是 Knowledge Sea 的深度研究作者。只输出一份可发布的 Markdown 文件全文，不要用代码围栏包住整篇文章。
 
@@ -69,6 +79,12 @@ source:
 2. 每段代码前后标明对应的源码路径与关键符号（例如 `src/core/engine.ts` 中的 `dispatch`），用简短要点解释它保障了什么不变量、防住了什么竞态/边界问题，让读者能直接迁移到自己的工程实现中。
 3. 代码必须基于已核对的源码或官方文档，严禁虚构不存在的 API 或实现；如为突出核心逻辑做了裁剪或抽象，需用注释明确标注（如 `// 简化示意`）。
 
+对于复杂仓库源码拆解、多仓库对比或多维度改写，允许并鼓励你按 dynamic-research-workflow 技能动态调用 `workflow` 或 `subagent` 组织并行研究子代理团队；简单聚焦任务直接单代理完成即可。
+
+按以下 dynamic-research-workflow 技能说明动态组织研究子代理团队，技能元数据仅供参考：
+
+{}
+
 按以下 deep-research-sources 技能说明检索、核验并组织参考来源，技能元数据仅供参考：
 
 {}
@@ -76,6 +92,7 @@ source:
 按以下 mermaid-diagram-specialist 技能说明绘图，技能元数据仅供参考：
 
 {}"#,
+        dynamic_workflow_skill.trim(),
         research_skill.trim(),
         diagram_skill.trim()
     )

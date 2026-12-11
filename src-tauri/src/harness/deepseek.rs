@@ -345,6 +345,13 @@ pub fn build_dsh_patch_yaml(
     entries.push(json!({"id":"llm-pi-ai","config":{"providers":providers}}));
     if matches!(job_type, Some("generate_article" | "rewrite_article")) {
         entries.push(json!({"id":"skill-filesystem","config":{"includeDefaultRoots":false,"customSkillDirs":[workspace_root.join("config/dsh-skills").to_string_lossy()]}}));
+        entries.push(json!({"id":"subagent","config":{"maxDepth":1,"maxActiveSubagents":3}}));
+        entries.push(json!({"id":"workflow-ptc","config":{"maxConcurrentAgents":3,"maxTotalAgents":8}}));
+        entries.push(json!({"id":"tool-workflow","config":{"enableRunInBackground":false}}));
+    } else if job_type == Some("answer_question") {
+        entries.push(json!({"id":"tool-workflow","disabled":true}));
+        entries.push(json!({"id":"tool-subagent","disabled":true}));
+        entries.push(json!({"id":"tool-subagent-fork","disabled":true}));
     }
     serde_yaml::to_string(&entries).map_err(|e| HarnessError::retryable(e.to_string()))
 }
@@ -353,6 +360,90 @@ pub fn build_dsh_patch_yaml(
 pub struct DshEventParser {
     calls: HashMap<String, String>,
     pub output_text: String,
+}
+
+fn sanitize_display_label(value: &str, max_chars: usize) -> String {
+    value
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(max_chars)
+        .collect()
+}
+
+fn sanitized_field<'a>(value: Option<&'a Value>, max_chars: usize) -> Option<String> {
+    let text = value.and_then(Value::as_str)?;
+    let sanitized = sanitize_display_label(text, max_chars);
+    (!sanitized.is_empty()).then_some(sanitized)
+}
+
+fn workflow_call_message(input: Option<&Value>) -> String {
+    let meta = input.and_then(|value| value.get("meta"));
+    let Some(name) = sanitized_field(meta.and_then(|value| value.get("name")), 60) else {
+        return "DSH：调用工具 workflow".into();
+    };
+    let phases = meta
+        .and_then(|value| value.get("phases"))
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|phase| sanitized_field(phase.get("title"), 24))
+                .take(6)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    if phases.is_empty() {
+        format!("DSH：启动动态工作流「{name}」")
+    } else {
+        format!("DSH：启动动态工作流「{name}」（阶段：{}）", phases.join(" → "))
+    }
+}
+
+fn subagent_call_message(input: Option<&Value>, tool: &str) -> String {
+    for key in ["name", "description", "label"] {
+        if let Some(label) = sanitized_field(input.and_then(|value| value.get(key)), 60) {
+            return format!("DSH：委派子代理（{label}）");
+        }
+    }
+    format!("DSH：调用工具 {tool}")
+}
+
+fn agents_started_from_structured(value: &Value) -> Option<u64> {
+    value
+        .get("agentsStarted")
+        .and_then(Value::as_u64)
+        .or_else(|| {
+            value
+                .get("result")
+                .and_then(Value::as_object)
+                .and_then(|nested| nested.get("agentsStarted"))
+                .and_then(Value::as_u64)
+        })
+}
+
+fn agents_started_from_text(text: &str) -> Option<u64> {
+    if let Ok(parsed) = serde_json::from_str::<Value>(text) {
+        if let Some(count) = agents_started_from_structured(&parsed) {
+            return Some(count);
+        }
+    }
+    Regex::new(r##"(?m)^workflow "[^"\r\n]+" completed \((\d+) agents?\)\."##)
+        .ok()?
+        .captures(text)?
+        .get(1)?
+        .as_str()
+        .parse()
+        .ok()
+}
+
+fn agents_started_from_result(result: Option<&Value>) -> Option<u64> {
+    match result? {
+        Value::String(text) => agents_started_from_text(text),
+        value if value.is_object() => agents_started_from_structured(value),
+        _ => None,
+    }
 }
 
 impl DshEventParser {
@@ -378,17 +469,29 @@ impl DshEventParser {
                         .is_some_and(|re| re.is_match(tool))
                 {
                     self.calls.insert(call_id.to_string(), tool.to_string());
-                    logs.push(("info".into(), format!("DSH：调用工具 {tool}")));
+                    let input = event.get("input");
+                    let message = match tool {
+                        "workflow" => workflow_call_message(input),
+                        "subagent" | "subagent_fork" => subagent_call_message(input, tool),
+                        _ => format!("DSH：调用工具 {tool}"),
+                    };
+                    logs.push(("info".into(), message));
                 }
             }
             Some("tool_result") => {
                 if let Some(call_id) = event.get("callId").and_then(Value::as_str) {
                     if let Some(tool) = self.calls.remove(call_id) {
                         let error = event.get("status").and_then(Value::as_str) == Some("error");
-                        logs.push((
-                            (if error { "warn" } else { "info" }).into(),
-                            format!("DSH：工具 {tool} {}", if error { "失败" } else { "完成" }),
-                        ));
+                        let message = if error {
+                            format!("DSH：工具 {tool} 失败")
+                        } else if tool == "workflow" {
+                            agents_started_from_result(event.get("result"))
+                                .map(|count| format!("DSH：动态工作流完成（子代理数：{count}）"))
+                                .unwrap_or_else(|| "DSH：工具 workflow 完成".into())
+                        } else {
+                            format!("DSH：工具 {tool} 完成")
+                        };
+                        logs.push(((if error { "warn" } else { "info" }).into(), message));
                     }
                 }
             }
