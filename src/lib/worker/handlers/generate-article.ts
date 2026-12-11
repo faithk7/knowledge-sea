@@ -1,13 +1,14 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
+import { stringify as stringifyYaml } from "yaml";
 import { z } from "zod";
 import { fetchGithubRepoTopics } from "../../harness/github-topics";
 import { articleSystemPrompt } from "../../harness/prompts";
 import { getHarnessAdapter } from "../../harness/registry";
 import { ArticleStore } from "../../store/articles";
 import { publishStagedArticle, taxonomySummary, withContentPublishLock } from "../../store/publish";
+import { splitModelFrontmatter } from "../../content/frontmatter";
 import type { Taxonomy } from "../../content/schema";
 import type { JobHandler } from "../types";
 
@@ -23,12 +24,6 @@ const payloadSchema = z.object({
 function slugify(title: string): string {
   const base = title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 64);
   return base || `generated-${createHash("sha256").update(title).digest("hex").slice(0, 10)}`;
-}
-
-function stripFence(text: string): string {
-  const trimmed = text.trim();
-  const match = /^```(?:markdown|md|yaml)?\s*\n([\s\S]*?)\n```$/.exec(trimmed);
-  return match?.[1]?.trim() ?? trimmed;
 }
 
 export type TaxonomyTerm = Taxonomy["topics"][number];
@@ -296,18 +291,7 @@ export function normalizeGeneratedMarkdownDetailed(
   citations: Array<{ url?: string }> = [],
   githubTopics: string[] = [],
 ): { markdown: string; newTerms: TaxonomyTerm[] } {
-  const text = stripFence(output);
-  const match = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n([\s\S]*))?$/.exec(text);
-  let fm: Record<string, unknown> = {};
-  let body = text;
-  if (match) {
-    try {
-      fm = (parseYaml(match[1]!) as Record<string, unknown>) ?? {};
-      body = match[2] ?? "";
-    } catch {
-      body = text;
-    }
-  }
+  const { frontmatter: fm, body } = splitModelFrontmatter(output);
   const title = typeof fm.title === "string" && fm.title.trim() ? fm.title.trim() : payload.title;
   const strings = (value: unknown) => Array.isArray(value) ? value.filter((x): x is string => typeof x === "string") : [];
   const summary = extractIntroSummary(fm.summary, body, title);

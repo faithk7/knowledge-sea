@@ -354,6 +354,36 @@ fn publish_rejects_invalid_markdown_without_touching_formal_library() {
 }
 
 #[test]
+fn publish_rejects_leaked_frontmatter_but_allows_horizontal_rules() {
+    use knowledge_sea_lib::content::publish::{publish_staged_article, PublishOptions};
+    let root = common::setup_root();
+    let leaked = stage_article(
+        root.path(),
+        "leaked-frontmatter",
+        "---\nslug: leaked-frontmatter\ntitle: 泄漏标题\nsummary: 泄漏摘要\n---\n\n正文",
+    );
+    let error = publish_staged_article(&leaked, root.path(), &PublishOptions::default())
+        .expect_err("frontmatter-like body must fail");
+    assert!(error.to_string().contains("frontmatter"), "{error}");
+    assert!(!root
+        .path()
+        .join("content/articles/leaked-frontmatter")
+        .exists());
+
+    let horizontal_rule = stage_article(
+        root.path(),
+        "horizontal-rule",
+        "前半部分。\n\n---\n\n后半部分。",
+    );
+    publish_staged_article(&horizontal_rule, root.path(), &PublishOptions::default())
+        .expect("ordinary horizontal rules remain valid markdown");
+    assert!(root
+        .path()
+        .join("content/articles/horizontal-rule/index.md")
+        .is_file());
+}
+
+#[test]
 fn publish_overwrite_saves_revision_backup_before_atomic_replacement() {
     use knowledge_sea_lib::content::publish::{publish_staged_article, PublishOptions};
     let root = common::setup_root();

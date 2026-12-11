@@ -1,6 +1,7 @@
 import { useEffect, useSyncExternalStore } from "react";
 
 const NAVIGATION_EVENT = "knowledge-sea:navigation";
+const NAVIGATION_INDEX_KEY = "__ksNavIndex";
 
 export type DesktopLocation = {
   pathname: string;
@@ -40,11 +41,26 @@ function emitNavigation() {
   window.dispatchEvent(new Event(NAVIGATION_EVENT));
 }
 
+function navigationIndex(): number {
+  if (typeof window === "undefined") return 0;
+  const state = window.history.state;
+  if (!state || typeof state !== "object") return 0;
+  const index = (state as Record<string, unknown>)[NAVIGATION_INDEX_KEY];
+  return typeof index === "number" && Number.isInteger(index) && index > 0 ? index : 0;
+}
+
+export function canGoBack(): boolean {
+  return navigationIndex() > 0;
+}
+
 export function navigate(url: string, { replace = false }: { replace?: boolean } = {}) {
   const target = new URL(url, window.location.href);
   const next = `${target.pathname}${target.search}${target.hash}`;
-  if (replace) window.history.replaceState(null, "", next);
-  else window.history.pushState(null, "", next);
+  const index = navigationIndex();
+  const currentState = window.history.state && typeof window.history.state === "object" ? window.history.state : {};
+  const state = { ...currentState, [NAVIGATION_INDEX_KEY]: replace ? index : index + 1 };
+  if (replace) window.history.replaceState(state, "", next);
+  else window.history.pushState(state, "", next);
   emitNavigation();
 }
 

@@ -1,5 +1,6 @@
 pub mod blocks;
 pub mod delete;
+pub mod frontmatter;
 pub(crate) mod fsutil;
 pub mod load;
 pub mod markdown;

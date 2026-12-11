@@ -1,3 +1,4 @@
+use crate::content::frontmatter::has_frontmatter_like_block_at_start;
 use crate::content::markdown::{html_to_text, render_markdown, Asset, RenderContext};
 use crate::content::meta::by_newest;
 use crate::content::schema::{
@@ -136,16 +137,25 @@ fn read_articles(articles_dir: &Path, errors: &mut Vec<String>) -> Vec<ParsedArt
             }
         };
         match parse_front_matter(raw) {
-            Ok(fm) => parsed.push(ParsedArticle {
-                fm,
-                dir,
-                file,
-                body: caps
+            Ok(fm) => {
+                let body = caps
                     .get(2)
                     .map(|m| m.as_str().to_string())
-                    .unwrap_or_default(),
-                line_offset: yaml_text.split('\n').count() + 2,
-            }),
+                    .unwrap_or_default();
+                if has_frontmatter_like_block_at_start(&body) {
+                    errors.push(format!(
+                        "{}：正文开头疑似残留 YAML frontmatter",
+                        file.display()
+                    ));
+                }
+                parsed.push(ParsedArticle {
+                    fm,
+                    dir,
+                    file,
+                    body,
+                    line_offset: yaml_text.split('\n').count() + 2,
+                });
+            }
             Err(issues) => {
                 for issue in issues {
                     errors.push(format!("{}：{}", file.display(), issue));

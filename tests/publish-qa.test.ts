@@ -124,6 +124,26 @@ describe("atomic publication gate", () => {
     expect(existsSync(dir)).toBe(false);
   });
 
+  it("rejects leaked frontmatter at the start of the body but allows ordinary horizontal rules", async () => {
+    const leaked = staged("leaked-frontmatter", "", `---
+slug: leaked-frontmatter
+title: 泄漏标题
+summary: 泄漏摘要
+---
+
+正文`);
+    await expect(publishStagedArticle(leaked, root)).rejects.toThrow("frontmatter");
+    expect(existsSync(join(root, "content", "articles", "leaked-frontmatter"))).toBe(false);
+
+    const horizontal = staged("horizontal-rule", "", `前半部分。
+
+---
+
+后半部分。`);
+    await expect(publishStagedArticle(horizontal, root)).resolves.toMatchObject({ slug: "horizontal-rule" });
+    expect(existsSync(join(root, "content", "articles", "horizontal-rule", "index.md"))).toBe(true);
+  });
+
   it("refuses overwrite slug mismatches and invalid rewrites before touching the existing article", async () => {
     const originalPath = join(root, "content", "articles", "existing", "index.md");
     const original = readFileSync(originalPath, "utf8");

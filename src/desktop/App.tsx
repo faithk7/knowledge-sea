@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { useEffect, useRef } from "react";
+import { HeaderArticleBackButton } from "../components/ArticleBackButton";
 import { SiteNav } from "../components/SiteNav";
 import { ThemeToggle } from "../components/ThemeToggle";
 import "../app/globals.css";
@@ -66,7 +67,10 @@ export function App() {
     <>
       <a href="#main" className="skip">跳到正文</a>
       <header className="site">
-        <Link href="/" className="brand">KS</Link>
+        <div className="header-brand">
+          <Link href="/" className="brand">KS</Link>
+          <HeaderArticleBackButton fallbackHref="/" />
+        </div>
         <div className="header-side">
           <SiteNav />
           <ThemeToggle />

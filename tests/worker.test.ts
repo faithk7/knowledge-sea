@@ -15,6 +15,7 @@ import { QueueStore } from "../src/lib/store/queue";
 import { StateStore } from "../src/lib/store/state";
 import { createWorkerLoop, runJob, syncJobSideEffects } from "../src/lib/worker/runner";
 import { matchTaxonomyTerms, normalizeGeneratedMarkdown, resolveTagsWithTiers, resolveTaxonomyTerms, taxonomyCorpus } from "../src/lib/worker/handlers/generate-article";
+import { normalizeRewriteMarkdownDetailed } from "../src/lib/worker/handlers/rewrite-article";
 
 let mockDelayMs = 0;
 let activeMockJobs = 0;
@@ -745,4 +746,87 @@ published_at: 2026-09-15
     expect(normalized).toContain("UI 是可寻址资源，而非工具返回值。");
   });
 
+});
+
+function singleFrontmatterBody(markdown: string): string {
+  expect(markdown.startsWith("---\n")).toBe(true);
+  expect(markdown.split(/\r?\n/).filter((line) => line === "---")).toHaveLength(2);
+  const closing = markdown.indexOf("\n---\n");
+  expect(closing).toBeGreaterThan(0);
+  return markdown.slice(closing + 5);
+}
+
+describe("frontmatter normalization regression", () => {
+  const taxonomy = {
+    topics: [{ id: "agents", label: "Agent" }],
+    tags: [{ id: "setup", label: "安装配置" }],
+  };
+
+  it("generate normalization strips malformed, fenced, unclosed, and duplicate frontmatter", () => {
+    const payload = {
+      topicId: "topic-1",
+      title: "Fallback Title",
+      prompt: "研究",
+      repos: [],
+      suggestedTopics: ["agents"],
+      suggestedTags: ["setup"],
+    };
+    const cases = [
+      `---\nslug: valid\ntitle: Valid Title\nsummary: 摘要\ntopics: [agents]\ntags: [setup]\n---\n\n正文落点。\n`,
+      `---\nslug: malformed\ntitle: Malformed Title\nsummary: bad: colon\ntopics: [agents]\ntags: [setup]\n---\n\n正文落点。\n`,
+      `\`\`\`markdown\n---\nslug: fenced\ntitle: Fenced Title\nsummary: 摘要\ntopics: [agents]\ntags: [setup]\n---\n\n正文落点。\n\`\`\`\n`,
+      `---\nslug: first\ntitle: First Title\nsummary: 第一份摘要\ntopics: [agents]\ntags: [setup]\n---\n---\nslug: second\ntitle: Second Title\nsummary: 第二份摘要\ntopics: [agents]\ntags: [setup]\n---\n\n正文落点。\n`,
+      `研究进度：核对完成。\n\n---\nslug: unclosed\ntitle: Unclosed Title\nsummary: 摘要\ntopics: [agents]\ntags: [setup]\n\n## 核心结论\n\n正文落点。\n`,
+    ];
+
+    for (const output of cases) {
+      const markdown = normalizeGeneratedMarkdown(output, payload, "deep-research-default", taxonomy);
+      const body = singleFrontmatterBody(markdown);
+      expect(body).toContain("正文落点。");
+      expect(body).not.toContain("slug:");
+      expect(body).not.toContain("topics:");
+      expect(body).not.toContain("研究进度");
+    }
+  });
+
+  it("rewrite normalization strips malformed, fenced, and duplicate frontmatter while preserving identity", () => {
+    const article: Parameters<typeof normalizeRewriteMarkdownDetailed>[1] = {
+      slug: "existing",
+      title: "旧标题",
+      summary: "旧摘要",
+      topics: ["agents"],
+      tags: ["setup"],
+      language: "zh",
+      publishedAt: "2026-09-15T00:00:00.000Z",
+      recommended: false,
+      related: [],
+      updatedAt: null,
+      source: {
+        origin: "generated",
+        profile: "deep-research-default",
+        repos: [],
+        references: ["https://example.com/old"],
+        generated_at: "2026-09-15T00:00:00.000Z",
+      },
+      html: "",
+      markdown: "",
+      plainText: "",
+      headings: [],
+    };
+    const cases = [
+      `---\nslug: wrong\ntitle: Rewrite Title\nsummary: 改写摘要\ntopics: [agents]\ntags: [setup]\n---\n\n改写正文落点。\n`,
+      `---\nslug: wrong\ntitle: Rewrite Title\nsummary: bad: colon\ntopics: [agents]\ntags: [setup]\n---\n\n改写正文落点。\n`,
+      `\`\`\`yaml\n---\nslug: wrong\ntitle: Rewrite Title\nsummary: 改写摘要\ntopics: [agents]\ntags: [setup]\n---\n\n改写正文落点。\n\`\`\`\n`,
+      `---\nslug: wrong\ntitle: First Rewrite\nsummary: 第一份摘要\ntopics: [agents]\ntags: [setup]\n---\n---\nslug: wrong-again\ntitle: Second Rewrite\nsummary: 第二份摘要\ntopics: [agents]\ntags: [setup]\n---\n\n改写正文落点。\n`,
+    ];
+
+    for (const output of cases) {
+      const normalized = normalizeRewriteMarkdownDetailed(output, article, "deep-research-default", taxonomy);
+      const body = singleFrontmatterBody(normalized.markdown);
+      expect(body).toContain("改写正文落点。");
+      expect(body).not.toContain("slug:");
+      expect(normalized.markdown).toContain("slug: existing");
+      expect(normalized.markdown).toContain("updated_at:");
+    }
+  });
 });

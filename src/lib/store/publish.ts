@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, copyFileSync } from "node:fs";
 import { join } from "node:path";
 import { parse as parseYaml } from "yaml";
+import { hasFrontmatterLikeBlockAtStart } from "../content/frontmatter";
 import { renderMarkdown, type Asset } from "../content/markdown";
 import { formatIssues, frontMatterSchema, taxonomySchema } from "../content/schema";
 import { loadContent } from "../content/load";
@@ -100,9 +101,14 @@ export async function publishStagedArticle(
   for (const topic of fm.topics) if (!topics.has(topic)) throw new Error(`主题「${topic}」不在 taxonomy.yml 中`);
   for (const tag of fm.tags) if (!tags.has(tag)) throw new Error(`标签「${tag}」不在 taxonomy.yml 中`);
 
+  const body = match[2] ?? "";
+  if (hasFrontmatterLikeBlockAtStart(body)) {
+    throw new Error("正文开头疑似残留 YAML frontmatter，拒绝发布");
+  }
+
   const errors: string[] = [];
   const assets: Asset[] = [];
-  await renderMarkdown(match[2] ?? "", {
+  await renderMarkdown(body, {
     articleDir: stagingDir,
     lineOffset: match[1]!.split("\n").length + 2,
     articleSlugs: new Set([...content.articles.map((a) => a.slug), ...Object.keys(content.redirects)]),

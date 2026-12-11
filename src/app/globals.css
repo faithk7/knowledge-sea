@@ -291,6 +291,20 @@ header.site {
   backdrop-filter: blur(18px) saturate(1.18);
 }
 
+.header-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: .62rem;
+  min-width: 0;
+}
+
+.header-brand-sep {
+  width: 1px;
+  height: 1rem;
+  background: var(--line-strong);
+  flex: none;
+}
+
 .brand {
   display: inline-flex;
   align-items: center;
@@ -622,6 +636,35 @@ legend { margin-bottom: .28rem; padding: 0; color: var(--muted); font-size: .88r
 }
 
 .pager { display: flex; justify-content: space-between; align-items: center; gap: 1rem; margin-top: 1.7rem; font-size: .94rem; }
+
+.article-back-bar { margin-bottom: .82rem; }
+.article-back-button {
+  display: inline-flex;
+  align-items: center;
+  gap: .34rem;
+  margin-inline-start: -.42rem;
+  padding: .22rem .48rem .24rem .34rem;
+  color: var(--muted);
+  font: inherit;
+  font-size: .88rem;
+  line-height: 1.4;
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-radius: 999px;
+  transition: color 180ms var(--ease), background-color 180ms var(--ease);
+}
+.article-back-button:hover { color: var(--accent-strong); background: var(--accent-soft); }
+.article-back-button.in-header {
+  margin-inline-start: 0;
+  padding: .22rem .58rem .24rem .42rem;
+  border: 1px solid transparent;
+}
+.article-back-button.in-header:hover {
+  border-color: color-mix(in srgb, var(--accent) 26%, transparent);
+}
+.article-back-button:focus-visible { border-radius: 999px; }
+.article-back-button svg { display: block; flex: none; width: .95rem; height: .95rem; }
 
 article > header { margin-bottom: 1.4rem; }
 article > header .meta { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem .55rem; }

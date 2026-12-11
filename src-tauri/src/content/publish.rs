@@ -1,3 +1,4 @@
+use crate::content::frontmatter::has_frontmatter_like_block_at_start;
 use crate::content::fsutil::{copy_dir_recursive, remove_dir_if_exists, uuid8};
 use crate::content::load::load_content;
 use crate::content::markdown::{render_markdown, Asset, MechanismDiagrams, RenderContext};
@@ -223,6 +224,9 @@ pub fn publish_staged_article(
     }
 
     let body = captures.get(2).map(|m| m.as_str()).unwrap_or("");
+    if has_frontmatter_like_block_at_start(body) {
+        return Err(bad("正文开头疑似残留 YAML frontmatter，拒绝发布"));
+    }
     let mut render_ctx = RenderContext {
         article_dir: staging_dir.to_path_buf(),
         line_offset: yaml_text.split('\n').count() + 2,

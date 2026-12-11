@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import type { ReactNode } from "react";
+import { HeaderArticleBackButton } from "../components/ArticleBackButton";
 import { SiteNav } from "../components/SiteNav";
 import { ThemeToggle } from "../components/ThemeToggle";
 import { INDEXING_ENABLED } from "../lib/site";
@@ -23,7 +24,10 @@ export default function RootLayout({ children }: { children: ReactNode }) {
       <body>
         <a href="#main" className="skip">跳到正文</a>
         <header className="site">
-          <Link href="/" className="brand">KS</Link>
+          <div className="header-brand">
+            <Link href="/" className="brand">KS</Link>
+            <HeaderArticleBackButton fallbackHref="/search/" />
+          </div>
           <div className="header-side">
             <SiteNav />
             <ThemeToggle />

@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
 import { type ArticleMeta, byNewest } from "../meta";
+import { hasFrontmatterLikeBlockAtStart } from "./frontmatter";
 import { type ArticleHeading, type Asset, renderMarkdown } from "./markdown";
 import {
   type FrontMatter,
@@ -103,7 +104,11 @@ function readArticles(articlesDir: string, errors: string[]): Parsed[] {
     const fm = parseWith(frontMatterSchema, raw, file, errors);
     if (fm) {
       const lineOffset = m[1]!.split("\n").length + 2;
-      parsed.push({ fm, dir, file, body: m[2] ?? "", lineOffset });
+      const body = m[2] ?? "";
+      if (hasFrontmatterLikeBlockAtStart(body)) {
+        errors.push(`${file}：正文开头疑似残留 YAML frontmatter`);
+      }
+      parsed.push({ fm, dir, file, body, lineOffset });
     }
   }
   return parsed;

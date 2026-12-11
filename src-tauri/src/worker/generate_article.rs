@@ -1,4 +1,5 @@
 use super::{domain_err, io_err, prepare_staging, taxonomy_summary, JobContext};
+use crate::content::frontmatter::{split_model_frontmatter, strip_markdown_fence};
 use crate::content::load::load_content;
 use crate::content::publish::{publish_staged_article, with_content_publish_lock, PublishOptions};
 use crate::domain::{DomainError, DomainResult, Taxonomy, TaxonomyTerm, TopicStatus};
@@ -72,29 +73,11 @@ pub fn slugify(title: &str) -> String {
 }
 
 pub(crate) fn strip_fence(text: &str) -> String {
-    let trimmed = text.trim();
-    let re = Regex::new(r"(?s)^```(?:markdown|md|yaml)?\s*\n(.*?)\n```$").expect("fence regex");
-    re.captures(trimmed)
-        .and_then(|c| c.get(1))
-        .map(|m| m.as_str().trim().to_string())
-        .unwrap_or_else(|| trimmed.to_string())
+    strip_markdown_fence(text)
 }
 
 pub(crate) fn split_frontmatter(text: &str) -> (serde_yaml::Value, String) {
-    let re =
-        Regex::new(r"(?s)^---\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n(.*))?$").expect("frontmatter regex");
-    let Some(caps) = re.captures(text) else {
-        return (serde_yaml::Value::Null, text.to_string());
-    };
-    let yaml = caps.get(1).map(|m| m.as_str()).unwrap_or("");
-    let body = caps
-        .get(2)
-        .map(|m| m.as_str().to_string())
-        .unwrap_or_default();
-    match serde_yaml::from_str(yaml) {
-        Ok(value) => (value, body),
-        Err(_) => (serde_yaml::Value::Null, text.to_string()),
-    }
+    split_model_frontmatter(text)
 }
 
 pub(crate) fn strings_from_yaml(value: &serde_yaml::Value) -> Vec<String> {

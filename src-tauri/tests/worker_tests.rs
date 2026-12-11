@@ -1013,3 +1013,129 @@ fn generate_article_summary_extracts_body_intro_instead_of_leaking_prompt() {
     assert!(!summary.contains("请深入分析所关联的 GitHub 仓库"));
     assert!(summary.contains("UI 是可寻址资源，而非工具返回值。"));
 }
+
+fn single_frontmatter_body(markdown: &str) -> &str {
+    assert!(markdown.starts_with("---\n"), "{markdown}");
+    assert_eq!(
+        markdown.lines().filter(|line| *line == "---").count(),
+        2,
+        "normalized markdown must contain exactly one frontmatter block: {markdown}"
+    );
+    let closing = markdown
+        .find("\n---\n")
+        .expect("closing frontmatter delimiter");
+    &markdown[closing + 5..]
+}
+
+fn normalization_taxonomy() -> knowledge_sea_lib::domain::Taxonomy {
+    use knowledge_sea_lib::domain::{Taxonomy, TaxonomyTerm};
+    let term = |id: &str, label: &str| TaxonomyTerm {
+        id: id.into(),
+        label: label.into(),
+        description: None,
+    };
+    Taxonomy {
+        topics: vec![term("agents", "Agent")],
+        tags: vec![term("setup", "安装配置")],
+    }
+}
+
+#[test]
+fn generate_normalization_strips_malformed_fenced_unclosed_and_duplicate_frontmatter() {
+    use knowledge_sea_lib::worker::generate_article::{
+        normalize_generated_markdown, GenerateArticlePayload,
+    };
+
+    let payload = GenerateArticlePayload {
+        topic_id: "topic-1".into(),
+        title: "Fallback Title".into(),
+        prompt: "研究".into(),
+        repos: vec![],
+        suggested_topics: vec!["agents".into()],
+        suggested_tags: vec!["setup".into()],
+    };
+    let cases = [
+        "---\nslug: valid\ntitle: Valid Title\nsummary: 摘要\ntopics: [agents]\ntags: [setup]\n---\n\n正文落点。\n",
+        "---\nslug: malformed\ntitle: Malformed Title\nsummary: bad: colon\ntopics: [agents]\ntags: [setup]\n---\n\n正文落点。\n",
+        "```markdown\n---\nslug: fenced\ntitle: Fenced Title\nsummary: 摘要\ntopics: [agents]\ntags: [setup]\n---\n\n正文落点。\n```\n",
+        "---\nslug: first\ntitle: First Title\nsummary: 第一份摘要\ntopics: [agents]\ntags: [setup]\n---\n---\nslug: second\ntitle: Second Title\nsummary: 第二份摘要\ntopics: [agents]\ntags: [setup]\n---\n\n正文落点。\n",
+        "研究进度：核对完成。\n\n---\nslug: unclosed\ntitle: Unclosed Title\nsummary: 摘要\ntopics: [agents]\ntags: [setup]\n\n## 核心结论\n\n正文落点。\n",
+    ];
+
+    for output in cases {
+        let markdown = normalize_generated_markdown(
+            output,
+            &payload,
+            "deep-research-default",
+            &normalization_taxonomy(),
+            &[],
+        )
+        .expect("normalize generated markdown");
+        let body = single_frontmatter_body(&markdown);
+        assert!(body.contains("正文落点。"), "{markdown}");
+        assert!(!body.contains("slug:"), "{markdown}");
+        assert!(!body.contains("topics:"), "{markdown}");
+        assert!(!body.contains("研究进度"), "{markdown}");
+    }
+}
+
+#[test]
+fn rewrite_normalization_strips_malformed_fenced_and_duplicate_frontmatter() {
+    use knowledge_sea_lib::domain::{Article, ArticleOrigin, ArticleSource, Language};
+    use knowledge_sea_lib::worker::rewrite_article::normalize_rewrite_markdown_detailed;
+
+    let article = Article {
+        slug: "existing".into(),
+        title: "旧标题".into(),
+        summary: "旧摘要".into(),
+        topics: vec!["agents".into()],
+        tags: vec!["setup".into()],
+        language: Language::Zh,
+        published_at: "2026-09-15".into(),
+        recommended: false,
+        related: vec![],
+        updated_at: None,
+        source: Some(ArticleSource {
+            origin: Some(ArticleOrigin::Generated),
+            profile: Some("deep-research-default".into()),
+            repos: vec![],
+            references: vec!["https://example.com/old".into()],
+            generated_at: Some("2026-09-15T00:00:00Z".into()),
+        }),
+        html: String::new(),
+        markdown: String::new(),
+        plain_text: String::new(),
+        headings: vec![],
+    };
+    let cases = [
+        "---\nslug: wrong\ntitle: Rewrite Title\nsummary: 改写摘要\ntopics: [agents]\ntags: [setup]\n---\n\n改写正文落点。\n",
+        "---\nslug: wrong\ntitle: Rewrite Title\nsummary: bad: colon\ntopics: [agents]\ntags: [setup]\n---\n\n改写正文落点。\n",
+        "```yaml\n---\nslug: wrong\ntitle: Rewrite Title\nsummary: 改写摘要\ntopics: [agents]\ntags: [setup]\n---\n\n改写正文落点。\n```\n",
+        "---\nslug: wrong\ntitle: First Rewrite\nsummary: 第一份摘要\ntopics: [agents]\ntags: [setup]\n---\n---\nslug: wrong-again\ntitle: Second Rewrite\nsummary: 第二份摘要\ntopics: [agents]\ntags: [setup]\n---\n\n改写正文落点。\n",
+    ];
+
+    for output in cases {
+        let normalized = normalize_rewrite_markdown_detailed(
+            output,
+            &article,
+            "deep-research-default",
+            &normalization_taxonomy(),
+            &[],
+            &[],
+        )
+        .expect("normalize rewrite markdown");
+        let body = single_frontmatter_body(&normalized.markdown);
+        assert!(body.contains("改写正文落点。"), "{}", normalized.markdown);
+        assert!(!body.contains("slug:"), "{}", normalized.markdown);
+        assert!(
+            normalized.markdown.contains("slug: existing"),
+            "{}",
+            normalized.markdown
+        );
+        assert!(
+            normalized.markdown.contains("updated_at:"),
+            "{}",
+            normalized.markdown
+        );
+    }
+}
