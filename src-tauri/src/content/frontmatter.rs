@@ -146,8 +146,24 @@ fn consume_block(lines: &[&str], opening: usize) -> (String, String) {
     )
 }
 
+// Some models put a display title immediately before the article header.
+fn header_start(text: &str) -> &str {
+    let Some((title, rest)) = text.split_once('\n') else {
+        return text;
+    };
+    let rest = rest.trim_start();
+    if (title.starts_with("# ") || title.starts_with("#\t"))
+        && title.trim_end() != "#"
+        && rest.lines().next().is_some_and(is_delimiter)
+    {
+        return rest;
+    }
+    text
+}
+
 fn extract_block(text: &str, max_opening: usize) -> Option<(serde_yaml::Value, String)> {
-    let lines = text.lines().collect::<Vec<_>>();
+    let start = header_start(text);
+    let lines = start.lines().collect::<Vec<_>>();
     for opening in 0..lines.len().min(max_opening) {
         if markdown_heading_re().is_match(lines[opening]) {
             break;
@@ -156,6 +172,15 @@ fn extract_block(text: &str, max_opening: usize) -> Option<(serde_yaml::Value, S
             continue;
         }
         let (yaml, body) = consume_block(&lines, opening);
+        if start.len() != text.len() {
+            let keys: Vec<_> = yaml.lines().filter_map(yaml_key).collect();
+            if !["slug", "title", "summary"]
+                .iter()
+                .all(|key| keys.iter().any(|k| k == key))
+            {
+                return None;
+            }
+        }
         let value =
             serde_yaml::from_str::<serde_yaml::Value>(&yaml).unwrap_or(serde_yaml::Value::Null);
         return Some((value, body));
@@ -207,7 +232,7 @@ pub fn has_frontmatter_like_block_at_start(text: &str) -> bool {
 
 /// Stored articles require a clear body boundary. Keep the original Markdown bytes.
 pub(crate) fn leaked_header(body: &str) -> Option<(serde_yaml::Value, &str)> {
-    let start = body.trim_start();
+    let start = header_start(body.trim_start());
     let (header, markdown) = extract_block(start, 1)?;
     if !header.as_mapping()?.keys().all(|key| {
         key.as_str()

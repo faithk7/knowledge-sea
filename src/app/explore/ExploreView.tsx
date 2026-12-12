@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { HarnessProfile } from "../../lib/harness/types";
 import type { Job, Topic } from "../../lib/store/types";
 import { QUEUE_UPDATED_EVENT } from "../queue/QueueView";
@@ -37,6 +37,7 @@ function topicSummaryText(topic: Topic): string {
 
 export function ExploreView({ showTopicPool = false }: { showTopicPool?: boolean }) {
   const local = process.env.NEXT_PUBLIC_LOCAL_SERVICE === "1";
+  const repos = useRef<HTMLTextAreaElement>(null);
   const [profiles, setProfiles] = useState<HarnessProfile[]>([]);
   const [topics, setTopics] = useState<Topic[]>([]);
   const [jobs, setJobs] = useState<Job[]>([]);
@@ -67,6 +68,7 @@ export function ExploreView({ showTopicPool = false }: { showTopicPool?: boolean
 
   useEffect(() => {
     if (!local) return;
+    if (repos.current?.closest(".collapsible-explore[open]")) repos.current.focus();
     void loadOptions();
     if (!showTopicPool) return;
     void loadTopics();
@@ -77,6 +79,7 @@ export function ExploreView({ showTopicPool = false }: { showTopicPool?: boolean
   if (!local) return <p>探索功能只在本地工作台模式可用；静态导出版本为只读。</p>;
 
   const submit = async (form: HTMLFormElement) => {
+    if (busy) return;
     const data = new FormData(form);
     const enqueue = data.get("enqueue") === "on";
     setBusy(true); setError(""); setStatus(""); setDuplicateTarget(null);
@@ -125,17 +128,17 @@ export function ExploreView({ showTopicPool = false }: { showTopicPool?: boolean
 
   return (
     <>
-      <p className="sr-only" role="status" aria-live="polite" aria-atomic="true">{status}</p>
-      <form className="panel" onSubmit={(e) => { e.preventDefault(); void submit(e.currentTarget); }}>
-        <label>GitHub 仓库 URL<textarea name="repos" rows={2} placeholder="https://github.com/owner/repo" aria-describedby="repo-analysis-hint" /></label>
+      <form className="panel" aria-label="新建研究任务" onInput={() => setStatus("")} onKeyDown={(event) => {
+        if (event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing) return;
+        const panel = (event.target as HTMLElement).closest<HTMLDetailsElement>("details[open]");
+        if (!panel) return;
+        event.preventDefault();
+        panel.open = false;
+        panel.querySelector("summary")?.focus();
+      }} onSubmit={(e) => { e.preventDefault(); void submit(e.currentTarget); }}>
+        <label>GitHub 仓库 URL<textarea ref={repos} id="research-repos" name="repos" rows={2} placeholder="https://github.com/owner/repo" aria-describedby="repo-analysis-hint" /></label>
         <small id="repo-analysis-hint" className="hint">粘贴链接即可按默认要求开始分析。可填多个仓库，每行一个，最多 5 个。</small>
-        <details onKeyDown={(e) => {
-          if (e.key !== "Escape" || !e.currentTarget.open) return;
-          e.preventDefault();
-          e.currentTarget.open = false;
-          const summary = e.currentTarget.querySelector("summary");
-          if (summary instanceof HTMLElement) summary.focus();
-        }}>
+        <details>
           <summary>自定义研究选项</summary>
           <div className="research-options">
             <label>研究主题<input name="title" maxLength={160} placeholder="留空时使用仓库名称" /></label>
@@ -146,8 +149,9 @@ export function ExploreView({ showTopicPool = false }: { showTopicPool?: boolean
             <label className="check"><input type="checkbox" name="enqueue" defaultChecked />立即加入生成队列（不选则保存到待研究列表）</label>
           </div>
         </details>
-        <button type="submit" disabled={busy} aria-busy={busy}>{busy ? "提交中…" : "提交研究任务"}</button>
+        <button type="submit" aria-disabled={busy} aria-busy={busy}>{busy ? "提交中…" : "提交研究任务"}</button>
       </form>
+      <div role="status" aria-atomic="true">{status}</div>
       {error && <p className="error" role="alert">
         {error}
         {duplicateTarget && <>{" "}<Link href={duplicateTarget.href}>{duplicateTarget.label}</Link></>}

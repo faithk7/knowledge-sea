@@ -66,7 +66,7 @@ export function App() {
     <>
       <a href="#main" className="skip">跳到正文</a>
       <SiteHeader fallbackHref="/" />
-      <main id="main">{page}</main>
+      <main id="main" tabIndex={-1}>{page}</main>
       <footer className="site"><ThemeToggle /></footer>
     </>
   );

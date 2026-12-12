@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { useEffect, useRef } from "react";
 import { HeaderArticleBackButton } from "./ArticleBackButton";
 
 const items = [
@@ -33,6 +34,39 @@ export function SiteHeader({ fallbackHref }: { fallbackHref: string }) {
   );
 }
 
+function QuickCreateLink() {
+  const link = useRef<HTMLAnchorElement>(null);
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey ||
+          !event.metaKey || event.ctrlKey || event.key.toLowerCase() !== "n") return;
+      event.preventDefault();
+      if (!event.repeat) link.current?.click();
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  return (
+    <Link
+      ref={link}
+      href="/explore/"
+      aria-keyshortcuts="Meta+N"
+      onClick={(event) => {
+        if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+        const input = document.getElementById("research-repos");
+        const panel = input?.closest<HTMLDetailsElement>(".collapsible-explore");
+        if (!input || !panel) return;
+        event.preventDefault();
+        panel.open = true;
+        input.focus();
+      }}
+    >
+      新建任务<kbd aria-hidden="true">⌘N</kbd>
+    </Link>
+  );
+}
+
 function SiteNav({ current }: { current: string }) {
   return (
     <nav aria-label="主导航">
@@ -47,6 +81,7 @@ function SiteNav({ current }: { current: string }) {
           </Link>
         );
       })}
+      {process.env.NEXT_PUBLIC_LOCAL_SERVICE === "1" && <QuickCreateLink />}
     </nav>
   );
 }

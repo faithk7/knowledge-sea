@@ -60,3 +60,11 @@ tags:
     label: A2A
   - id: a2a-mcp
     label: A2A MCP
+  - id: ui
+    label: UI
+  - id: ai-agents
+    label: Ai Agents
+  - id: ai-education
+    label: Ai Education
+  - id: animation
+    label: Animation

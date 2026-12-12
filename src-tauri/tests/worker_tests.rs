@@ -370,13 +370,16 @@ async fn generate_article_normalizes_frontmatter_publishes_and_updates_topic() {
 #[tokio::test]
 async fn rewrite_recovers_generated_header_but_leaves_manual_articles_alone() {
     let original = include_str!("../../tests/fixtures/leaked-frontmatter.md");
-    for manual in [false, true] {
+    for (manual, prefix) in [(false, ""), (false, "# 模型标题\n\n"), (true, "")] {
         let root = setup_workspace();
         let path = "content/articles/legacy/index.md";
         let text = if manual {
             original.replace("origin: generated", "origin: manual")
         } else {
-            original.to_string()
+            original.replace(
+                "---\nslug: model-slug",
+                &format!("{prefix}---\nslug: model-slug"),
+            )
         };
         common::write_file(root.path(), path, &text);
         let (_db, state, queue) = stores();
@@ -1115,6 +1118,18 @@ fn normalization_taxonomy() -> knowledge_sea_lib::domain::Taxonomy {
 }
 
 #[test]
+fn article_fields_after_a_title_are_distinct_from_ordinary_dividers() {
+    use knowledge_sea_lib::content::frontmatter::split_model_frontmatter;
+    let body = "# 标题\n\n---\nslug: 示例\n---\n\n正文";
+    assert_eq!(split_model_frontmatter(body).1, body);
+    let (fm, body) = split_model_frontmatter(
+        "# 模型标题\r\n\r\n---\r\ntitle: 导读\r\nslug: demo\r\nsummary: 摘要\r\n---\r\n正文",
+    );
+    assert_eq!(fm["summary"], "摘要");
+    assert_eq!(body, "正文");
+}
+
+#[test]
 fn unclosed_header_does_not_consume_sections_before_horizontal_rules() {
     use knowledge_sea_lib::content::frontmatter::split_model_frontmatter;
     let body = "# 标题\n\n开头。\n\n---\n\n结尾。";
@@ -1139,6 +1154,7 @@ fn generate_normalization_strips_malformed_fenced_unclosed_and_duplicate_frontma
         suggested_tags: vec!["setup".into()],
     };
     let cases = [
+        "# 模型标题\n\n---\n\nslug: papermorph\ntitle: 源码导读\nsummary: 导读摘要\n---\n\n## 核心结论\n\n正文落点。",
         "---\nslug: valid\ntitle: Valid Title\nsummary: 摘要\ntopics: [agents]\ntags: [setup]\n---\n\n正文落点。\n",
         "---\nslug: malformed\ntitle: Malformed Title\nsummary: bad: colon\ntopics: [agents]\ntags: [setup]\n---\n\n正文落点。\n",
         "```markdown\n---\nslug: fenced\ntitle: Fenced Title\nsummary: 摘要\ntopics: [agents]\ntags: [setup]\n---\n\n正文落点。\n```\n",

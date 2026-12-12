@@ -146,6 +146,7 @@ pub fn run() {
                 tauri::WebviewUrl::External(url.parse()?),
             )
             .title("KS")
+            .accept_first_mouse(true)
             .inner_size(1200.0, 820.0)
             .min_inner_size(760.0, 520.0)
             .on_navigation(move |nav_url| {

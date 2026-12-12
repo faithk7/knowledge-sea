@@ -96,12 +96,22 @@ function consumeBlock(lines: string[], opening: number): { yaml: string; body: s
   };
 }
 
+// Some models put a display title immediately before the article header.
+function headerStart(text: string): string {
+  return text.replace(/^#[ \t]+\S[^\n]*\n\s*(?=---[ \t]*\r?\n)/, "");
+}
+
 function extractBlock(text: string, maxOpening = 10): { value: unknown; body: string } | null {
-  const lines = text.split(/\r?\n/);
+  const start = headerStart(text);
+  const lines = start.split(/\r?\n/);
   for (let opening = 0; opening < Math.min(lines.length, maxOpening); opening += 1) {
     if (MARKDOWN_HEADING.test(lines[opening] ?? "")) break;
     if (!openingLooksLikeFrontmatter(lines, opening)) continue;
     const { yaml, body } = consumeBlock(lines, opening);
+    if (start !== text) {
+      const keys = yaml.split("\n").map(yamlKey);
+      if (!["slug", "title", "summary"].every((key) => keys.includes(key))) return null;
+    }
     let value: unknown = null;
     try {
       value = parseYaml(yaml) ?? null;
@@ -144,7 +154,7 @@ export function hasFrontmatterLikeBlockAtStart(text: string): boolean {
 
 /** Stored articles require a clear body boundary. Preserve Markdown bytes, including line endings. */
 export function leakedHeader(body: string) {
-  const start = body.trimStart();
+  const start = headerStart(body.trimStart());
   const block = extractBlock(start, 1);
   if (!block || !plainObject(block.value)) return;
   const { slug, title, summary } = block.value;

@@ -16,8 +16,6 @@ export function QueuePage({ defaultExploreOpen = false }: { defaultExploreOpen?:
     <>
       <h1>任务队列</h1>
       <noscript><p>查看任务队列需要启用 JavaScript。</p></noscript>
-      {loading && !data && <p className="hint" role="status">加载文章索引…</p>}
-      {error && !data && <p className="error" role="alert">{error.message}</p>}
       <details className="collapsible-explore" open={defaultExploreOpen || undefined}>
         <summary>
           <span className="collapsible-explore-title">探索新主题</span>
@@ -27,6 +25,8 @@ export function QueuePage({ defaultExploreOpen = false }: { defaultExploreOpen?:
           <ExploreView />
         </div>
       </details>
+      {loading && !data && <p className="hint" role="status">加载文章索引…</p>}
+      {error && !data && <p className="error" role="alert">{error.message}</p>}
       <QueueView articleTitles={articleTitles} />
     </>
   );

@@ -579,10 +579,11 @@ published_at: 2026-09-15
     expect(queue.listJobs()).toHaveLength(0);
   });
 
-  it("repairs a legacy article once before rewriting another article", async () => {
+  it.each(["", "# 模型标题\n\n"])("repairs a legacy article once with prefix %j", async (prefix) => {
     const { state, queue } = stores();
     vi.spyOn(database, "getDb").mockReturnValue(state.db);
-    const original = readFileSync(join(originalRoot, "tests/fixtures/leaked-frontmatter.md"), "utf8");
+    const original = readFileSync(join(originalRoot, "tests/fixtures/leaked-frontmatter.md"), "utf8")
+      .replace("---\nslug: model-slug", `${prefix}---\nslug: model-slug`);
     const path = "content/articles/legacy/index.md";
     file(path, original);
     const content = await loadContent(root);
@@ -801,6 +802,14 @@ function singleFrontmatterBody(markdown: string): string {
 }
 
 describe("frontmatter normalization regression", () => {
+  it("recognizes reordered article fields after a title without stripping ordinary dividers", () => {
+    const body = "# 标题\n\n---\nslug: 示例\n---\n\n正文";
+    expect(splitModelFrontmatter(body).body).toBe(body);
+    expect(splitModelFrontmatter("# 模型标题\r\n\r\n---\r\ntitle: 导读\r\nslug: demo\r\nsummary: 摘要\r\n---\r\n正文")).toEqual({
+      frontmatter: { title: "导读", slug: "demo", summary: "摘要" }, body: "正文",
+    });
+  });
+
   it("keeps the opening section when a horizontal rule follows an unclosed header", () => {
     const body = "# 标题\n\n开头。\n\n---\n\n结尾。";
     expect(splitModelFrontmatter(`---\ntitle: 标题\n\n${body}`).body).toBe(body);
@@ -821,6 +830,7 @@ describe("frontmatter normalization regression", () => {
       suggestedTags: ["setup"],
     };
     const cases = [
+      `# 模型标题\n\n---\n\nslug: papermorph\ntitle: 源码导读\nsummary: 导读摘要\n---\n\n## 核心结论\n\n正文落点。`,
       `---\nslug: valid\ntitle: Valid Title\nsummary: 摘要\ntopics: [agents]\ntags: [setup]\n---\n\n正文落点。\n`,
       `---\nslug: malformed\ntitle: Malformed Title\nsummary: bad: colon\ntopics: [agents]\ntags: [setup]\n---\n\n正文落点。\n`,
       `\`\`\`markdown\n---\nslug: fenced\ntitle: Fenced Title\nsummary: 摘要\ntopics: [agents]\ntags: [setup]\n---\n\n正文落点。\n\`\`\`\n`,

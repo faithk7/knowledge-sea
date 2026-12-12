@@ -22,7 +22,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
       <body>
         <a href="#main" className="skip">跳到正文</a>
         <SiteHeader fallbackHref="/search/" />
-        <main id="main">{children}</main>
+        <main id="main" tabIndex={-1}>{children}</main>
         <footer className="site"><ThemeToggle /></footer>
       </body>
     </html>

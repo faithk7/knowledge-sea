@@ -544,9 +544,33 @@ describe("desktop queue explore layout", () => {
     expect(readFileSync("src/app/explore/page.tsx", "utf8")).toContain('<details className="collapsible-explore" open>');
   });
 
-  it("refreshes the queue immediately after a research task is submitted", async () => {
+  it("opens creation with Cmd+N and restores focus on Escape without losing a draft", async () => {
     vi.stubEnv("NEXT_PUBLIC_LOCAL_SERVICE", "1");
-    let topicPosts = 0;
+    vi.stubGlobal("fetch", vi.fn(async () => json({ ...taxonomy, articles: [], profiles: [], jobs: [] })));
+    const container = await render(<App />);
+    const link = container.querySelector('[aria-keyshortcuts~="Meta+N"]');
+    expect(link?.textContent).toContain("新建任务");
+    const shortcut = () => new KeyboardEvent("keydown", { key: "n", metaKey: true, cancelable: true, bubbles: true });
+    const event = shortcut();
+    await act(async () => { document.dispatchEvent(event); await settle(); });
+    expect(event.defaultPrevented).toBe(true);
+    const input = container.querySelector<HTMLTextAreaElement>("#research-repos")!;
+    const panel = container.querySelector<HTMLDetailsElement>(".collapsible-explore")!;
+    expect(panel.open).toBe(true);
+    expect(document.activeElement).toBe(input);
+    input.value = "https://github.com/example/project";
+    await act(async () => { input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
+    expect(panel.open).toBe(false);
+    expect(document.activeElement).toBe(panel.querySelector("summary"));
+    await act(async () => { document.dispatchEvent(shortcut()); });
+    expect(panel.open).toBe(true);
+    expect(document.activeElement).toBe(input);
+    expect(input.value).toBe("https://github.com/example/project");
+  });
+
+  it("submits once on the first click and shows feedback while refreshing the queue", async () => {
+    vi.stubEnv("NEXT_PUBLIC_LOCAL_SERVICE", "1");
+    const pending = deferred<Response>();
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       const method = init?.method ?? "GET";
@@ -555,31 +579,36 @@ describe("desktop queue explore layout", () => {
       if (url === "/api/taxonomy/") return json(taxonomy);
       if (url === "/api/jobs/" && method === "GET") return json({ jobs: [] });
       if (url === "/api/topics/" && method === "POST") {
-        topicPosts += 1;
-        return json({ topic: { id: "topic-1" }, job: { id: "job-new" } }, 201);
+        return pending.promise;
       }
       return json({ error: "not found" }, 404);
     });
     vi.stubGlobal("fetch", fetchMock);
 
-    const container = await render(<QueuePage />);
+    const container = await render(<QueuePage defaultExploreOpen />);
     const jobListCalls = () => fetchMock.mock.calls.filter(([input, init]) => String(input) === "/api/jobs/" && !init?.method).length;
     const callsBeforeSubmit = jobListCalls();
     expect(callsBeforeSubmit).toBeGreaterThan(0);
 
-    const repos = container.querySelector<HTMLTextAreaElement>('textarea[name="repos"]');
-    const form = container.querySelector<HTMLFormElement>("form.panel");
-    expect(repos).not.toBeNull();
-    expect(form).not.toBeNull();
-    const textareaSetter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
-    await act(async () => {
-      textareaSetter.call(repos, "https://github.com/example/project");
-      repos!.dispatchEvent(new Event("input", { bubbles: true }));
-      form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
-      await settle(6);
+    const input = container.querySelector<HTMLTextAreaElement>("#research-repos")!;
+    const submit = container.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+    input.value = "https://github.com/example/project";
+    submit.focus();
+    await click(submit);
+    expect(submit.textContent).toBe("提交中…");
+    expect(submit.getAttribute("aria-disabled")).toBe("true");
+    expect(document.activeElement).toBe(submit);
+    await click(submit);
+    const posts = fetchMock.mock.calls.filter(([input]) => input === "/api/topics/");
+    expect(posts).toHaveLength(1);
+    expect(JSON.parse(String(posts[0]![1]?.body))).toMatchObject({
+      repos: ["https://github.com/example/project"], enqueue: true,
     });
-
-    expect(topicPosts).toBe(1);
+    await act(async () => {
+      pending.resolve(json({ topic: { id: "topic-1" }, job: { id: "job-new" } }, 202));
+      await settle();
+    });
+    expect(container.querySelector(".collapsible-explore [role=status]:not(.sr-only)")?.textContent).toContain("已提交");
     expect(jobListCalls()).toBeGreaterThan(callsBeforeSubmit);
   });
 });
