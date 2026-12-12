@@ -1,0 +1,11 @@
+{
+  "topicId": "fb077d23-79de-4456-8304-757f55850055",
+  "topicCreatedAt": "2026-12-12T16:43:13.285Z",
+  "slug": "tencentdb-agent-memory-layered-memory-offload",
+  "jobId": "8bf157e8-c4ef-43fd-afc8-14f059974b12",
+  "profileId": "deep-research-default",
+  "createdAt": "2026-12-12T16:43:13.285Z",
+  "startedAt": "2026-12-12T16:43:14.018Z",
+  "finishedAt": "2026-12-12T17:00:26.231Z",
+  "title": "TencentDB Agent Memory 源码导读：L0–L3 分层记忆与符号化上下文卸载"
+}
