@@ -45,6 +45,15 @@ fn pulled_results_restore_completed_history_once() {
         );
         assert!(queue.claim_next_job("test", None).unwrap().is_none());
     }
+    let queue = QueueStore::new(open_root_database(root.path()).unwrap());
+    queue.append_log(&job, "info", "test").unwrap();
+    assert!(queue.delete_finished_job(&job).unwrap());
+    assert!(queue.list_logs(&job).unwrap().is_empty());
+    let db = open_root_database(root.path()).unwrap();
+    assert!(QueueStore::new(db.clone()).get_job(&job).unwrap().is_none());
+    let kept = StateStore::new(db).get_topic(&topic).unwrap().unwrap();
+    assert!(kept.latest_job_id.is_none());
+    assert_eq!(kept.result_slug.as_deref(), Some("existing"));
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -442,6 +451,7 @@ fn queue_distinct_claims_heartbeat_cancellation_and_terminal_retry() {
     let claimed_a = queue.claim_next("pool", None).unwrap().unwrap();
     let claimed_b = queue.claim_next("pool", None).unwrap().unwrap();
     assert_ne!(claimed_a.id, claimed_b.id);
+    assert!(!queue.delete_finished_job(&claimed_a.id).unwrap());
     assert!(queue.claim_next("pool", None).unwrap().is_none());
 
     assert!(queue

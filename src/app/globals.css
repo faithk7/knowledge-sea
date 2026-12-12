@@ -971,6 +971,10 @@ article pre[data-lang]::before {
 }
 .research-options > .check input { width: 1.05rem; height: 1.05rem; flex: none; margin: 0; }
 .actions { display: flex; flex-wrap: wrap; gap: .55rem; align-items: center; margin-top: .65rem; }
+.actions > button.delete-record { color: var(--danger-fg); }
+.delete-confirmation { justify-content: flex-end; }
+.actions > button.delete-record[aria-expanded] { margin-inline-start: auto; }
+.actions > button.delete-record:hover:not(:disabled) { color: var(--danger-fg); border-color: currentColor; background: var(--danger-bg); }
 
 @keyframes status-pulse {
   0%, 100% { opacity: 1; }

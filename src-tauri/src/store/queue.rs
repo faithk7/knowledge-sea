@@ -160,6 +160,14 @@ impl QueueStore {
         get_job_conn(&conn, id)
     }
 
+    pub fn delete_finished_job(&self, id: &str) -> DomainResult<bool> {
+        let conn = lock_db(&self.db)?;
+        Ok(conn.execute(
+            "DELETE FROM jobs WHERE id = ? AND status IN ('done', 'failed', 'cancelled')",
+            [id],
+        )? == 1)
+    }
+
     pub fn list_active_jobs(&self) -> DomainResult<Vec<Job>> {
         let conn = lock_db(&self.db)?;
         list_active_jobs_conn(&conn)

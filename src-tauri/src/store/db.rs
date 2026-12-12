@@ -7,6 +7,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 pub type SharedDb = Arc<Mutex<Connection>>;
 
 pub const MIGRATION_0001: &str = include_str!("../../../src/lib/db/migrations/0001_init.sql");
+const MIGRATION_0002: &str =
+    include_str!("../../../src/lib/db/migrations/0002_delete_job_history.sql");
 
 pub fn now_iso() -> String {
     chrono::Utc::now()
@@ -21,20 +23,22 @@ pub fn lock_db(db: &SharedDb) -> DomainResult<MutexGuard<'_, Connection>> {
 
 pub fn migrate(conn: &Connection) -> DomainResult<()> {
     conn.execute_batch("CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)")?;
-    let applied: bool = conn
-        .query_row(
-            "SELECT COUNT(*) FROM schema_migrations WHERE version = 1",
-            [],
-            |r| r.get::<_, i64>(0),
-        )
-        .map(|n| n > 0)?;
-    if !applied {
+    for (version, sql) in [
+        (1, MIGRATION_0001),
+        (2, MIGRATION_0002),
+    ] {
+        if conn
+            .prepare("SELECT 1 FROM schema_migrations WHERE version = ?")?
+            .exists([version])?
+        {
+            continue;
+        }
         conn.execute_batch("BEGIN IMMEDIATE")?;
         let result = (|| -> DomainResult<()> {
-            conn.execute_batch(MIGRATION_0001)?;
+            conn.execute_batch(sql)?;
             conn.execute(
-                "INSERT INTO schema_migrations (version, applied_at) VALUES (1, ?)",
-                [now_iso()],
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)",
+                rusqlite::params![version, now_iso()],
             )?;
             Ok(())
         })();

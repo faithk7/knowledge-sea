@@ -913,6 +913,20 @@ async fn topics_jobs_and_actions_round_trip() {
     assert_eq!(retried.status(), StatusCode::OK);
     assert_eq!(body_json(retried).await["job"]["status"], "queued");
 
+    for (action, expected) in [
+        ("delete", StatusCode::CONFLICT),
+        ("cancel", StatusCode::OK),
+        ("delete", StatusCode::OK),
+        ("delete", StatusCode::NOT_FOUND),
+    ] {
+        let response = mutation(&client, Method::POST, format!("{base}/api/jobs/{job_id}/"))
+            .json(&json!({ "action": action }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), expected);
+    }
+
     let missing = client
         .get(format!("{base}/api/jobs/missing/"))
         .send()

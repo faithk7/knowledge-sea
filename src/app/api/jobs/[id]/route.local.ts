@@ -5,7 +5,7 @@ import { QueueStore } from "../../../../lib/store/queue";
 import { StateStore } from "../../../../lib/store/state";
 import { syncJobSideEffects } from "../../../../lib/worker/runner";
 
-const schema = z.object({ action: z.enum(["cancel", "retry", "up", "down"]), profileId: z.string().optional(), prompt: z.string().trim().min(1).max(20000).optional() });
+const schema = z.object({ action: z.enum(["cancel", "retry", "up", "down", "delete"]), profileId: z.string().optional(), prompt: z.string().trim().min(1).max(20000).optional() });
 
 export async function GET(_request: Request, { params }: { params: Promise<{ id: string }> }) {
   const queue = new QueueStore();
@@ -20,6 +20,11 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     const { id } = await params;
     const input = await parseJson(request, schema);
     const queue = new QueueStore();
+    if (input.action === "delete") {
+      if (queue.deleteFinishedJob(id)) return Response.json({ deleted: true });
+      if (!queue.getJob(id)) return Response.json({ error: "任务不存在" }, { status: 404 });
+      return Response.json({ error: "只能删除已结束的任务记录" }, { status: 409 });
+    }
     const state = new StateStore();
     let job: ReturnType<QueueStore["getJob"]> = null;
     if (input.action === "retry") {

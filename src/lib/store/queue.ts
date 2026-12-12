@@ -105,6 +105,10 @@ export class QueueStore {
     return row ? jobRow(row) : null;
   }
 
+  deleteFinishedJob(id: string): boolean {
+    return this.db.prepare("DELETE FROM jobs WHERE id = ? AND status IN ('done', 'failed', 'cancelled')").run(id).changes === 1;
+  }
+
   listJobs(limit = 100): Job[] {
     return this.db
       .prepare("SELECT * FROM jobs ORDER BY created_at DESC LIMIT ?")

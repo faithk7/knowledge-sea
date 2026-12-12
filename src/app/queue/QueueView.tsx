@@ -28,6 +28,7 @@ export function QueueView({ articleTitles }: { articleTitles: Record<string, str
   const [error, setError] = useState("");
   const [status, setStatus] = useState("");
   const [pending, setPending] = useState<string | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
   const [retryEditor, setRetryEditor] = useState<{ jobId: string; profileId: string; prompt: string } | null>(null);
 
   const load = useCallback(async () => {
@@ -74,18 +75,24 @@ export function QueueView({ articleTitles }: { articleTitles: Record<string, str
     return () => { controller.abort(); clearTimeout(timer); };
   }, [expanded, expandedStatus, local]);
 
+  const cancelDelete = useCallback(() => {
+    setConfirmDelete(null);
+    document.getElementById(`job-delete-${confirmDelete}`)?.focus();
+  }, [confirmDelete]);
+
   useEffect(() => {
-    if (!expanded) return;
+    if (!expanded && !confirmDelete) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
       event.preventDefault();
+      if (confirmDelete) return cancelDelete();
       const trigger = document.getElementById(`job-log-toggle-${expanded}`);
       setExpanded(null);
       trigger?.focus();
     };
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [expanded]);
+  }, [expanded, confirmDelete, cancelDelete]);
 
   if (!local) return <p>任务队列只在本地工作台模式可用；静态导出版本为只读。</p>;
 
@@ -109,9 +116,23 @@ export function QueueView({ articleTitles }: { articleTitles: Record<string, str
   };
 
   const action = async (job: Job, actionName: JobAction) => {
+    setConfirmDelete(null);
     await runJobAction(job, actionName, { action: actionName }, actionMessages[actionName]);
   };
+  const deleteRecord = async (job: Job) => {
+    const deleted = await runJobAction(job, "delete", { action: "delete" }, "已删除任务记录和运行日志");
+    if (!deleted) return;
+    setConfirmDelete((id) => id === job.id ? null : id);
+    setRetryEditor((editor) => editor?.jobId === job.id ? null : editor);
+    setExpanded((id) => id === job.id ? null : id);
+    setLogs((current) => {
+      const next = { ...current };
+      delete next[job.id];
+      return next;
+    });
+  };
   const openAdjustedRetry = (job: Job) => {
+    setConfirmDelete(null);
     setError(""); setStatus("");
     setRetryEditor({
       jobId: job.id,
@@ -154,6 +175,8 @@ export function QueueView({ articleTitles }: { articleTitles: Record<string, str
           const jobBusy = pending?.startsWith(`${job.id}:`) ?? false;
           const pendingKey = (key: string) => pending === `${job.id}:${key}`;
           const isExpanded = expanded === job.id;
+          const finished = job.status === "done" || job.status === "failed" || job.status === "cancelled";
+          const confirming = confirmDelete === job.id && finished;
           const toggleId = `job-log-toggle-${job.id}`;
           const logsId = `job-logs-${job.id}`;
           return (
@@ -173,8 +196,23 @@ export function QueueView({ articleTitles }: { articleTitles: Record<string, str
                 {slug && <Link href={`/articles/${slug}/`}>阅读成果</Link>}
                 {job.status === "queued" && <><button type="button" className="secondary" disabled={jobBusy} aria-busy={pendingKey("up")} onClick={() => void action(job, "up")}>{pendingKey("up") ? "处理中…" : "上调"}</button><button type="button" className="secondary" disabled={jobBusy} aria-busy={pendingKey("down")} onClick={() => void action(job, "down")}>{pendingKey("down") ? "处理中…" : "下调"}</button></>}
                 <button type="button" className="secondary" id={toggleId} aria-expanded={isExpanded} aria-controls={logsId} onClick={() => setExpanded(isExpanded ? null : job.id)}>{isExpanded ? "收起日志" : "运行日志"}</button>
+                {finished && (
+                  <button type="button" className="secondary delete-record" id={`job-delete-${job.id}`}
+                    aria-label={`删除记录：${title}`} aria-expanded={confirming} disabled={jobBusy}
+                    onClick={() => setConfirmDelete(confirming ? null : job.id)}>删除记录</button>
+                )}
               </div>
-              {retryEditor?.jobId === job.id && (
+              {confirming && (
+                <div className="actions delete-confirmation" role="group" aria-label={`删除任务记录：${title}`}>
+                  <span className="hint">将永久删除本机的这条记录和运行日志，保留文章和笔记。</span>
+                  <button type="button" className="secondary" autoFocus disabled={jobBusy} onClick={cancelDelete}>取消</button>
+                  <button type="button" className="secondary delete-record" disabled={jobBusy}
+                    aria-busy={pendingKey("delete")} onClick={() => void deleteRecord(job)}>
+                    {pendingKey("delete") ? "删除中…" : "确认删除"}
+                  </button>
+                </div>
+              )}
+              {!confirming && retryEditor?.jobId === job.id && (
                 <div className="panel retry-editor" id={`retry-editor-${job.id}`}>
                   <label htmlFor={`retry-profile-${job.id}`}>重试使用的 Profile（留空保持不变）</label>
                   <input

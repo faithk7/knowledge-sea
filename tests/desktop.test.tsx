@@ -687,6 +687,36 @@ describe("WKWebView-safe inline mutations", () => {
     expect(container.textContent).not.toContain("笔记正文");
   });
 
+  it("confirms deletion of one finished run, leaving active jobs and their controls intact", async () => {
+    vi.stubEnv("NEXT_PUBLIC_LOCAL_SERVICE", "1");
+    let jobs = (["failed", "done", "cancelled", "running", "queued"] as const)
+      .map((status) => ({ ...jobFixture(), id: status, status }));
+    const posts: unknown[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === "/api/jobs/") return json({ jobs });
+      if (!init?.method) return json({ logs: [{ message: "failed log" }] });
+      posts.push([url, JSON.parse(String(init.body))]);
+      jobs = jobs.filter((job) => job.id !== "failed");
+      return json({ deleted: true });
+    }));
+    const container = await render(<QueueView articleTitles={{}} />);
+    expect([...container.querySelectorAll('[id^="job-delete-"]')].map(el => el.id))
+      .toEqual(["job-delete-failed", "job-delete-done", "job-delete-cancelled"]);
+    await click(container.querySelector("#job-log-toggle-failed"));
+    const trigger = container.querySelector("#job-delete-failed")!;
+    await click(trigger);
+    expect(container.textContent).toContain("保留文章和笔记");
+    await act(async () => { document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })); });
+    expect(document.activeElement).toBe(trigger);
+    expect(container.textContent).toContain("failed log");
+    expect(posts).toEqual([]);
+    await click(trigger);
+    await click(Array.from(container.querySelectorAll("button")).find(button => button.textContent === "确认删除"));
+    expect(posts).toEqual([["/api/jobs/failed/", { action: "delete" }]]);
+    expect(container.textContent).not.toContain("failed log");
+    expect(container.querySelectorAll("article")).toHaveLength(4);
+  });
+
   it("submits an adjusted retry through the inline editor", async () => {
     vi.stubEnv("NEXT_PUBLIC_LOCAL_SERVICE", "1");
     const job = jobFixture();

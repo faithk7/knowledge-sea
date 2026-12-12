@@ -11,6 +11,7 @@ import { loadForJob } from "../src/lib/store/publish";
 import { POST as createTopic } from "../src/app/api/topics/route.local";
 import { POST as enqueueTopic } from "../src/app/api/topics/[id]/enqueue/route.local";
 import { POST as createRewrite } from "../src/app/api/articles/[slug]/rewrite/route.local";
+import { POST as jobAction } from "../src/app/api/jobs/[id]/route.local";
 import * as database from "../src/lib/db";
 import { repoNameFromUrl } from "../src/lib/harness/mcp";
 import { registerHarnessAdapter } from "../src/lib/harness/registry";
@@ -203,6 +204,29 @@ describe("article sync", () => {
     return { git, db, state: new StateStore(db), queue: new QueueStore(db) };
   }
 
+  it("deletes a failed run and its logs only after the worker finishes", async () => {
+    const { state, queue } = stores();
+    vi.spyOn(database, "getDb").mockReturnValue(state.db);
+    const { job } = queue.enqueueJob({ type: "rewrite_article", payload: { slug: "existing" }, profileId: "p" });
+    const remove = () => jobAction(new Request(`http://localhost/api/jobs/${job.id}/`, {
+      method: "POST", headers: { "x-knowledge-sea-mutation": "1" }, body: JSON.stringify({ action: "delete" }),
+    }), { params: Promise.resolve({ id: job.id }) });
+    queue.appendLog(job.id, "info", "test");
+    expect((await remove()).status).toBe(409);
+    queue.claimNext("worker");
+    expect((await remove()).status).toBe(409);
+    expect(queue.listLogs(job.id)).toHaveLength(1);
+    queue.finishFailed(job.id, "worker", "error");
+    const note = state.createNote({ slug: "existing", kind: "question", body: "keep" });
+    state.addReply({ noteId: note.id, author: "assistant", body: "reply", jobId: job.id });
+    expect((await remove()).status).toBe(200);
+    expect(state.listReplies([note.id])).toMatchObject([{ body: "reply", jobId: null }]);
+    expect(queue.getJob(job.id)).toBeNull();
+    expect(queue.listLogs(job.id)).toEqual([]);
+    expect((await remove()).status).toBe(404);
+    expect(existsSync("content/articles/existing/index.md")).toBe(true);
+  });
+
   it("pushes only completed results to main and restores history without private state", async () => {
     const { git, db, state, queue } = setupSync();
     mockGenerateTags = ["iframe-sandbox"];
@@ -234,6 +258,10 @@ describe("article sync", () => {
     expect(other.queue.listLogs(job.id)).toEqual([]);
     expect(other.state.listNotes()).toEqual([]);
     expect(other.queue.claimNext("other")).toBeNull();
+    expect(other.queue.deleteFinishedJob(job.id)).toBe(true);
+    database.importResults(other.state.db, root);
+    expect(other.queue.getJob(job.id)).toBeNull();
+    expect(other.state.getTopic(topic.id)).toMatchObject({ latestJobId: null, resultSlug: slug });
     database.importResults(db, root);
     expect(state.getTopic(topic.id)?.prompt).toBe(topic.prompt);
     db.close();

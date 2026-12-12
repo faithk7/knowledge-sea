@@ -8,6 +8,7 @@ SELECT data->>'jobId', 'generate_article', data->>'profileId',
        data->>'createdAt', data->>'createdAt', data->>'startedAt', data->>'finishedAt'
 FROM result WHERE CASE WHEN json_valid(data) THEN
   data->>'slug' = slug AND length(data->>'jobId') = 36 AND length(data->>'topicId') = 36
+  AND NOT EXISTS (SELECT 1 FROM deleted_result_jobs WHERE id = data->>'jobId')
   AND data->>'finishedAt' IS NOT NULL AND data->>'title' IS NOT NULL END;
 
 WITH result AS (SELECT ? AS data, ? AS slug)

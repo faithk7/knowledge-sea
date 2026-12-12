@@ -34,6 +34,7 @@ pub async fn get_job(
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum JobAction {
+    Delete,
     Cancel,
     Retry,
     Up,
@@ -97,6 +98,12 @@ pub async fn job_action(
         return Err(ApiError::not_found("任务不存在"));
     };
     let updated = match input.action {
+        JobAction::Delete => {
+            if !state.queue.delete_finished_job(&id)? {
+                return Err(ApiError::conflict("只能删除已结束的任务记录"));
+            }
+            return Ok(json_response(StatusCode::OK, json!({ "deleted": true })));
+        }
         JobAction::Cancel => {
             if matches!(
                 job.status,
