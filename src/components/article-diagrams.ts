@@ -32,6 +32,89 @@ export function detectDiagramTheme(win: Window, surface?: Element | null): Resol
   return base;
 }
 
+function openDiagram(image: HTMLImageElement, caption: string) {
+  const dialog = document.createElement("dialog");
+  dialog.className = "diagram-viewer";
+  dialog.setAttribute("aria-label", caption);
+  const bar = document.createElement("div");
+  const title = document.createElement("strong");
+  title.textContent = caption;
+  bar.append(title);
+  const viewport = document.createElement("div");
+  viewport.className = "diagram-viewport";
+  viewport.setAttribute("role", "region");
+  viewport.tabIndex = 0;
+  viewport.setAttribute("aria-label", "拖动或使用方向键平移图示");
+  const full = image.cloneNode() as HTMLImageElement;
+  full.removeAttribute("style");
+  full.draggable = false;
+  viewport.append(full);
+  dialog.append(bar, viewport);
+  document.body.append(dialog);
+
+  function control(label: string, text: string, action: () => void) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "secondary";
+    button.textContent = text;
+    button.title = label;
+    button.setAttribute("aria-label", label);
+    button.onclick = action;
+    bar.append(button);
+    return button;
+  }
+  const percent = document.createElement("output");
+  const minus = control("缩小", "−", () => zoom(scale / 1.25));
+  bar.append(percent);
+  const plus = control("放大", "+", () => zoom(scale * 1.25));
+  control("适应窗口", "适应窗口", () => zoom(1));
+  control("关闭图示", "×", () => dialog.close());
+  let scale = 1;
+  function zoom(next: number) {
+    const previous = scale;
+    scale = Math.min(8, Math.max(1, next));
+    const ratio = scale / previous;
+    const { clientWidth: w, clientHeight: h, scrollLeft: x, scrollTop: y } = viewport;
+    const fit = Math.min(w / image.naturalWidth, h / image.naturalHeight);
+    full.style.width = `${image.naturalWidth * fit * scale}px`;
+    viewport.scrollLeft = (x + w / 2) * ratio - w / 2;
+    viewport.scrollTop = (y + h / 2) * ratio - h / 2;
+    percent.value = `${Math.round(scale * 100)}%`;
+    minus.disabled = scale === 1;
+    plus.disabled = scale === 8;
+    viewport.classList.toggle("zoomed", scale > 1);
+  }
+  viewport.onpointerdown = (event) => {
+    if (event.button !== 0 || scale === 1 || event.pointerType === "touch") return;
+    viewport.setPointerCapture(event.pointerId);
+    const x = event.clientX + viewport.scrollLeft;
+    const y = event.clientY + viewport.scrollTop;
+    viewport.onpointermove = (move) => {
+      viewport.scrollLeft = x - move.clientX;
+      viewport.scrollTop = y - move.clientY;
+    };
+  };
+  viewport.onlostpointercapture = () => { viewport.onpointermove = null; };
+  dialog.onkeydown = (event) => {
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
+    if (event.key === "+" || event.key === "=") zoom(scale * 1.25);
+    else if (event.key === "-") zoom(scale / 1.25);
+    else if (event.key === "0") zoom(1);
+    else return;
+    event.preventDefault();
+  };
+  const resize = new ResizeObserver(() => zoom(scale));
+  dialog.onclose = () => {
+    resize.disconnect();
+    dialog.remove();
+  };
+  dialog.showModal();
+  zoom(1);
+  resize.observe(viewport);
+  viewport.focus();
+  return { dialog, full };
+}
+
 export function renderArticleDiagrams(root: HTMLElement) {
   const blocks = [...root.querySelectorAll<HTMLElement>("pre > code.language-mermaid")]
     .flatMap((code) => {
@@ -46,7 +129,8 @@ export function renderArticleDiagrams(root: HTMLElement) {
   const sampleSurface = blocks[0]?.code.parentElement ?? root;
   let frame: HTMLIFrameElement | undefined;
 
-  const rendered = new Map<HTMLElement, HTMLImageElement>();
+  const rendered = new Map<HTMLElement, HTMLButtonElement>();
+  let viewer: ReturnType<typeof openDiagram> | undefined;
   const renderedBatch = new Map<HTMLElement, number>();
   let disposed = false;
   let frameReady = false;
@@ -54,10 +138,10 @@ export function renderArticleDiagrams(root: HTMLElement) {
   let theme = detectDiagramTheme(window, sampleSurface);
 
   const clearRendered = () => {
-    for (const [code, image] of rendered) {
+    viewer?.dialog.close();
+    for (const [code, button] of rendered) {
       code.hidden = false;
-      code.parentElement?.removeAttribute("tabindex");
-      image.remove();
+      button.remove();
     }
     rendered.clear();
     renderedBatch.clear();
@@ -104,14 +188,30 @@ export function renderArticleDiagrams(root: HTMLElement) {
       return;
     }
     if (disposed || batch !== renderId || !frame?.isConnected || !code.isConnected) return;
-    const previous = rendered.get(code);
-    if (previous) previous.replaceWith(image);
-    else code.after(image);
-    rendered.set(code, image);
+    let button = rendered.get(code);
+    if (!button) {
+      const caption = `图 ${index + 1} · ${title || "Mermaid 图示"}`;
+      button = document.createElement("button");
+      button.type = "button";
+      button.className = "diagram-open";
+      button.setAttribute("aria-label", `放大查看${caption}`);
+      button.setAttribute("aria-haspopup", "dialog");
+      const pane = document.createElement("span");
+      pane.className = "diagram-pane";
+      const label = document.createElement("span");
+      label.className = "diagram-caption";
+      label.textContent = caption;
+      button.append(pane, label);
+      button.onclick = () => { viewer = openDiagram(pane.querySelector("img")!, caption); };
+      code.after(button);
+      rendered.set(code, button);
+    }
+    const pane = button.firstElementChild!;
+    if (viewer?.dialog.open && viewer.full.src === pane.querySelector("img")?.src) viewer.full.src = image.src;
+    image.style.width = `clamp(${image.naturalWidth * .8}px, 100%, ${image.naturalWidth}px)`;
+    pane.replaceChildren(image);
     renderedBatch.set(code, batch);
     code.hidden = true;
-    const pre = code.parentElement!;
-    if (pre.scrollWidth > pre.clientWidth) pre.tabIndex = 0;
   };
 
   const receive = async (event: MessageEvent) => {

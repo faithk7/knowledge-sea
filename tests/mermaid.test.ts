@@ -81,6 +81,25 @@ describe("prepareMermaid", () => {
     expect(prepareMermaid("flowchart TD\nA[url(x)]")).toBeNull();
   });
 
+  it("parses the authoring examples and keeps mind map titles outside the node tree", async () => {
+    const mermaid = await mermaidApi();
+    const guide = readFileSync("config/dsh-skills/mermaid-diagram-specialist.md", "utf8");
+    const examples = [...guide.matchAll(/```mermaid\n([\s\S]*?)```/g)].map(match => match[1]!);
+    expect(new Set(examples.map(source => source.split(/\s/)[0])).size).toBe(7);
+    for (const source of examples) {
+      expect(mermaidTitle(source)).toBeTruthy();
+      const prepared = prepareMermaid(source);
+      expect(prepared).toBeTruthy();
+      if (source.startsWith("mindmap")) expect(prepared).not.toContain("accTitle:");
+      await expect(mermaid.parse(prepared!)).resolves.toBeTruthy();
+    }
+    for (const kind of ["mindmap", "timeline"]) {
+      const api = rendererApi();
+      expect(api.diagramCss(kind, "dark")).toContain(".node-bkg");
+      expect(api.diagramCss(kind, "dark")).not.toEqual(api.diagramCss(kind, "light"));
+    }
+  });
+
   it("accepts classDiagram and semantic flowchart role shorthand", () => {
     const flowchart = "flowchart TD\n  accTitle: 语义角色\n  A([入口]):::entry --> B[(队列)]:::store\n  B --> C{重试?}:::warn\n  C -->|否| D[失败]:::danger";
     expect(prepareMermaid(flowchart)).toBe(flowchart);

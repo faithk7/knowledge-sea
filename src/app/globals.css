@@ -759,6 +759,19 @@ article > header .chips { margin-top: .85rem; }
 }
 .prose a, .prose code { overflow-wrap: anywhere; }
 .prose p, .prose li { line-height: 1.86; }
+.prose :is(p, li, td, blockquote) strong { color: var(--accent); font-weight: 680; }
+.prose [data-emphasis] { font-weight: 600; }
+.prose [data-emphasis="key"] {
+  padding: .03em .1em;
+  color: var(--fg);
+  background: linear-gradient(transparent 45%, light-dark(#ffe391, #745615) 45% 94%, transparent 94%);
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+.prose [data-emphasis="principle"] { color: var(--syntax-literal); }
+.prose [data-emphasis="warning"] { color: var(--syntax-number); }
+.prose [data-emphasis="success"] { color: var(--syntax-string); }
+.prose [data-emphasis] mark.note-highlight { color: var(--fg); }
 .prose ul, .prose ol { padding-inline-start: 1.35em; }
 .prose li + li { margin-top: .28rem; }
 .prose h2, .prose h3 {
@@ -844,19 +857,105 @@ article pre[data-lang]::before {
 .prose pre mark.note-highlight.question {
   border-bottom-color: var(--question-highlight-edge);
 }
-.prose pre:has(> .article-diagram) {
-  padding: .95rem;
+.prose pre:has(> .diagram-open) {
+  padding: 0;
+  overflow: hidden;
   background: var(--diagram-bg);
   border-color: var(--diagram-line);
   box-shadow: var(--diagram-shadow);
 }
+.prose button.diagram-open,
+.prose button.diagram-open:is(:hover, :active):not(:disabled) {
+  display: block;
+  width: 100%;
+  padding: 0;
+  color: var(--muted);
+  font: 500 .85rem/1.5 var(--font-sans);
+  white-space: normal;
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  transform: none;
+  cursor: zoom-in;
+}
+.diagram-open:focus-visible { outline-offset: -3px; }
+.diagram-pane { display: block; padding: .9rem; overflow-x: auto; }
 .prose .article-diagram {
   display: block;
   box-sizing: border-box;
   max-width: none;
   margin: auto;
-  padding: .45rem;
   border-radius: 8px;
+}
+.diagram-caption {
+  display: flex;
+  align-items: center;
+  gap: .75rem;
+  padding: .65rem 1rem;
+  background: var(--surface);
+  border-top: 1px solid var(--diagram-line);
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.diagram-caption::after {
+  content: "放大 ↗";
+  margin-left: auto;
+  flex: none;
+  color: var(--accent);
+}
+.diagram-open:hover .diagram-caption { color: var(--fg); background: var(--surface-soft); }
+html:has(.diagram-viewer[open]) { overflow: hidden; }
+.diagram-viewer {
+  width: 96vw;
+  height: 94dvh;
+  max-width: none;
+  max-height: none;
+  padding: 0;
+  color: var(--fg);
+  background: var(--diagram-bg);
+  border: 1px solid var(--diagram-line);
+  border-radius: 16px;
+  box-shadow: var(--shadow-overlay);
+}
+.diagram-viewer[open] { display: flex; flex-direction: column; }
+.diagram-viewer::backdrop { background: rgb(5 11 18 / .76); }
+.diagram-viewer > div:first-child {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .45rem;
+  padding: .7rem 1rem;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+}
+.diagram-viewer strong {
+  flex: 1 1 12rem;
+  font-size: .95rem;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.diagram-viewer button { padding: .4rem .65rem; min-width: 2.5rem; font-size: 1.15rem; }
+.diagram-viewer button:nth-last-child(2) { font-size: .86rem; }
+.diagram-viewer output { min-width: 4.5ch; text-align: center; font: .85rem var(--font-mono); }
+.diagram-viewport {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  margin: 1rem;
+  overflow: auto;
+  overscroll-behavior: contain;
+  user-select: none;
+}
+.diagram-viewport:focus-visible { outline-offset: 3px; }
+.diagram-viewport.zoomed { cursor: grab; }
+.diagram-viewport.zoomed:active { cursor: grabbing; }
+.diagram-viewport img { margin: auto; flex: none; max-width: none; height: auto; }
+@media (max-width: 560px) {
+  .diagram-viewer strong { flex-basis: 100%; }
+  .diagram-viewer button:last-child { margin-left: auto; }
+  .diagram-viewer > div:first-child { padding: .6rem; gap: .3rem; }
+  .diagram-viewport { margin: .5rem; }
 }
 .diagram-renderer { position: fixed; top: 0; left: 0; z-index: -1; width: 960px; height: 600px; opacity: 0; pointer-events: none; border: 0; }
 .prose blockquote {

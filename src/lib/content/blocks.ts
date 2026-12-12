@@ -26,8 +26,27 @@ export function makeBlockId(text: string, occurrence: number): string {
   return `b-${hash}-${occurrence}`;
 }
 
-function textOf(node: MdastNode): string {
-  return `${node.value ?? ""}${(node.children ?? []).map(textOf).join("")}`;
+// Parse only plain text runs. Display text and note anchors must omit the same delimiters.
+export function proseParts(text: string) {
+  const parts: { text: string; role?: string }[] = [];
+  let start = 0;
+  for (const match of text.matchAll(/==([^=\r\n]{1,80})==|::(principle|warning|success)\[([^\[\]\r\n]{1,80})\]/gu)) {
+    const value = match[1] ?? match[3]!;
+    if (value.trim() !== value) continue;
+    if (match.index > start) parts.push({ text: text.slice(start, match.index) });
+    parts.push({ text: value, role: match[2] ?? "key" });
+    start = match.index + match[0].length;
+  }
+  if (start < text.length) parts.push({ text: text.slice(start) });
+  return parts;
+}
+
+function textOf(node: MdastNode, prose = true): string {
+  if (prose && node.type === "text" && node.value && /==|::/.test(node.value)) {
+    return proseParts(node.value).map(part => part.text).join("");
+  }
+  const inside = prose && !["heading", "link", "linkReference"].includes(node.type);
+  return (node.value ?? "") + (node.children ?? []).map(child => textOf(child, inside)).join("");
 }
 
 function blockKind(node: MdastNode): ContentBlock["kind"] | null {

@@ -1,8 +1,10 @@
 use markdown::mdast::Node;
 use markdown::{to_mdast, ParseOptions};
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
+use std::sync::LazyLock;
 use unicode_normalization::UnicodeNormalization;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -51,8 +53,43 @@ pub fn make_block_id(text: &str, occurrence: usize) -> String {
     format!("b-{hash}-{occurrence}")
 }
 
+pub(super) fn prose_parts(text: &str) -> Vec<(&str, Option<&str>)> {
+    static MARKS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"==([^=\r\n]{1,80})==|::(principle|warning|success)\[([^\[\]\r\n]{1,80})\]")
+            .unwrap()
+    });
+    let mut parts = Vec::new();
+    let mut start = 0;
+    for caps in MARKS.captures_iter(text) {
+        let full = caps.get(0).unwrap();
+        let value = caps.get(1).or_else(|| caps.get(3)).unwrap().as_str();
+        if value.trim() != value {
+            continue;
+        }
+        if start < full.start() {
+            parts.push((&text[start..full.start()], None));
+        }
+        parts.push((value, Some(caps.get(2).map_or("key", |m| m.as_str()))));
+        start = full.end();
+    }
+    if start < text.len() {
+        parts.push((&text[start..], None));
+    }
+    parts
+}
+
 fn text_of(node: &Node) -> String {
-    node.to_string()
+    match node {
+        Node::Heading(_) | Node::Link(_) | Node::LinkReference(_) => node.to_string(),
+        Node::Text(t) if t.value.contains("==") || t.value.contains("::") => prose_parts(&t.value)
+            .into_iter()
+            .map(|(text, _)| text)
+            .collect(),
+        _ => match node.children() {
+            Some(children) => children.iter().map(text_of).collect(),
+            None => node.to_string(),
+        },
+    }
 }
 
 fn block_kind(node: &Node) -> Option<BlockKind> {

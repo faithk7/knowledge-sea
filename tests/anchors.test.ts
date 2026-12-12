@@ -4,6 +4,18 @@ import { renderMarkdown, type ArticleHeading } from "../src/lib/content/markdown
 import { prepareMermaid } from "../src/lib/content/mermaid";
 
 describe("deterministic block anchors", () => {
+  it("keeps emphasis out of note anchors and preserves code, links and unknown syntax", async () => {
+    const text = "队列 **状态** ==已完成==，::principle[职责分离]，::warning[过期]，::success[已恢复]。";
+    const literal = "`==a==` [::warning[链接]](https://example.org) ::unknown[保留] x == y == z";
+    const source = [text, literal, "```ts\n::success[示例]\n```"].join("\n\n");
+    const html = await renderMarkdown(source, { articleDir: ".", lineOffset: 0, articleSlugs: new Set(), errors: [], assets: [] });
+    expect(html.match(/data-emphasis="\w+"/g)).toEqual(["key", "principle", "warning", "success"].map(role => `data-emphasis="${role}"`));
+    const blocks = extractBlocks(source);
+    expect(blocks[0]).toEqual(extractBlocks("队列 状态 已完成，职责分离，过期，已恢复。")[0]);
+    for (const block of blocks) expect(html).toContain(`data-block-id="${block.id}"`);
+    for (const value of ["==a==", "::warning[链接]", "::unknown[保留]", "x == y == z", "::success[示例]"]) expect(html).toContain(value);
+  });
+
   it("uses the same ids in markdown extraction and rendered HTML, including duplicate paragraphs", async () => {
     const markdown = "## 章节\n\n相同段落。\n\n- 列表项 **重点**\n\n相同段落。\n\n```ts\nconst x = 1\n```";
     const errors: string[] = [];
@@ -40,7 +52,7 @@ describe("deterministic block anchors", () => {
     expect(prepareMermaid(source)).toContain("请求<br/>Observable#60;BaseEvent#62;");
 
     for (const blocked of [
-      'mindmap\n    root',
+      'mindmap\n    root\n    ::icon(fa fa-book)',
       '---\nconfig: {}\n---\n' + source,
       source + '\n%%{init: {}}%%',
       source + '\n    A->>B: <b>text</b>',

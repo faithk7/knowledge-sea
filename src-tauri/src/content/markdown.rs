@@ -1,4 +1,4 @@
-use crate::content::blocks::{make_block_id, normalize_block_text};
+use crate::content::blocks::{make_block_id, normalize_block_text, prose_parts};
 use crate::content::mermaid::{mermaid_title, prepare_mermaid};
 use crate::domain::ArticleHeading;
 use markdown::mdast::{Node, Root};
@@ -290,7 +290,7 @@ fn validate_transform(root: &Root, ctx: &mut RenderContext) -> HashMap<String, S
             Node::Code(code) if code.lang.as_deref() == Some("mermaid") => {
                 if prepare_mermaid(&code.value).is_none() {
                     ctx.errors.push(format!(
-                        "{}：Mermaid 只允许简短的 flowchart、sequenceDiagram、stateDiagram-v2、erDiagram 或 classDiagram，以及纯文本标签",
+                        "{}：Mermaid 只允许简短的 flowchart、sequenceDiagram、stateDiagram-v2、erDiagram、classDiagram、mindmap 或 timeline，以及纯文本标签",
                         at(ctx, node)
                     ));
                 }
@@ -671,6 +671,40 @@ fn serialize_nodes(nodes: &[HtmlNode]) -> String {
     out
 }
 
+fn reading_emphasis(nodes: &mut Vec<HtmlNode>) {
+    let mut result = Vec::with_capacity(nodes.len());
+    for mut node in std::mem::take(nodes) {
+        match &mut node {
+            HtmlNode::Element { tag, children, .. } => {
+                if !matches!(
+                    tag.as_str(),
+                    "pre" | "code" | "a" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6"
+                ) {
+                    reading_emphasis(children);
+                }
+                result.push(node);
+            }
+            HtmlNode::Text(text) if !text.contains("==") && !text.contains("::") => {
+                result.push(node)
+            }
+            HtmlNode::Text(text) => {
+                for (value, role) in prose_parts(text) {
+                    let child = HtmlNode::Text(value.to_string());
+                    result.push(match role {
+                        Some(role) => HtmlNode::Element {
+                            tag: "span".into(),
+                            attrs: vec![("data-emphasis".into(), role.into())],
+                            children: vec![child],
+                        },
+                        None => child,
+                    });
+                }
+            }
+        }
+    }
+    *nodes = result;
+}
+
 fn html_text(node: &HtmlNode) -> String {
     match node {
         HtmlNode::Text(text) => text.clone(),
@@ -809,6 +843,7 @@ fn sanitize_html(html: &str) -> String {
     let mut builder = ammonia::Builder::default();
     builder
         .add_generic_attributes(["id", "data-block-id"].iter())
+        .add_tag_attributes("span", ["data-emphasis"].iter())
         .add_tag_attributes("code", ["class"].iter())
         .add_tag_attributes("li", ["class"].iter())
         .add_tag_attributes("ul", ["class"].iter())
@@ -850,6 +885,7 @@ pub fn render_markdown(body: &str, ctx: &mut RenderContext) -> String {
         remove_first_h1(&mut nodes);
     }
     rewrite_urls(&mut nodes, &rewrites);
+    reading_emphasis(&mut nodes);
     inject_block_ids(&mut nodes);
     let headings = inject_heading_ids(&mut nodes);
     if let Some(target) = ctx.headings.as_mut() {

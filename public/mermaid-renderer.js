@@ -80,6 +80,8 @@ function diagramKind(source) {
   if (/^stateDiagram-v2/.test(source)) return "state";
   if (/^erDiagram/.test(source)) return "er";
   if (/^classDiagram/.test(source)) return "class";
+  if (/^mindmap/.test(source)) return "mindmap";
+  if (/^timeline/.test(source)) return "timeline";
   return "flowchart";
 }
 
@@ -94,11 +96,26 @@ function diagramCss(kind, theme) {
   const base = `svg{background:${canvasBackground[mode]}}`;
   const common = `${base}.edgePath .path,.flowchart-link,.transition{stroke-width:1.8px}.edgeLabel rect{rx:4px}.label,.nodeLabel{font-weight:550}`;
   if (kind === "flowchart") return `${common}.cluster rect{rx:10px;stroke-width:1.5px;stroke-dasharray:5 4}.cluster .cluster-label span{font-weight:700}`;
+  if (kind === "mindmap" || kind === "timeline") {
+    // Mermaid's base theme can leave branch fills and connecting lines black.
+    const colors = ["entry", "core", "ok", "store", "external", "async", "warn", "danger"];
+    return base + colors.map((role, index) => {
+      const [fill, stroke, text] = semanticRoles[role][mode];
+      const group = `.section-${index - 1}`;
+      return `${group} .node-bkg,${group} .label-container{fill:${fill}!important;stroke:${stroke}!important}
+        ${group} text,${group} tspan{fill:${text}!important}
+        ${group} line,.section-edge-${index - 1}{stroke:${stroke}!important}`;
+    }).join("");
+  }
   if (!accent) return common;
   if (kind === "sequence") return `${base}.actor{rx:8px;fill:${accent.fill};stroke:${accent.stroke};stroke-width:1.7px}text.actor{font-weight:700;fill:${accent.text}}.activation0,.activation1,.activation2{rx:3px;fill:${accent.activation};stroke:${accent.stroke};stroke-width:1.2px}.note{rx:7px;fill:${accent.note};stroke:${accent.noteStroke};stroke-width:1.4px}.noteText{font-weight:650}.loopLine{stroke-dasharray:6 4;stroke-width:1.5px}`;
   if (kind === "state") return `${base}.stateGroup rect,.node rect{rx:8px;fill:${accent.fill};stroke:${accent.stroke};stroke-width:1.6px}.stateLabel text,.nodeLabel{font-weight:650;fill:${accent.text}}.transition{stroke:${accent.stroke};stroke-width:1.8px}`;
   if (kind === "er") return `${base}.entityBox{rx:6px;fill:${accent.fill};stroke:${accent.stroke};stroke-width:1.6px}.entityLabel{font-weight:750;fill:${accent.text}}.attributeBoxOdd,.attributeBoxEven{fill-opacity:.28}.relationshipLabelBox{rx:4px}`;
-  return `${base}.classGroup rect{fill:${accent.fill};stroke:${accent.stroke};stroke-width:1.6px}.classGroup .title{font-weight:750;fill:${accent.text}}.classGroup line{stroke:${accent.stroke};stroke-width:1.1px}`;
+  return `${base}.classGroup rect{fill:${accent.fill};stroke:${accent.stroke};stroke-width:1.6px}.classGroup .title{font-weight:750;fill:${accent.text}}.classGroup line{stroke:${accent.stroke};stroke-width:1.1px}
+    .node .outer-path{filter:none!important}
+    .node .outer-path path[stroke="none"]{fill:${accent.fill}!important}
+    .node .outer-path path[fill="none"]{stroke:${accent.stroke}!important}
+    .node text,.node tspan{fill:${accent.text}!important}`;
 }
 
 function decorateSvg(svg, source, theme) {
@@ -154,7 +171,11 @@ if (typeof window !== "undefined") {
           themeVariables: theme === "dark" ? darkPalette : lightPalette,
           flowchart: { useMaxWidth: false, nodeSpacing: 50, rankSpacing: 56, wrappingWidth: 180, diagramPadding: 12 },
           sequence: { useMaxWidth: false, actorMargin: 42, messageMargin: 32, mirrorActors: false },
-          state: { useMaxWidth: false }, er: { useMaxWidth: false }, class: { useMaxWidth: false },
+          state: { useMaxWidth: false, nodeSpacing: 44, rankSpacing: 56 },
+          er: { useMaxWidth: false, nodeSpacing: 48, rankSpacing: 60 },
+          class: { useMaxWidth: false, nodeSpacing: 44, rankSpacing: 60, hideEmptyMembersBox: true },
+          mindmap: { useMaxWidth: false, padding: 14, maxNodeWidth: 180 },
+          timeline: { useMaxWidth: false },
         });
         for (const [index, source] of sources.entries()) {
           if (token !== renderToken) return;

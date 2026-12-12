@@ -237,6 +237,10 @@ describe("rewrite prompt", () => {
   it("reuses visualization and reproducible-code standards while requiring note and Q&A synthesis", () => {
     const prompt = rewriteSystemPrompt({ topics: [{ id: "agents", label: "Agent" }], tags: [] });
     expect(prompt).toContain("以可视化为主、避免大段纯文字堆砌");
+    for (const marker of ["==关键结论==", "::principle[", "::warning[", "::success[", "UML 类图", "mindmap", "timeline"]) {
+      expect(prompt).toContain(marker);
+      expect(rewriteSystemPrompt({ topics: [], tags: [] })).toContain(marker);
+    }
     expect(prompt).toContain("为表中每个核心组件写一个小节");
     expect(prompt).toContain("该组件的 Mermaid 图和 1–2 段已核验的源码片段");
     expect(prompt).toContain("把复现思路融入每个组件和关键机制的讲解，不单列复刻章节");

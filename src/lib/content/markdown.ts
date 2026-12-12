@@ -9,7 +9,7 @@ import remarkRehype from "remark-rehype";
 import { unified } from "unified";
 import { visit } from "unist-util-visit";
 import type { Code, Root } from "mdast";
-import { makeBlockId, normalizeBlockText } from "./blocks";
+import { makeBlockId, normalizeBlockText, proseParts } from "./blocks";
 import { mermaidTitle, prepareMermaid } from "./mermaid";
 
 export type Asset = { src: string; name: string };
@@ -37,6 +37,20 @@ type HastNode = {
 };
 
 const ANCHOR_TAGS = new Set(["p", "h2", "h3", "h4", "pre", "blockquote", "li"]);
+
+function readingEmphasis(node: HastNode) {
+  if (!node.children || /^(?:pre|code|a|h[1-6])$/.test(node.tagName ?? "")) return;
+  node.children = node.children.flatMap((child): HastNode[] => {
+    if (child.type !== "text" || !/==|::/.test(child.value ?? "")) {
+      readingEmphasis(child);
+      return [child];
+    }
+    return proseParts(child.value ?? "").map(({ text, role }) => {
+      const value = { type: "text", value: text };
+      return role ? { type: "element", tagName: "span", properties: { dataEmphasis: role }, children: [value] } : value;
+    });
+  });
+}
 
 function hastText(node: HastNode): string {
   return `${node.value ?? ""}${(node.children ?? []).map(hastText).join("")}`;
@@ -88,6 +102,7 @@ const sanitizeSchema = {
   ...defaultSchema,
   attributes: {
     ...defaultSchema.attributes,
+    span: [...(defaultSchema.attributes?.span ?? []), "dataEmphasis"],
     "*": [...(defaultSchema.attributes?.["*"] ?? []), "dataBlockId"],
   },
 };
@@ -212,7 +227,7 @@ function transform(ctx: RenderContext) {
       }
       if (node.type === "code" && node.lang === "mermaid") {
         if (!prepareMermaid(node.value)) {
-          ctx.errors.push(`${at(node)}：Mermaid 只允许简短的 flowchart、sequenceDiagram、stateDiagram-v2、erDiagram 或 classDiagram，以及纯文本标签`);
+          ctx.errors.push(`${at(node)}：Mermaid 只允许简短的 flowchart、sequenceDiagram、stateDiagram-v2、erDiagram、classDiagram、mindmap 或 timeline，以及纯文本标签`);
         }
         return;
       }
@@ -241,6 +256,7 @@ export async function renderMarkdown(body: string, ctx: RenderContext): Promise<
     .use(remarkGfm)
     .use(() => transform(ctx))
     .use(remarkRehype)
+    .use(() => readingEmphasis)
     .use(rehypeBlockIds)
     .use(rehypeSanitize, sanitizeSchema)
     .use(rehypeArticleHeadings, ctx.headings)

@@ -5,7 +5,10 @@ pub const MERMAID_MAX_SIZE: usize = 4000;
 pub fn mermaid_title(source: &str) -> Option<String> {
     for line in source.lines() {
         let trimmed_start = line.trim_start_matches([' ', '\t']);
-        if trimmed_start.len() >= 8 && trimmed_start[..8].eq_ignore_ascii_case("acctitle") {
+        if trimmed_start
+            .get(..8)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("acctitle"))
+        {
             let rest = trimmed_start[8..].trim_start_matches([' ', '\t']);
             if rest.strip_prefix(':').is_some() {
                 let rest = rest
@@ -123,7 +126,7 @@ pub fn prepare_mermaid(source: &str) -> Option<String> {
         .expect("regex")
         .replace_all(&prepared, "")
         .to_string();
-    let supported = Regex::new(r"^(?:flowchart[ \t]+(?:TB|TD|BT|RL|LR)|sequenceDiagram|stateDiagram-v2|erDiagram|classDiagram)[ \t]*\r?\n")
+    let supported = Regex::new(r"^(?:flowchart[ \t]+(?:TB|TD|BT|RL|LR)|sequenceDiagram|stateDiagram-v2|erDiagram|classDiagram|mindmap|timeline)[ \t]*\r?\n")
         .expect("regex")
         .is_match(&prepared);
     let directive = Regex::new(r"%%\s*\{").expect("regex").is_match(&prepared);
@@ -141,6 +144,14 @@ pub fn prepare_mermaid(source: &str) -> Option<String> {
         && !unsafe_html
         && prepared.encode_utf16().count() <= MERMAID_MAX_SIZE
     {
+        if prepared.starts_with("mindmap") {
+            if Regex::new(r"(?i)::icon\s*\(").unwrap().is_match(&prepared) {
+                return None;
+            }
+            // Keep accTitle for the caption, but not as a second mind map root.
+            let title = Regex::new(r"(?im)^[ \t]*accTitle:[^\n]*\n?").unwrap();
+            return Some(title.replace_all(&prepared, "").into_owned());
+        }
         Some(prepared)
     } else {
         None

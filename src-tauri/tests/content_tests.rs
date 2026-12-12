@@ -249,6 +249,37 @@ fn featured_and_related_recommendations_match_reference_ordering() {
 }
 
 #[test]
+fn reading_emphasis_preserves_anchors_and_literal_contexts() {
+    use knowledge_sea_lib::content::markdown::{render_markdown, RenderContext};
+    let source = "队列 **状态** ==已完成==，::principle[职责分离]，::warning[过期]，::success[已恢复]。\n\n`==a==` [::warning[链接]](https://example.org) ::unknown[保留] x == y == z\n\n```ts\n::success[示例]\n```";
+    let html = render_markdown(source, &mut RenderContext::new("."));
+    assert_eq!(html.matches("data-emphasis=").count(), 4, "{html}");
+    for role in ["key", "principle", "warning", "success"] {
+        assert!(html.contains(&format!("data-emphasis=\"{role}\"")));
+    }
+    let blocks = extract_blocks(source);
+    assert_eq!(
+        blocks[0],
+        extract_blocks("队列 状态 已完成，职责分离，过期，已恢复。")[0]
+    );
+    for block in blocks {
+        assert!(
+            html.contains(&format!("data-block-id=\"{}\"", block.id)),
+            "{html}"
+        );
+    }
+    for value in [
+        "==a==",
+        "::warning[链接]",
+        "::unknown[保留]",
+        "x == y == z",
+        "::success[示例]",
+    ] {
+        assert!(html.contains(value));
+    }
+}
+
+#[test]
 fn prepare_mermaid_accepts_safe_diagrams_and_rejects_active_content() {
     use knowledge_sea_lib::content::mermaid::{mermaid_title, prepare_mermaid};
     let sequence = "sequenceDiagram\n  accTitle: 启动与就绪\n  R->>X: install(); ensure(masterId)\n  A->>B: Observable<BaseEvent>";
@@ -256,13 +287,17 @@ fn prepare_mermaid_accepts_safe_diagrams_and_rejects_active_content() {
     assert!(prepared.contains("install()#59; ensure(masterId)"));
     assert!(prepared.contains("Observable#60;BaseEvent#62;"));
     assert_eq!(mermaid_title(sequence).as_deref(), Some("启动与就绪"));
+    let map = "mindmap\n  accTitle: 任务职责\n  root((执行))\n    领取\n    保存";
+    assert_eq!(prepare_mermaid(map).unwrap(), "mindmap\n  root((执行))\n    领取\n    保存");
+    assert_eq!(mermaid_title("timeline\n  第一版 : 发布"), None);
+    assert!(prepare_mermaid("timeline\n  初版 : 发布").is_some());
 
     assert_eq!(
         prepare_mermaid("flowchart TD\n  A[one;two] --> B"),
         Some("flowchart TD\n  A[one;two] --> B".to_string())
     );
     for blocked in [
-        "mindmap\n  root",
+        "mindmap\n  root\n  ::icon(fa fa-book)",
         "sequenceDiagram\n%%{init:{}}%%\nA->>B: hi",
         "sequenceDiagram\nA->>B: <script>alert(1)</script>",
         "flowchart TD\nA --> B\nclick A \"https://example.com\"",

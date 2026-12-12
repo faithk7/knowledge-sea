@@ -5,6 +5,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ArticleToc } from "../src/components/ArticleToc";
+import { renderArticleDiagrams } from "../src/components/article-diagrams";
 import { ArticleWorkbench, computeBubblePosition } from "../src/components/ArticleWorkbench";
 import { SearchForm } from "../src/components/SearchForm";
 import { StarButton } from "../src/components/StarButton";
@@ -135,6 +136,41 @@ afterEach(async () => {
 });
 
 describe("accessibility markup", () => {
+  it("opens a captioned diagram, zooms, fits and disposes the viewer on navigation", async () => {
+    vi.spyOn(HTMLIFrameElement.prototype, "srcdoc", "set").mockImplementation(function (this: HTMLIFrameElement) {
+      this.setAttribute("srcdoc", "<body></body>");
+    });
+    vi.spyOn(HTMLImageElement.prototype, "decode").mockResolvedValue();
+    const root = document.createElement("div");
+    root.innerHTML = '<pre><code class="language-mermaid">classDiagram\naccTitle: 存储接口\nclass Store</code></pre>';
+    document.body.append(root);
+    const dispose = renderArticleDiagrams(root)!;
+    const frame = document.querySelector<HTMLIFrameElement>(".diagram-renderer")!;
+    const send = (data: object) => window.dispatchEvent(new MessageEvent("message", {
+      source: frame.contentWindow, origin: "null", data,
+    }));
+    const post = vi.spyOn(frame.contentWindow!, "postMessage").mockImplementation(() => {});
+    send({ type: "mermaid-renderer-ready" });
+    const { renderId } = post.mock.calls[0]![0] as { renderId: number };
+    send({ type: "mermaid-diagram", renderId, index: 0, svg: "<svg/>" });
+    await flush();
+    const open = root.querySelector("button")!;
+    expect(open.textContent).toBe("图 1 · 存储接口");
+    open.click();
+    const dialog = document.querySelector("dialog")!;
+    expect(dialog.open).toBe(true);
+    expect(dialog.getAttribute("aria-label")).toBe(open.textContent);
+    dialog.querySelector<HTMLButtonElement>('[aria-label="放大"]')!.click();
+    expect(dialog.querySelector("output")?.value).toBe("125%");
+    dialog.dispatchEvent(new KeyboardEvent("keydown", { key: "0" }));
+    expect(dialog.querySelector("output")?.value).toBe("100%");
+    dispose();
+    await flush();
+    expect(dialog.isConnected).toBe(false);
+    expect(root.querySelector("code")?.hidden).toBe(false);
+    expect(root.querySelector("button")).toBeNull();
+  });
+
   it("connects the search input to its shortcut and filter hint", () => {
     vi.stubEnv("NEXT_PUBLIC_LOCAL_SERVICE", "1");
     const html = renderToStaticMarkup(<SearchForm query={query} topics={[{ id: "agents", label: "Agents" }]} tags={[]} />);
@@ -205,6 +241,15 @@ it("follows the current article heading inside the table of contents without mov
 });
 
 describe("inline note highlights", () => {
+  it("preserves editorial emphasis under personal notes", async () => {
+    const note = noteFixture({ quoteExact: "关键短语" });
+    const { container, unmount } = await renderWorkbenchWithNotes([note], '<p data-block-id="b">这里有<span data-emphasis="key">关键短语</span>。</p>');
+    const key = container.querySelector('[data-emphasis="key"]')!;
+    expect(key.querySelector("mark.note-highlight")?.textContent).toBe("关键短语");
+    await unmount();
+    expect(key.innerHTML).toBe("关键短语");
+  });
+
   it("wraps the quoted text in an interactive mark and never renders the 笔 marker", async () => {
     const note = noteFixture({
       quoteExact: "关键短语",

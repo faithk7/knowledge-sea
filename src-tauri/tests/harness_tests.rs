@@ -498,6 +498,17 @@ fn article_prompt_contains_visualization_and_code_requirements() {
     let taxonomy = knowledge_sea_lib::domain::Taxonomy::default();
     let article = knowledge_sea_lib::harness::prompts::article_system_prompt(&taxonomy);
     assert!(article.contains("Mermaid"));
+    for marker in [
+        "==关键结论==",
+        "::principle[",
+        "::warning[",
+        "::success[",
+        "UML 类图",
+        "mindmap",
+        "timeline",
+    ] {
+        assert!(article.contains(marker));
+    }
     assert!(article.contains("为表中每个核心组件写一个小节"));
     assert!(article.contains("该组件的 Mermaid 图和 1–2 段已核验的源码片段"));
     assert!(article.contains("把复现思路融入每个组件和关键机制的讲解，不单列复刻章节"));
