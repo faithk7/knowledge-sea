@@ -116,6 +116,12 @@ pub(crate) fn enqueue_job_conn(
     }
 }
 
+pub struct ArticleDraft {
+    pub session_id: String,
+    pub markdown: String,
+    pub max_tokens: u32,
+}
+
 #[derive(Clone)]
 pub struct QueueStore {
     pub db: SharedDb,
@@ -158,6 +164,30 @@ impl QueueStore {
     pub fn get_job(&self, id: &str) -> DomainResult<Option<Job>> {
         let conn = lock_db(&self.db)?;
         get_job_conn(&conn, id)
+    }
+
+    pub fn article_draft(&self, id: &str, fingerprint: &str) -> DomainResult<Option<ArticleDraft>> {
+        let conn = lock_db(&self.db)?;
+        Ok(conn.query_row(
+            "SELECT session_id, markdown, max_tokens FROM article_drafts WHERE job_id = ? AND fingerprint = ?",
+            params![id, fingerprint],
+            |row| Ok(ArticleDraft { session_id: row.get(0)?, markdown: row.get(1)?, max_tokens: row.get(2)? }),
+        ).optional()?)
+    }
+
+    pub fn save_article_draft(
+        &self,
+        id: &str,
+        owner: &str,
+        fingerprint: &str,
+        draft: &ArticleDraft,
+    ) -> DomainResult<bool> {
+        let conn = lock_db(&self.db)?;
+        Ok(conn.execute(
+            "INSERT OR REPLACE INTO article_drafts (job_id, fingerprint, session_id, markdown, max_tokens)
+             SELECT id, ?, ?, ?, ? FROM jobs WHERE id = ? AND lease_owner = ? AND status = 'running' AND cancel_requested = 0",
+            params![fingerprint, draft.session_id, draft.markdown, draft.max_tokens, id, owner],
+        )? == 1)
     }
 
     pub fn delete_finished_job(&self, id: &str) -> DomainResult<bool> {

@@ -348,6 +348,7 @@ export const generateArticleHandler: JobHandler<z.infer<typeof payloadSchema>, {
       articleTitle: payload.title,
       repos: payload.repos,
       workingDir: staging,
+      draftStore: { queue: ctx.queue, owner: ctx.job.leaseOwner ?? "" },
       signal: ctx.signal,
       onLog: ctx.log,
     });

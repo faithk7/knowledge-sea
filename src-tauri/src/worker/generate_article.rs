@@ -728,6 +728,10 @@ pub async fn execute(
         article_title: Some(payload.title.clone()),
         repos: payload.repos.clone(),
         working_dir: Some(staging.clone()),
+        draft_store: Some((
+            ctx.queue.clone(),
+            ctx.job.lease_owner.clone().unwrap_or_default(),
+        )),
         workspace_root: Some(ctx.root.clone()),
         cancellation: ctx.cancellation.clone(),
         on_log: ctx.on_log.clone(),

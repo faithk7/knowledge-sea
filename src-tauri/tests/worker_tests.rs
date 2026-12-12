@@ -444,6 +444,14 @@ async fn rewrite_recovers_generated_header_but_leaves_manual_articles_alone() {
     }
 }
 
+#[test]
+fn rewrite_honors_deepwiki_opt_out_from_queue() {
+    use knowledge_sea_lib::worker::rewrite_article::validate_payload;
+    let payload = json!({"slug": "existing", "useDeepWiki": false});
+    assert!(!validate_payload(&payload).unwrap().use_deepwiki);
+    assert!(validate_payload(&json!({"slug": "existing"})).unwrap().use_deepwiki);
+}
+
 #[tokio::test]
 async fn rewrite_article_preserves_identity_updates_time_backs_up_and_resolves_notes() {
     let root = setup_workspace();

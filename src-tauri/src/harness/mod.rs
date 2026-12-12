@@ -105,6 +105,7 @@ pub struct HarnessRequest {
     pub article_title: Option<String>,
     pub repos: Vec<String>,
     pub working_dir: Option<PathBuf>,
+    pub draft_store: Option<(crate::store::queue::QueueStore, String)>,
     pub workspace_root: Option<PathBuf>,
     pub cancellation: CancellationToken,
     pub on_log: LogCallback,

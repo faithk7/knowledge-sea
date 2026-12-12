@@ -43,6 +43,8 @@ export function backoffMs(attempts: number): number {
   return [30_000, 120_000, 600_000][Math.min(Math.max(attempts, 1), 3) - 1]!;
 }
 
+export type ArticleDraft = { sessionId: string; markdown: string; maxTokens: number };
+
 export class QueueStore {
   constructor(readonly db: DatabaseSync = getDb()) {}
 
@@ -103,6 +105,18 @@ export class QueueStore {
   getJob(id: string): Job | null {
     const row = this.db.prepare("SELECT * FROM jobs WHERE id = ?").get(id) as Row | undefined;
     return row ? jobRow(row) : null;
+  }
+
+  articleDraft(id: string, fingerprint: string): ArticleDraft | undefined {
+    return this.db.prepare("SELECT session_id AS sessionId, markdown, max_tokens AS maxTokens FROM article_drafts WHERE job_id = ? AND fingerprint = ?")
+      .get(id, fingerprint) as ArticleDraft | undefined;
+  }
+
+  saveArticleDraft(id: string, owner: string, fingerprint: string, draft: ArticleDraft) {
+    const saved = this.db.prepare(`INSERT OR REPLACE INTO article_drafts (job_id, fingerprint, session_id, markdown, max_tokens)
+      SELECT id, ?, ?, ?, ? FROM jobs WHERE id = ? AND lease_owner = ? AND status = 'running' AND cancel_requested = 0`)
+      .run(fingerprint, draft.sessionId, draft.markdown, draft.maxTokens, id, owner);
+    if (!saved.changes) throw new Error("任务已取消或租约已失效，无法保存续写草稿");
   }
 
   deleteFinishedJob(id: string): boolean {

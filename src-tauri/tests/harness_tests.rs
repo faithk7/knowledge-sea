@@ -43,10 +43,70 @@ fn request(profile: HarnessProfile, cancellation: CancellationToken) -> HarnessR
         article_title: None,
         repos: vec![],
         working_dir: None,
+        draft_store: None,
         workspace_root: None,
         cancellation,
         on_log: noop_log(),
     }
+}
+
+#[tokio::test]
+async fn resumes_truncated_section_after_retry_and_lost_session() {
+    use knowledge_sea_lib::store::{db::open_database, queue::QueueStore};
+    let _guard = env_lock().lock().await;
+    let root = tempfile::tempdir().unwrap();
+    write_profiles(root.path());
+    let mut profile = resolve_profile(
+        root.path(),
+        Some("deep-research-default"),
+        ProfileKind::GenerateArticle,
+    )
+    .unwrap();
+    let BackendConfig::Dsh { binary, .. } = &mut profile.backend else {
+        panic!("expected dsh")
+    };
+    *binary = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../tests/fixtures/dsh-continuation.cjs"
+    )
+    .into();
+    let db = open_database(":memory:").unwrap();
+    let queue = QueueStore::new(db.clone());
+    let (job, _) = queue
+        .enqueue_job(
+            "generate_article",
+            &json!({}),
+            &profile.id,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+    queue.claim_next("worker", None).unwrap().unwrap();
+    let mut req = request(profile, CancellationToken::new());
+    req.job_id = job.id.clone();
+    req.job_type = job.job_type;
+    req.working_dir = Some(root.path().into());
+    req.workspace_root = req.working_dir.clone();
+    req.draft_store = Some((queue.clone(), "worker".into()));
+    let err = DeepSeekHarnessAdapter.run(&req).await.unwrap_err();
+    assert!(err.to_string().contains("续写未衔接"), "{err}");
+    queue.finish_failed(&job.id, "worker", "failed").unwrap();
+    queue.retry_job(&job.id, None, None).unwrap();
+    queue.claim_next("worker", None).unwrap().unwrap();
+    let result = DeepSeekHarnessAdapter.run(&req).await.unwrap();
+    assert_eq!(
+        result.output_text,
+        "---\nslug: test\n---\n\n## 已完成\n\n保留\n\n## 中断\n\n完整\n\n## 参考来源\n\n- 资料"
+    );
+    assert!(queue.complete_job(&job.id, "worker", &json!({})).unwrap());
+    let count: i64 = db
+        .lock()
+        .unwrap()
+        .query_row("SELECT count(*) FROM article_drafts", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(count, 0);
 }
 
 #[test]

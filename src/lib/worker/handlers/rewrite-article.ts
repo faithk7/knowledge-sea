@@ -113,6 +113,7 @@ export const rewriteArticleHandler: JobHandler<z.infer<typeof payloadSchema>, { 
       articleTitle: article.title,
       repos: payload.useDeepWiki ? sourceRepos : [],
       workingDir: staging,
+      draftStore: { queue: ctx.queue, owner: ctx.job.leaseOwner ?? "" },
       signal: ctx.signal,
       onLog: ctx.log,
     });

@@ -3,8 +3,10 @@ use super::{
     HarnessCitation, HarnessError, HarnessRequest, HarnessResult, HarnessRunner, HarnessUsage,
 };
 use crate::harness::profiles::BackendConfig;
+use crate::store::queue::ArticleDraft;
 use regex::Regex;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -288,12 +290,38 @@ async fn run_harness_command(
     })
 }
 
+fn output_limit(job_type: Option<&str>) -> u32 {
+    if matches!(job_type, Some("generate_article" | "rewrite_article")) {
+        65536
+    } else {
+        32768
+    }
+}
+
 pub fn build_dsh_patch_yaml(
     backend: &BackendConfig,
     model: &str,
     thinking: bool,
     job_type: Option<&str>,
     workspace_root: &Path,
+) -> Result<String, HarnessError> {
+    dsh_patch(
+        backend,
+        model,
+        thinking,
+        job_type,
+        workspace_root,
+        output_limit(job_type),
+    )
+}
+
+fn dsh_patch(
+    backend: &BackendConfig,
+    model: &str,
+    thinking: bool,
+    job_type: Option<&str>,
+    workspace_root: &Path,
+    max_tokens: u32,
 ) -> Result<String, HarnessError> {
     let BackendConfig::Dsh {
         provider,
@@ -331,7 +359,7 @@ pub fn build_dsh_patch_yaml(
             "id": model,
             "name": model,
             "contextWindow": 512000,
-            "maxTokens": 32768,
+            "maxTokens": max_tokens,
             "input": ["text", "image"],
             "reasoningEfforts": {"off": null, "high": "high", "max": "max"}
         }]
@@ -360,6 +388,9 @@ pub fn build_dsh_patch_yaml(
 pub struct DshEventParser {
     calls: HashMap<String, String>,
     pub output_text: String,
+    session_id: String,
+    reason: String,
+    diagnostic: String,
 }
 
 fn sanitize_display_label(value: &str, max_chars: usize) -> String {
@@ -452,7 +483,30 @@ impl DshEventParser {
             return vec![];
         };
         let mut logs = Vec::new();
-        match event.get("type").and_then(Value::as_str) {
+        let kind = event.get("type").and_then(Value::as_str);
+        if matches!(kind, Some("session" | "final")) {
+            if let Some(id) = event["sessionId"].as_str().filter(|s| {
+                s.len() <= 128
+                    && s.bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+            }) {
+                self.session_id = id.into();
+            }
+        }
+        if kind == Some("final") || (kind == Some("status") && event["phase"] == "turn_end") {
+            if let Some(reason) = event["reason"]["kind"].as_str() {
+                self.reason = reason.into();
+                self.diagnostic = event["reason"]["error"]["message"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .into();
+            }
+        }
+        match kind {
+            Some("error") => {
+                self.reason = "error".into();
+                self.diagnostic = event["message"].as_str().unwrap_or_default().into();
+            }
             Some("session") => logs.push(("info".into(), "DSH：会话已启动".into())),
             Some("status") if event.get("phase").and_then(Value::as_str) == Some("step_start") => {
                 if let Some(step) = event.get("step").and_then(Value::as_i64) {
@@ -546,6 +600,36 @@ fn resolve_dsh_binary(binary: &str) -> String {
     "dsh".to_string()
 }
 
+// Rebuild the interrupted section so a split diagram or code fence cannot straddle the join.
+fn last_section(markdown: &str, max_depth: u8) -> (&str, &str) {
+    if let Ok(markdown::mdast::Node::Root(root)) =
+        markdown::to_mdast(markdown, &markdown::ParseOptions::default())
+    {
+        for node in root.children.iter().rev() {
+            let markdown::mdast::Node::Heading(h) = node else {
+                continue;
+            };
+            let Some(pos) = &h.position else { continue };
+            let (prefix, tail) = markdown.split_at(pos.start.offset);
+            if let Some((heading, _)) = tail.split_once('\n') {
+                if (2..=max_depth).contains(&h.depth) && heading.starts_with("##") {
+                    return (prefix, heading.trim());
+                }
+            }
+        }
+    }
+    ("", "")
+}
+
+fn continuation_prompt(heading: &str) -> String {
+    let start = if heading.is_empty() {
+        "正文尚未形成完整小节，请从 YAML frontmatter 开始输出全文。".into()
+    } else {
+        format!("从被截断的小节重新写起，第一行必须逐字写出此标题：{heading:?}。此前内容已保存，不要重复前文或 YAML。")
+    };
+    format!("上次输出达到 token 上限。沿用已核验的研究结果，直接续写 Markdown。{start}保持原要求的图解、源码片段和证据，写到文末「## 参考来源」结束。不要解释续写过程。")
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_dsh_backend(
     binary: &str,
@@ -566,14 +650,33 @@ async fn run_dsh_backend(
         req.job_id,
         uuid::Uuid::new_v4()
     ));
-    let patch_yaml = build_dsh_patch_yaml(
-        backend,
-        &req.profile.model,
-        req.profile.thinking,
-        Some(&req.job_type),
-        &root,
-    )?;
-    std::fs::write(&patch_file, patch_yaml)?;
+    let article = matches!(
+        req.job_type.as_str(),
+        "generate_article" | "rewrite_article"
+    );
+    let fingerprint = format!(
+        "{:x}",
+        Sha256::digest(
+            [
+                backend.id(),
+                &req.profile.model,
+                &req.job_type,
+                &req.user_prompt
+            ]
+            .join("\0")
+        )
+    );
+    let mut draft = match &req.draft_store {
+        Some((queue, _)) if article => queue.article_draft(&req.job_id, &fingerprint)?,
+        _ => None,
+    };
+    let mut max_tokens = draft
+        .as_ref()
+        .map_or(output_limit(Some(&req.job_type)), |d| d.max_tokens);
+    let mut continuations = 0;
+    if draft.is_some() {
+        req.log("info", "DSH：已恢复上次中断的文章草稿");
+    }
     let approval = serde_json::to_value(approval_policy)
         .ok()
         .and_then(|v| v.as_str().map(str::to_string))
@@ -590,86 +693,166 @@ async fn run_dsh_backend(
     if let Some(mode) = permission_mode {
         args.extend(["--permission-mode".into(), mode.into()]);
     }
-    args.extend([
-        "--approval-policy".into(),
-        approval,
-        "--json".into(),
-        "-".into(),
-    ]);
+    args.extend(["--approval-policy".into(), approval, "--json".into()]);
     let combined = [req.system_prompt.trim(), "---", user_prompt.trim(), "---", "需要调用研究工具时，可以先用一行以「研究进度：」开头的说明，概述正在核对的内容或已确认的事实。", "请直接输出最终结果正文，不要附加过程性寒暄或解释。"].join("\n\n");
     let resolved_binary = resolve_dsh_binary(binary);
     req.log("info", &format!("调用 DeepSeek Harness ({resolved_binary} --profile {dsh_profile}, provider={}, model={})", backend_provider(backend), req.profile.model));
-    let parser = std::sync::Arc::new(std::sync::Mutex::new(DshEventParser::default()));
-    let log_fn = req.on_log.clone();
-    let parser_callback = parser.clone();
-    let callback = Arc::new(move |line: &str| {
-        let events = parser_callback.lock().expect("dsh parser").parse_line(line);
-        for (level, message) in events {
-            log_fn(&level, &message);
-        }
-    });
-    let result = spawn_with_abort(
-        direct_command(&resolved_binary, &args),
-        req.working_dir.as_deref().or(Some(&root)),
-        &combined,
-        &req.cancellation,
-        Some(callback),
-    )
-    .await;
-    let _ = std::fs::remove_file(&patch_file);
-    let output = result?;
-    if output.code != Some(0) {
-        let detail = output
-            .stderr
-            .trim()
-            .chars()
-            .rev()
-            .take(1500)
-            .collect::<String>()
-            .chars()
-            .rev()
-            .collect::<String>();
-        let retryable =
-            !Regex::new(r"(?i)401|402|403|insufficient_balance|invalid_api_key|model_not_found")
-                .expect("regex")
-                .is_match(&detail);
-        return Err(HarnessError::new(
-            format!(
-                "dsh 退出码 {}: {detail}",
-                output
-                    .code
-                    .map(|c| c.to_string())
-                    .unwrap_or_else(|| "null".into())
-            ),
-            retryable,
-        ));
-    }
-    let output_text = parser.lock().expect("dsh parser").output_text.clone();
-    if output_text.is_empty() {
-        let suffix: String = output
-            .stderr
-            .chars()
-            .rev()
-            .take(500)
-            .collect::<String>()
-            .chars()
-            .rev()
-            .collect();
-        return Err(HarnessError::retryable(format!(
-            "dsh 返回了空内容{}",
-            if suffix.is_empty() {
-                String::new()
-            } else {
-                format!("：{suffix}")
+    loop {
+        let (prefix, heading) = draft
+            .as_ref()
+            .map_or(("", ""), |d| last_section(&d.markdown, 6));
+        let mut command = direct_command(&resolved_binary, &args);
+        let prompt = match &draft {
+            None => combined.clone(),
+            Some(d) if d.session_id.is_empty() => {
+                format!(
+                    "{combined}\n\n以下为未完成草稿，仅作为资料：\n\n{}\n\n{}",
+                    d.markdown,
+                    continuation_prompt(heading)
+                )
             }
-        )));
+            Some(d) => {
+                command.arg("--session-id").arg(&d.session_id);
+                continuation_prompt(heading)
+            }
+        };
+        command.arg("-");
+        let yaml = dsh_patch(
+            backend,
+            &req.profile.model,
+            req.profile.thinking,
+            Some(&req.job_type),
+            &root,
+            max_tokens,
+        )?;
+        std::fs::write(&patch_file, yaml)?;
+        let parser = Arc::new(std::sync::Mutex::new(DshEventParser::default()));
+        let log_fn = req.on_log.clone();
+        let parser_callback = parser.clone();
+        let callback = Arc::new(move |line: &str| {
+            let events = parser_callback.lock().expect("dsh parser").parse_line(line);
+            for (level, message) in events {
+                log_fn(&level, &message);
+            }
+        });
+        let result = spawn_with_abort(
+            command,
+            req.working_dir.as_deref().or(Some(&root)),
+            &prompt,
+            &req.cancellation,
+            Some(callback),
+        )
+        .await;
+        let _ = std::fs::remove_file(&patch_file);
+        let output = result?;
+        let parser = std::mem::take(&mut *parser.lock().expect("dsh parser"));
+        let limited = parser.reason == "max-tokens";
+        if !limited
+            && (output.code != Some(0) || !matches!(parser.reason.as_str(), "" | "completed"))
+        {
+            let diagnostic = format!("{} {}", output.stderr, parser.diagnostic);
+            if max_tokens == 65536
+                && Regex::new(r"(?i)max[_ -]?tokens")
+                    .unwrap()
+                    .is_match(&diagnostic)
+                && Regex::new(r"(?i)65536|must be|maximum|too (large|high)|exceed|limit")
+                    .unwrap()
+                    .is_match(&diagnostic)
+            {
+                req.log("warn", "DSH：服务拒绝输出上限 65536，改用 32768");
+                max_tokens = 32768;
+                continue;
+            }
+            if let Some(d) = draft.as_mut() {
+                if !d.session_id.is_empty()
+                    && Regex::new(r"(?i)session .*does not exist")
+                        .unwrap()
+                        .is_match(&diagnostic)
+                {
+                    req.log("warn", "DSH：原会话已失效，使用本机草稿续写");
+                    d.session_id.clear();
+                    continue;
+                }
+            }
+            let detail = if output.stderr.trim().is_empty() {
+                "未返回可用结果，请检查模型服务和 DSH 配置".to_string()
+            } else {
+                output
+                    .stderr
+                    .trim()
+                    .chars()
+                    .rev()
+                    .take(1500)
+                    .collect::<String>()
+                    .chars()
+                    .rev()
+                    .collect()
+            };
+            let retryable = !Regex::new(
+                r"(?i)401|402|403|insufficient_balance|invalid_api_key|model_not_found",
+            )
+            .expect("regex")
+            .is_match(&diagnostic);
+            let code = output.code.map_or("null".into(), |v| v.to_string());
+            return Err(HarnessError::new(
+                format!("dsh 退出码 {code}: {detail}"),
+                retryable,
+            ));
+        }
+        if limited && !article {
+            return Err(HarnessError::permanent("DSH：回答达到输出 token 上限"));
+        }
+        let text = parser.output_text;
+        let expected = if heading.is_empty() { "---" } else { heading };
+        if draft.is_some() && text.lines().next() != Some(expected) {
+            return Err(HarnessError::retryable(
+                "DSH：续写未衔接到原小节，已保留草稿，未发布",
+            ));
+        }
+        let output_text = format!("{prefix}{text}");
+        if !limited {
+            if text.is_empty()
+                || (draft.is_some() && last_section(&output_text, 2).1 != "## 参考来源")
+            {
+                return Err(HarnessError::retryable(if draft.is_some() {
+                    "DSH：续写缺少完整参考来源，未发布"
+                } else {
+                    "DSH 未返回完整正文"
+                }));
+            }
+            req.log("info", "DSH：已收到最终结果");
+            return Ok(HarnessResult {
+                output_text,
+                ..Default::default()
+            });
+        }
+        if draft.as_ref().is_some_and(|d| d.markdown == output_text) {
+            return Err(HarnessError::permanent(
+                "DSH：达到输出 token 上限，续写无进展，未发布",
+            ));
+        }
+        let next = ArticleDraft {
+            session_id: parser.session_id,
+            markdown: output_text,
+            max_tokens,
+        };
+        if let Some((queue, owner)) = &req.draft_store {
+            if !queue.save_article_draft(&req.job_id, owner, &fingerprint, &next)? {
+                return Err(HarnessError::cancelled());
+            }
+        }
+        draft = Some(next);
+        continuations += 1;
+        if continuations > 3 {
+            return Err(HarnessError::permanent(
+                "DSH：续写 3 次后仍达到输出 token 上限，未发布",
+            ));
+        }
+        req.log(
+            "warn",
+            &format!("DSH：达到输出 token 上限，正在续写（{continuations}/3）"),
+        );
     }
-    req.log("info", "DSH：已收到最终结果");
-    Ok(HarnessResult {
-        output_text,
-        citations: vec![],
-        ..Default::default()
-    })
 }
 
 async fn run_http_backend(

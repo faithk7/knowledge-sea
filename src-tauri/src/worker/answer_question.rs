@@ -56,6 +56,7 @@ pub async fn execute(
             .map(|s| s.repos.clone())
             .unwrap_or_default(),
         working_dir: Some(staging.clone()),
+        draft_store: None,
         workspace_root: Some(ctx.root.clone()),
         cancellation: ctx.cancellation.clone(),
         on_log: ctx.on_log.clone(),

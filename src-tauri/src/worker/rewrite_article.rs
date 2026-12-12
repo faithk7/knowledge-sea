@@ -23,7 +23,7 @@ pub struct RewriteArticlePayload {
     pub note_ids: Vec<String>,
     #[serde(default = "default_true")]
     pub include_replies: bool,
-    #[serde(default = "default_true")]
+    #[serde(default = "default_true", rename = "useDeepWiki", alias = "useDeepwiki")]
     pub use_deepwiki: bool,
     #[serde(default)]
     pub mark_notes_resolved: bool,
@@ -250,6 +250,10 @@ pub async fn execute(
         article_title: Some(article.title.clone()),
         repos,
         working_dir: Some(staging.clone()),
+        draft_store: Some((
+            ctx.queue.clone(),
+            ctx.job.lease_owner.clone().unwrap_or_default(),
+        )),
         workspace_root: Some(ctx.root.clone()),
         cancellation: ctx.cancellation.clone(),
         on_log: ctx.on_log.clone(),

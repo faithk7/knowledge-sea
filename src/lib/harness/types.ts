@@ -52,6 +52,7 @@ export interface HarnessRequest {
   articleTitle?: string;
   repos?: string[];
   workingDir?: string;
+  draftStore?: { queue: import("../store/queue").QueueStore; owner: string };
   signal: AbortSignal;
   onLog: (level: "info" | "warn" | "error", msg: string) => void;
 }

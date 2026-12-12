@@ -4,6 +4,8 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parse as parseYaml } from "yaml";
 import type { Article } from "../src/lib/content/load";
+import { openDatabase } from "../src/lib/db";
+import { QueueStore } from "../src/lib/store/queue";
 import { DeepSeekHarnessAdapter, DshEventParser, buildDshPatchYaml } from "../src/lib/harness/deepseek";
 import { answerSystemPrompt, articleSystemPrompt, rewriteSystemPrompt } from "../src/lib/harness/prompts";
 import { callMcpTool } from "../src/lib/harness/mcp";
@@ -448,6 +450,76 @@ describe("configurable harness backends", () => {
       tool: "subagent",
       input: { prompt: "SECRET-PROMPT" },
     }))[0]).toEqual(["info", "DSH：调用工具 subagent"]);
+  });
+
+  it("resumes a truncated section after a failed retry and a lost DSH session", async () => {
+    const db = openDatabase(":memory:");
+    const queue = new QueueStore(db);
+    const profile = getProfile("deep-research-default");
+    if (profile.backend.type !== "dsh") throw new Error("Expected dsh backend");
+    const binary = join(process.cwd(), "tests/fixtures/dsh-continuation.cjs");
+    const backend = { ...profile.backend, binary };
+    const { job } = queue.enqueueJob({ type: "rewrite_article", payload: {}, profileId: profile.id });
+    queue.claimNext("worker");
+    const onLog = vi.fn();
+    const run = () => new DeepSeekHarnessAdapter().run({
+      jobId: job.id, jobType: "rewrite_article", workingDir: root,
+      profile: { ...profile, backend },
+      draftStore: { queue, owner: "worker" }, systemPrompt: "写文章", userPrompt: "改写",
+      signal: new AbortController().signal, onLog,
+    });
+    await expect(run()).rejects.toThrow("续写未衔接");
+    queue.finishFailed(job.id, "worker", "failed");
+    queue.retryJob(job.id);
+    queue.claimNext("worker");
+    expect((await run()).outputText).toBe("---\nslug: test\n---\n\n## 已完成\n\n保留\n\n## 中断\n\n完整\n\n## 参考来源\n\n- 资料");
+    expect(JSON.stringify(onLog.mock.calls)).not.toContain("伪标题");
+    expect(queue.completeJob(job.id, "worker", {})).toBe(true);
+    expect(db.prepare("SELECT * FROM article_drafts").all()).toHaveLength(0);
+    db.close();
+  });
+
+  it("rejects a reference heading inside code and stops a repeated truncation", async () => {
+    const profile = getProfile("deep-research-default");
+    if (profile.backend.type !== "dsh") throw new Error("Expected dsh backend");
+    const binary = join(root, "truncated.cjs");
+    writeFileSync(binary, `#!/usr/bin/env node
+const resumed = process.argv.includes("--session-id");
+const completed = resumed && require("node:fs").existsSync("finish");
+const text = completed ? "## 标题\\n\\n~~~ts\\n## 参考来源\\n- 示例" : "## 标题\\n\\n截断";
+console.log(JSON.stringify({ type: "final", sessionId: "session-test", text,
+  reason: { kind: completed ? "completed" : "max-tokens" } }));
+process.exitCode = completed ? 0 : 1;`, { mode: 0o755 });
+    const backend = { ...profile.backend, binary };
+    const run = (jobType: string) => new DeepSeekHarnessAdapter().run({
+      jobId: "limit", jobType, workingDir: root, profile: { ...profile, backend },
+      systemPrompt: "写文章", userPrompt: "改写", signal: new AbortController().signal, onLog: vi.fn(),
+    });
+    await expect(run("answer_question")).rejects.toMatchObject({ retryable: false, message: expect.stringContaining("回答达到") });
+    await expect(run("generate_article")).rejects.toMatchObject({ retryable: false, message: expect.stringContaining("无进展") });
+    file("finish", "");
+    await expect(run("rewrite_article")).rejects.toThrow("续写缺少完整参考来源");
+  });
+
+  it("binds local drafts to the lease and clears them on changed inputs or cancellation", () => {
+    const db = openDatabase(":memory:");
+    const queue = new QueueStore(db);
+    const { job } = queue.enqueueJob({ type: "rewrite_article", payload: {}, profileId: "default" });
+    const draft = { sessionId: "session-test", markdown: "partial", maxTokens: 32768 };
+    queue.claimNext("worker");
+    expect(() => queue.saveArticleDraft(job.id, "stale", "a", draft)).toThrow("租约");
+    queue.saveArticleDraft(job.id, "worker", "a", draft);
+    expect(queue.articleDraft(job.id, "b")).toBeUndefined();
+    queue.finishFailed(job.id, "worker", "failed");
+    queue.retryJob(job.id, { payloadJson: '{"instruction":"new"}' });
+    expect(queue.articleDraft(job.id, "a")).toBeUndefined();
+    const claimed = queue.claimNext("worker")!;
+    queue.saveArticleDraft(job.id, "worker", "a", draft);
+    queue.scheduleRetry(claimed, "timeout");
+    expect(queue.articleDraft(job.id, "a")).toEqual(draft);
+    queue.cancelJob(job.id);
+    expect(queue.articleDraft(job.id, "a")).toBeUndefined();
+    db.close();
   });
 
   it("uses DSH structured progress without logging internal text or tool payloads, and returns the final answer", async () => {

@@ -10,6 +10,8 @@ pub const MIGRATION_0001: &str = include_str!("../../../src/lib/db/migrations/00
 const MIGRATION_0002: &str =
     include_str!("../../../src/lib/db/migrations/0002_delete_job_history.sql");
 
+const MIGRATION_0003: &str = include_str!("../../../src/lib/db/migrations/0003_article_drafts.sql");
+
 pub fn now_iso() -> String {
     chrono::Utc::now()
         .format("%Y-%m-%dT%H:%M:%S%.3fZ")
@@ -26,6 +28,7 @@ pub fn migrate(conn: &Connection) -> DomainResult<()> {
     for (version, sql) in [
         (1, MIGRATION_0001),
         (2, MIGRATION_0002),
+        (3, MIGRATION_0003),
     ] {
         if conn
             .prepare("SELECT 1 FROM schema_migrations WHERE version = ?")?
