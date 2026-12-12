@@ -792,11 +792,10 @@ article > header .chips { margin-top: .85rem; }
   border-radius: 6px;
 }
 .prose pre code { padding: 0; background: none; border: 0; border-radius: 0; }
-article pre[data-lang] { position: relative; padding-top: 2.15rem; }
+article pre[data-lang] > code { display: flow-root; width: max-content; }
 article pre[data-lang]::before {
-  position: absolute;
-  top: .52rem;
-  right: .68rem;
+  float: right;
+  margin: 0 .75rem .2rem;
   padding: .08rem .42rem .13rem;
   color: var(--faint);
   background: color-mix(in srgb, var(--surface) 74%, transparent);
@@ -1127,6 +1126,7 @@ article pre[data-lang]::before {
   background: var(--question-highlight-hover);
 }
 .prose [data-block-id] { position: relative; }
+.prose pre > .block-anchor-action { top: .2rem; right: .2rem; }
 .block-anchor-action {
   position: absolute;
   top: 0;
