@@ -548,8 +548,7 @@ describe("desktop queue explore layout", () => {
     vi.stubEnv("NEXT_PUBLIC_LOCAL_SERVICE", "1");
     vi.stubGlobal("fetch", vi.fn(async () => json({ ...taxonomy, articles: [], profiles: [], jobs: [] })));
     const container = await render(<App />);
-    const link = container.querySelector('[aria-keyshortcuts~="Meta+N"]');
-    expect(link?.textContent).toContain("新建任务");
+    expect(container.querySelector('header nav a[href="/explore/"]')).toBeNull();
     const shortcut = () => new KeyboardEvent("keydown", { key: "n", metaKey: true, cancelable: true, bubbles: true });
     const event = shortcut();
     await act(async () => { document.dispatchEvent(event); await settle(); });
