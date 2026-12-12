@@ -1,6 +1,10 @@
-import { loadContent } from "../src/lib/content/load";
+import { type ArticleRepair, loadContent } from "../src/lib/content/load";
 
-const content = await loadContent();
+const repairs: ArticleRepair[] = [];
+const content = await loadContent(process.cwd(), repairs);
+for (const { file } of repairs) {
+  console.warn(`发现可修复的重复 frontmatter，当前仅预览修复结果，任务执行时会备份并修复：${file}`);
+}
 
 if (content.errors.length > 0) {
   console.error(`内容校验失败（${content.errors.length} 个问题），不会发布：\n`);

@@ -5,7 +5,7 @@ import { answerSystemPrompt } from "../../harness/prompts";
 import { getHarnessAdapter } from "../../harness/registry";
 import { buildQuestionContext } from "../../qa/context";
 import { ArticleStore } from "../../store/articles";
-import { withContentPublishLock } from "../../store/publish";
+import { loadForJob, withContentPublishLock } from "../../store/publish";
 import type { JobHandler } from "../types";
 
 const payloadSchema = z.object({ noteId: z.string().min(1) });
@@ -16,7 +16,8 @@ export const answerQuestionHandler: JobHandler<z.infer<typeof payloadSchema>, { 
   async execute(ctx) {
     const note = ctx.state.getNote(ctx.payload.noteId);
     if (!note) throw new Error(`笔记不存在：${ctx.payload.noteId}`);
-    const article = await new ArticleStore().getArticle(note.slug);
+    const { articles } = await loadForJob(ctx.log);
+    const article = articles.find((a) => a.slug === note.slug);
     if (!article) throw new Error(`文章不存在：${note.slug}`);
     const replies = ctx.state.listReplies([note.id]);
     const context = buildQuestionContext({ article, note, replies, budgetChars: ctx.profile.contextBudgetChars });

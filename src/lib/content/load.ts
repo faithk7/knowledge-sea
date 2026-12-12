@@ -1,9 +1,9 @@
 import { existsSync, lstatSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { parse as parseYaml } from "yaml";
+import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { z } from "zod";
 import { type ArticleMeta, byNewest } from "../meta";
-import { hasFrontmatterLikeBlockAtStart } from "./frontmatter";
+import { hasFrontmatterLikeBlockAtStart, leakedHeader } from "./frontmatter";
 import { type ArticleHeading, type Asset, renderMarkdown } from "./markdown";
 import {
   type FrontMatter,
@@ -71,7 +71,25 @@ function parseWith<T>(schema: z.ZodType<T>, data: unknown, where: string, errors
 
 type Parsed = { fm: FrontMatter; dir: string; file: string; body: string; lineOffset: number };
 
-function readArticles(articlesDir: string, errors: string[]): Parsed[] {
+export type ArticleRepair = { slug: string; file: string; original: string; replacement: string };
+
+function recoverArticle(fm: FrontMatter, yaml: string, body: string) {
+  if (fm.status !== "published" || fm.source?.origin !== "generated") return;
+  const leak = leakedHeader(body);
+  if (!leak) return;
+  if (fm.summary.startsWith(`slug: ${leak.slug} title:`)) {
+    const header = { ...parseYaml(yaml), title: leak.title, summary: leak.summary };
+    const fixed = frontMatterSchema.safeParse(header);
+    if (!fixed.success) return;
+    fm = fixed.data;
+    yaml = stringifyYaml(header, { lineWidth: 0 }).trimEnd();
+  } else if (leak.slug !== fm.slug) {
+    return;
+  }
+  return { fm, body: leak.body, replacement: `---\n${yaml}\n---\n\n${leak.body}` };
+}
+
+function readArticles(articlesDir: string, errors: string[], repairs?: ArticleRepair[]): Parsed[] {
   if (!existsSync(articlesDir)) {
     errors.push(`${articlesDir}：目录不存在`);
     return [];
@@ -89,7 +107,8 @@ function readArticles(articlesDir: string, errors: string[]): Parsed[] {
       errors.push(`${dir}：缺少 index.md（不能是符号链接）`);
       continue;
     }
-    const m = FRONT_MATTER.exec(readFileSync(file, "utf8").replace(/^﻿/, ""));
+    const original = readFileSync(file, "utf8");
+    const m = FRONT_MATTER.exec(original.replace(/^﻿/, ""));
     if (!m) {
       errors.push(`${file}：缺少以 --- 包围的头部元数据`);
       continue;
@@ -101,12 +120,20 @@ function readArticles(articlesDir: string, errors: string[]): Parsed[] {
       errors.push(`${file}：头部元数据 YAML 解析失败：${(e as Error).message}`);
       continue;
     }
-    const fm = parseWith(frontMatterSchema, raw, file, errors);
+    let fm = parseWith(frontMatterSchema, raw, file, errors);
     if (fm) {
-      const lineOffset = m[1]!.split("\n").length + 2;
-      const body = m[2] ?? "";
+      let lineOffset = m[1]!.split("\n").length + 2;
+      let body = m[2] ?? "";
       if (hasFrontmatterLikeBlockAtStart(body)) {
-        errors.push(`${file}：正文开头疑似残留 YAML frontmatter`);
+        const fixed = fm.slug === entry.name && recoverArticle(fm, m[1]!, body);
+        if (fixed) {
+          repairs?.push({ slug: fm.slug, file, original, replacement: fixed.replacement });
+          lineOffset += body.slice(0, -fixed.body.length).split("\n").length - 1;
+          body = fixed.body;
+          fm = fixed.fm;
+        } else {
+          errors.push(`${file}：正文开头疑似残留 YAML frontmatter`);
+        }
       }
       parsed.push({ fm, dir, file, body, lineOffset });
     }
@@ -114,7 +141,7 @@ function readArticles(articlesDir: string, errors: string[]): Parsed[] {
   return parsed;
 }
 
-export async function loadContent(root = process.cwd()): Promise<Content> {
+export async function loadContent(root = process.cwd(), repairs?: ArticleRepair[]): Promise<Content> {
   const errors: string[] = [];
   const contentDir = join(root, "content");
 
@@ -140,7 +167,7 @@ export async function loadContent(root = process.cwd()): Promise<Content> {
     seenTerms.add(t.id);
   }
 
-  const parsed = readArticles(join(contentDir, "articles"), errors);
+  const parsed = readArticles(join(contentDir, "articles"), errors, repairs);
 
   const bySlug = new Map<string, Parsed>();
   for (const p of parsed) {

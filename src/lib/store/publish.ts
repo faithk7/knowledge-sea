@@ -1,11 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, copyFileSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, copyFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { hasFrontmatterLikeBlockAtStart } from "../content/frontmatter";
 import { renderMarkdown, type Asset } from "../content/markdown";
 import { formatIssues, frontMatterSchema, taxonomySchema } from "../content/schema";
-import { loadContent } from "../content/load";
+import { type ArticleRepair, loadContent } from "../content/load";
 
 const FRONT_MATTER = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n([\s\S]*))?$/;
 
@@ -24,6 +24,36 @@ export function withContentPublishLock<T>(fn: () => Promise<T>): Promise<T> {
   const run = contentPublishLock.then(fn);
   contentPublishLock = run.then(() => undefined, () => undefined);
   return run;
+}
+
+export function loadForJob(log: (level: "info", message: string) => void, root = process.cwd()) {
+  return withContentPublishLock(async () => {
+    const repairs: ArticleRepair[] = [];
+    const content = await loadContent(root, repairs);
+    const errors = fatalContentErrors(content.errors);
+    if (errors.length) {
+      throw Object.assign(new Error(`现有内容库校验失败：${errors.join("；")}`), { retryable: false });
+    }
+    for (const { file, slug, original, replacement } of repairs) {
+      const id = randomUUID();
+      const dir = join(root, ".data", "revisions", slug);
+      const backup = join(dir, `repair-${id}.md`);
+      const temp = `${file}.${id}.tmp`;
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(backup, original, { flag: "wx", mode: 0o600, flush: true });
+      try {
+        writeFileSync(temp, replacement, { flag: "wx", mode: lstatSync(file).mode, flush: true });
+        if (!lstatSync(file).isFile() || readFileSync(file, "utf8") !== original) {
+          throw new Error(`修复期间文件已变更：${file}`);
+        }
+        renameSync(temp, file);
+      } finally {
+        rmSync(temp, { force: true });
+      }
+      log("info", `已修复 ${slug} 的重复 frontmatter，原文备份：${backup}`);
+    }
+    return content;
+  });
 }
 
 function assertNoSymlinks(dir: string): void {

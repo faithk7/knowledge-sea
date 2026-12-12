@@ -4,6 +4,9 @@ import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parse as parseYaml } from "yaml";
+import { loadContent } from "../src/lib/content/load";
+import { splitModelFrontmatter } from "../src/lib/content/frontmatter";
+import { loadForJob } from "../src/lib/store/publish";
 import { POST as createTopic } from "../src/app/api/topics/route.local";
 import { POST as enqueueTopic } from "../src/app/api/topics/[id]/enqueue/route.local";
 import { POST as createRewrite } from "../src/app/api/articles/[slug]/rewrite/route.local";
@@ -576,6 +579,47 @@ published_at: 2026-09-15
     expect(queue.listJobs()).toHaveLength(0);
   });
 
+  it("repairs a legacy article once before rewriting another article", async () => {
+    const { state, queue } = stores();
+    vi.spyOn(database, "getDb").mockReturnValue(state.db);
+    const original = readFileSync(join(originalRoot, "tests/fixtures/leaked-frontmatter.md"), "utf8");
+    const path = "content/articles/legacy/index.md";
+    file(path, original);
+    const content = await loadContent(root);
+    expect(content.errors).toEqual([]);
+    expect(content.articles.find((a) => a.slug === "legacy")).toMatchObject({ title: "原始标题", summary: "恢复摘要" });
+    expect(readFileSync(path, "utf8")).toBe(original);
+    expect((await submitRewrite("existing", {})).status).toBe(202);
+    expect(await runJob(queue.claimNext("test-worker")!, queue, state)).toBe(true);
+    await loadForJob(vi.fn());
+    const backups = readdirSync(".data/revisions/legacy");
+    expect(backups).toHaveLength(1);
+    expect(readFileSync(join(".data/revisions/legacy", backups[0]!), "utf8")).toBe(original);
+    const repaired = readFileSync(path, "utf8");
+    expect(repaired).not.toContain("model-slug");
+    expect(repaired.endsWith(original.slice(original.indexOf("# 原始标题")))).toBe(true);
+    expect((await loadContent(root)).errors).toEqual([]);
+  });
+
+  it.each([
+    ["manual article", "origin: generated", "origin: manual"],
+    ["unrelated header", "summary: 'slug: model-slug", "summary: 'other"],
+    ["prose before the heading", "# 原始标题", "前言\n\n# 原始标题"],
+  ])("leaves %s untouched and fails once before calling the model", async (_, from, to) => {
+    const { state, queue } = stores();
+    vi.spyOn(database, "getDb").mockReturnValue(state.db);
+    const original = readFileSync(join(originalRoot, "tests/fixtures/leaked-frontmatter.md"), "utf8").replace(from, to);
+    const path = "content/articles/legacy/index.md";
+    file(path, original);
+    await submitRewrite("existing", {});
+    const claimed = queue.claimNext("test-worker")!;
+    expect(await runJob(claimed, queue, state)).toBe(false);
+    expect(queue.getJob(claimed.id)).toMatchObject({ status: "failed", attempts: 1 });
+    expect(maxActiveMockJobs).toBe(0);
+    expect(readFileSync(path, "utf8")).toBe(original);
+    expect(existsSync(".data/revisions/legacy")).toBe(false);
+  });
+
   it("deduplicates, executes, publishes, indexes and optionally resolves notes for an in-place rewrite", async () => {
     const { state, queue } = stores();
     vi.spyOn(database, "getDb").mockReturnValue(state.db);
@@ -757,6 +801,11 @@ function singleFrontmatterBody(markdown: string): string {
 }
 
 describe("frontmatter normalization regression", () => {
+  it("keeps the opening section when a horizontal rule follows an unclosed header", () => {
+    const body = "# 标题\n\n开头。\n\n---\n\n结尾。";
+    expect(splitModelFrontmatter(`---\ntitle: 标题\n\n${body}`).body).toBe(body);
+  });
+
   const taxonomy = {
     topics: [{ id: "agents", label: "Agent" }],
     tags: [{ id: "setup", label: "安装配置" }],

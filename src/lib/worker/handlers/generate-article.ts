@@ -7,7 +7,7 @@ import { fetchGithubRepoTopics } from "../../harness/github-topics";
 import { articleSystemPrompt } from "../../harness/prompts";
 import { getHarnessAdapter } from "../../harness/registry";
 import { ArticleStore } from "../../store/articles";
-import { publishStagedArticle, taxonomySummary, withContentPublishLock } from "../../store/publish";
+import { loadForJob, publishStagedArticle, taxonomySummary, withContentPublishLock } from "../../store/publish";
 import { splitModelFrontmatter } from "../../content/frontmatter";
 import type { Taxonomy } from "../../content/schema";
 import type { JobHandler } from "../types";
@@ -332,7 +332,7 @@ export const generateArticleHandler: JobHandler<z.infer<typeof payloadSchema>, {
   async execute(ctx) {
     const payload = ctx.payload;
     ctx.state.updateTopic(payload.topicId, { status: "running", latestJobId: ctx.job.id });
-    const taxonomy = taxonomySummary();
+    const { taxonomy } = await loadForJob(ctx.log);
     const adapter = getHarnessAdapter(ctx.profile.adapter);
     const staging = join(process.cwd(), ".data", "staging", ctx.job.id);
     rmSync(staging, { recursive: true, force: true });

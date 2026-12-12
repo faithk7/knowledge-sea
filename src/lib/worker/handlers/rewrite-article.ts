@@ -9,7 +9,7 @@ import { rewriteSystemPrompt } from "../../harness/prompts";
 import { getHarnessAdapter } from "../../harness/registry";
 import { buildRewriteContext } from "../../rewrite/context";
 import { ArticleStore } from "../../store/articles";
-import { publishStagedArticle, taxonomySummary, withContentPublishLock } from "../../store/publish";
+import { loadForJob, publishStagedArticle, withContentPublishLock } from "../../store/publish";
 import type { JobHandler } from "../types";
 import { registerNewTaxonomyTags, resolveTagsWithTiers, resolveTaxonomyTerms, taxonomyCorpus, type TaxonomyTerm } from "./generate-article";
 
@@ -81,14 +81,13 @@ export const rewriteArticleHandler: JobHandler<z.infer<typeof payloadSchema>, { 
   payloadSchema,
   async execute(ctx) {
     const payload = ctx.payload;
-    const store = new ArticleStore();
-    const article = await store.getArticle(payload.slug);
+    const { articles, taxonomy } = await loadForJob(ctx.log);
+    const article = articles.find((a) => a.slug === payload.slug);
     if (!article) throw new Error(`文章不存在：${payload.slug}`);
     const notes = [...new Set(payload.noteIds)]
       .map((id) => ctx.state.getNote(id))
       .filter((note): note is NonNullable<typeof note> => Boolean(note && note.slug === payload.slug));
     const replies = payload.includeReplies ? ctx.state.listReplies(notes.map((note) => note.id)) : [];
-    const taxonomy = taxonomySummary();
     const adapter = getHarnessAdapter(ctx.profile.adapter);
     const staging = join(process.cwd(), ".data", "staging", ctx.job.id);
     rmSync(staging, { recursive: true, force: true });

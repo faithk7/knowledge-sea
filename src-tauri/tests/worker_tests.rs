@@ -368,6 +368,80 @@ async fn generate_article_normalizes_frontmatter_publishes_and_updates_topic() {
 }
 
 #[tokio::test]
+async fn rewrite_recovers_generated_header_but_leaves_manual_articles_alone() {
+    let original = include_str!("../../tests/fixtures/leaked-frontmatter.md");
+    for manual in [false, true] {
+        let root = setup_workspace();
+        let path = "content/articles/legacy/index.md";
+        let text = if manual {
+            original.replace("origin: generated", "origin: manual")
+        } else {
+            original.to_string()
+        };
+        common::write_file(root.path(), path, &text);
+        let (_db, state, queue) = stores();
+        let (job, _) = queue
+            .enqueue_job(
+                "rewrite_article",
+                &json!({"slug":"existing"}),
+                "deep-research-default",
+                None,
+                None,
+                Some(3),
+                None,
+            )
+            .unwrap();
+        let claimed = queue
+            .claim_next_job("worker", Some(60_000))
+            .unwrap()
+            .unwrap();
+        let adapter = Arc::new(FakeAdapter::new(Duration::ZERO, |_| rewrite_output()));
+        let ok = run_job(
+            root.path().to_path_buf(),
+            claimed,
+            queue.clone(),
+            state,
+            adapter.clone(),
+            "worker",
+            CancellationToken::new(),
+        )
+        .await;
+        let saved = std::fs::read_to_string(root.path().join(path)).unwrap();
+        let backups = root.path().join(".data/revisions/legacy");
+        if manual {
+            assert!(!ok);
+            assert_eq!(
+                queue.get_job(&job.id).unwrap().unwrap().status,
+                JobStatus::Failed
+            );
+            assert_eq!(adapter.counts().1, 0);
+            assert_eq!(saved, text);
+            assert!(!backups.exists());
+        } else {
+            assert!(ok, "{:?}", queue.get_job(&job.id).unwrap().unwrap().error);
+            let backup = std::fs::read_dir(backups)
+                .unwrap()
+                .next()
+                .unwrap()
+                .unwrap()
+                .path();
+            assert_eq!(std::fs::read_to_string(backup).unwrap(), text);
+            assert!(!saved.contains("model-slug"));
+            assert!(saved.ends_with(&original[original.find("# 原始标题").unwrap()..]));
+            let library = knowledge_sea_lib::content::load::load_content(root.path());
+            assert!(library.errors.is_empty());
+            let article = library
+                .articles
+                .iter()
+                .find(|a| a.slug == "legacy")
+                .unwrap();
+            assert_eq!(article.title, "原始标题");
+            assert_eq!(article.summary, "恢复摘要");
+        }
+    }
+}
+
+#[tokio::test]
 async fn rewrite_article_preserves_identity_updates_time_backs_up_and_resolves_notes() {
     let root = setup_workspace();
     common::write_file(
@@ -1038,6 +1112,16 @@ fn normalization_taxonomy() -> knowledge_sea_lib::domain::Taxonomy {
         topics: vec![term("agents", "Agent")],
         tags: vec![term("setup", "安装配置")],
     }
+}
+
+#[test]
+fn unclosed_header_does_not_consume_sections_before_horizontal_rules() {
+    use knowledge_sea_lib::content::frontmatter::split_model_frontmatter;
+    let body = "# 标题\n\n开头。\n\n---\n\n结尾。";
+    assert_eq!(
+        split_model_frontmatter(&format!("---\ntitle: 标题\n\n{body}")).1,
+        body
+    );
 }
 
 #[test]

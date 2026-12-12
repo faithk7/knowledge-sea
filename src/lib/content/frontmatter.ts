@@ -69,9 +69,9 @@ function consumeBlock(lines: string[], opening: number): { yaml: string; body: s
       closing = i;
       break;
     }
-    if (markdownStart < 0 && MARKDOWN_HEADING.test(line)) {
-      markdownStart = i;
-    }
+    // A heading followed by prose starts Markdown. A lone YAML comment can still precede the closing fence.
+    if (markdownStart < 0 && MARKDOWN_HEADING.test(line)) markdownStart = i;
+    if (markdownStart >= 0 && !yamlShaped(line)) break;
   }
 
   if (closing >= 0) {
@@ -96,10 +96,9 @@ function consumeBlock(lines: string[], opening: number): { yaml: string; body: s
   };
 }
 
-function extractBlock(text: string): { value: unknown; body: string } | null {
+function extractBlock(text: string, maxOpening = 10): { value: unknown; body: string } | null {
   const lines = text.split(/\r?\n/);
-  const maxOpening = Math.min(lines.length, 10);
-  for (let opening = 0; opening < maxOpening; opening += 1) {
+  for (let opening = 0; opening < Math.min(lines.length, maxOpening); opening += 1) {
     if (MARKDOWN_HEADING.test(lines[opening] ?? "")) break;
     if (!openingLooksLikeFrontmatter(lines, opening)) continue;
     const { yaml, body } = consumeBlock(lines, opening);
@@ -141,4 +140,18 @@ export function splitModelFrontmatter(text: string): { frontmatter: Record<strin
 /** True when the start of a markdown body still contains a YAML-frontmatter-like block. */
 export function hasFrontmatterLikeBlockAtStart(text: string): boolean {
   return extractBlock(text.replace(/^\uFEFF/, "").trimStart()) !== null;
+}
+
+/** Stored articles require a clear body boundary. Preserve Markdown bytes, including line endings. */
+export function leakedHeader(body: string) {
+  const start = body.trimStart();
+  const block = extractBlock(start, 1);
+  if (!block || !plainObject(block.value)) return;
+  const { slug, title, summary } = block.value;
+  if (Object.keys(block.value).some((key) => !FRONTMATTER_KEYS.has(key)) ||
+      typeof slug !== "string" || !slug.trim() || typeof title !== "string" || !title.trim() ||
+      typeof summary !== "string" || !summary.trim()) return;
+  const heading = start.search(/^#{1,6}[ \t]+\S/m);
+  if (heading < 0 || start.slice(heading).replace(/\r\n/g, "\n") !== block.body.trimStart()) return;
+  return { slug, title, summary, body: start.slice(heading) };
 }

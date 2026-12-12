@@ -113,8 +113,12 @@ fn consume_block(lines: &[&str], opening: usize) -> (String, String) {
             closing = Some(i);
             break;
         }
+        // A heading followed by prose starts Markdown. A lone YAML comment can precede the fence.
         if markdown_start.is_none() && markdown_heading_re().is_match(line) {
             markdown_start = Some(i);
+        }
+        if markdown_start.is_some() && !yaml_shaped(line) {
+            break;
         }
     }
 
@@ -142,10 +146,9 @@ fn consume_block(lines: &[&str], opening: usize) -> (String, String) {
     )
 }
 
-fn extract_block(text: &str) -> Option<(serde_yaml::Value, String)> {
+fn extract_block(text: &str, max_opening: usize) -> Option<(serde_yaml::Value, String)> {
     let lines = text.lines().collect::<Vec<_>>();
-    let max_opening = lines.len().min(10);
-    for opening in 0..max_opening {
+    for opening in 0..lines.len().min(max_opening) {
         if markdown_heading_re().is_match(lines[opening]) {
             break;
         }
@@ -182,7 +185,7 @@ pub fn split_model_frontmatter(text: &str) -> (serde_yaml::Value, String) {
         .to_string();
     let mut merged = serde_yaml::Value::Null;
     for _ in 0..8 {
-        let Some((value, body)) = extract_block(&remaining) else {
+        let Some((value, body)) = extract_block(&remaining, 10) else {
             break;
         };
         if value.is_mapping() {
@@ -199,5 +202,28 @@ pub fn split_model_frontmatter(text: &str) -> (serde_yaml::Value, String) {
 
 /// True when the start of a markdown body still contains a YAML-frontmatter-like block.
 pub fn has_frontmatter_like_block_at_start(text: &str) -> bool {
-    extract_block(text.trim_start_matches('\u{feff}').trim_start()).is_some()
+    extract_block(text.trim_start_matches('\u{feff}').trim_start(), 10).is_some()
+}
+
+/// Stored articles require a clear body boundary. Keep the original Markdown bytes.
+pub(crate) fn leaked_header(body: &str) -> Option<(serde_yaml::Value, &str)> {
+    let start = body.trim_start();
+    let (header, markdown) = extract_block(start, 1)?;
+    if !header.as_mapping()?.keys().all(|key| {
+        key.as_str()
+            .is_some_and(|name| FRONTMATTER_KEYS.contains(&name))
+    }) {
+        return None;
+    }
+    for key in ["slug", "title", "summary"] {
+        if header[key].as_str()?.trim().is_empty() {
+            return None;
+        }
+    }
+    let heading = Regex::new(r"(?m)^#{1,6}[ \t]+\S").ok()?.find(start)?;
+    let clean = &start[heading.start()..];
+    if !clean.lines().eq(markdown.trim_start().lines()) {
+        return None;
+    }
+    Some((header, clean))
 }

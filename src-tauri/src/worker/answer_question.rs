@@ -1,4 +1,4 @@
-use super::{domain_err, find_article, prepare_staging, sync_index_under_lock, JobContext};
+use super::{domain_err, prepare_staging, sync_index_under_lock, JobContext};
 use crate::domain::{NoteStatus, ReplyAuthor};
 use crate::harness::{prompts, HarnessError, HarnessRequest};
 use crate::qa::build_question_context;
@@ -30,7 +30,11 @@ pub async fn execute(
         .get_note(&payload.note_id)
         .map_err(domain_err)?
         .ok_or_else(|| HarnessError::retryable(format!("笔记不存在：{}", payload.note_id)))?;
-    let article = find_article(&ctx.root, &note.slug)?
+    let article = ctx
+        .load_for_job()?
+        .articles
+        .into_iter()
+        .find(|a| a.slug == note.slug)
         .ok_or_else(|| HarnessError::retryable(format!("文章不存在：{}", note.slug)))?;
     let replies = ctx
         .state

@@ -56,3 +56,7 @@ tags:
     label: 安装配置
   - id: troubleshooting
     label: 排障与选型
+  - id: a2a
+    label: A2A
+  - id: a2a-mcp
+    label: A2A MCP

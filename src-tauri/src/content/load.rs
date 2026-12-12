@@ -1,4 +1,4 @@
-use crate::content::frontmatter::has_frontmatter_like_block_at_start;
+use crate::content::frontmatter::{has_frontmatter_like_block_at_start, leaked_header};
 use crate::content::markdown::{html_to_text, render_markdown, Asset, RenderContext};
 use crate::content::meta::by_newest;
 use crate::content::schema::{
@@ -6,7 +6,7 @@ use crate::content::schema::{
     ArticleStatus, FrontMatter,
 };
 use crate::domain::ArticleHeading;
-use crate::domain::{Article, Taxonomy};
+use crate::domain::{Article, ArticleOrigin, Taxonomy};
 use regex::Regex;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
@@ -77,7 +77,41 @@ where
     }
 }
 
-fn read_articles(articles_dir: &Path, errors: &mut Vec<String>) -> Vec<ParsedArticle> {
+pub(crate) struct ArticleRepair {
+    pub slug: String,
+    pub file: PathBuf,
+    pub original: String,
+    pub replacement: String,
+}
+
+fn recover_article<'a>(
+    fm: &FrontMatter,
+    yaml: &str,
+    body: &'a str,
+) -> Option<(FrontMatter, String, &'a str)> {
+    if fm.status != ArticleStatus::Published
+        || fm.source.as_ref()?.origin != Some(ArticleOrigin::Generated)
+    {
+        return None;
+    }
+    let (leak, clean) = leaked_header(body)?;
+    let slug = leak["slug"].as_str()?;
+    if fm.summary.starts_with(&format!("slug: {slug} title:")) {
+        let mut header: serde_yaml::Value = serde_yaml::from_str(yaml).ok()?;
+        header["title"] = leak["title"].clone();
+        header["summary"] = leak["summary"].clone();
+        let yaml = serde_yaml::to_string(&header).ok()?;
+        let fixed = parse_front_matter(header).ok()?;
+        return Some((fixed, format!("---\n{yaml}---\n\n{clean}"), clean));
+    }
+    (slug == fm.slug).then(|| (fm.clone(), format!("---\n{yaml}\n---\n\n{clean}"), clean))
+}
+
+fn read_articles(
+    articles_dir: &Path,
+    errors: &mut Vec<String>,
+    repairs: &mut Vec<ArticleRepair>,
+) -> Vec<ParsedArticle> {
     if !articles_dir.exists() {
         errors.push(format!("{}：目录不存在", articles_dir.display()));
         return Vec::new();
@@ -137,23 +171,35 @@ fn read_articles(articles_dir: &Path, errors: &mut Vec<String>) -> Vec<ParsedArt
             }
         };
         match parse_front_matter(raw) {
-            Ok(fm) => {
-                let body = caps
-                    .get(2)
-                    .map(|m| m.as_str().to_string())
-                    .unwrap_or_default();
-                if has_frontmatter_like_block_at_start(&body) {
-                    errors.push(format!(
-                        "{}：正文开头疑似残留 YAML frontmatter",
-                        file.display()
-                    ));
+            Ok(mut fm) => {
+                let mut body = caps.get(2).map(|m| m.as_str()).unwrap_or_default();
+                let mut line_offset = yaml_text.split('\n').count() + 2;
+                if has_frontmatter_like_block_at_start(body) {
+                    if let Some((fixed, replacement, clean)) =
+                        recover_article(&fm, yaml_text, body).filter(|_| fm.slug == name)
+                    {
+                        repairs.push(ArticleRepair {
+                            slug: fm.slug.clone(),
+                            file: file.clone(),
+                            original: raw_text.clone(),
+                            replacement,
+                        });
+                        line_offset += body[..body.len() - clean.len()].lines().count();
+                        body = clean;
+                        fm = fixed;
+                    } else {
+                        errors.push(format!(
+                            "{}：正文开头疑似残留 YAML frontmatter",
+                            file.display()
+                        ));
+                    }
                 }
                 parsed.push(ParsedArticle {
                     fm,
                     dir,
                     file,
-                    body,
-                    line_offset: yaml_text.split('\n').count() + 2,
+                    body: body.to_string(),
+                    line_offset,
                 });
             }
             Err(issues) => {
@@ -168,7 +214,10 @@ fn read_articles(articles_dir: &Path, errors: &mut Vec<String>) -> Vec<ParsedArt
 
 /// Load and validate the complete content library.
 pub fn load_content(root: impl AsRef<Path>) -> Content {
-    let root = root.as_ref();
+    load_with_repairs(root.as_ref(), &mut Vec::new())
+}
+
+pub(crate) fn load_with_repairs(root: &Path, repairs: &mut Vec<ArticleRepair>) -> Content {
     let mut errors = Vec::new();
     let content_dir = root.join("content");
     let taxonomy = parse_with(
@@ -199,7 +248,7 @@ pub fn load_content(root: impl AsRef<Path>) -> Content {
         }
     }
 
-    let parsed = read_articles(&content_dir.join("articles"), &mut errors);
+    let parsed = read_articles(&content_dir.join("articles"), &mut errors, repairs);
     let mut by_slug: HashMap<String, &ParsedArticle> = HashMap::new();
     for p in &parsed {
         if let Some(dup) = by_slug.get(&p.fm.slug) {

@@ -2,7 +2,7 @@ use super::generate_article::{
     nonempty_or_none, register_new_taxonomy_tags, resolve_tags_with_tiers, resolve_taxonomy_terms,
     split_frontmatter, strings_from_yaml, strip_fence, taxonomy_corpus, yaml_document,
 };
-use super::{domain_err, find_article, io_err, prepare_staging, taxonomy_summary, JobContext};
+use super::{domain_err, io_err, prepare_staging, JobContext};
 use crate::content::load::load_content;
 use crate::content::publish::{publish_staged_article, with_content_publish_lock, PublishOptions};
 use crate::domain::{Article, ArticleOrigin, NoteStatus, Taxonomy, TaxonomyTerm};
@@ -188,7 +188,11 @@ pub async fn execute(
     ctx: &JobContext,
     payload: &RewriteArticlePayload,
 ) -> Result<serde_json::Value, HarnessError> {
-    let article = find_article(&ctx.root, &payload.slug)?
+    let content = ctx.load_for_job()?;
+    let article = content
+        .articles
+        .into_iter()
+        .find(|a| a.slug == payload.slug)
         .ok_or_else(|| HarnessError::retryable(format!("文章不存在：{}", payload.slug)))?;
     let mut seen_ids = HashSet::new();
     let mut notes = Vec::new();
@@ -209,7 +213,7 @@ pub async fn execute(
     } else {
         vec![]
     };
-    let taxonomy = taxonomy_summary(&ctx.root);
+    let taxonomy = content.taxonomy;
     let staging = prepare_staging(&ctx.root, &ctx.job.id)?;
     let source_repos = article
         .source

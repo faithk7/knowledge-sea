@@ -37,6 +37,14 @@ afterEach(() => rmSync(root, { recursive: true, force: true }));
 const errorsOf = async () => (await loadContent(root)).errors.join("\n");
 
 describe("loadContent", () => {
+  it("keeps authoritative metadata for a closed duplicate and preserves the rest of the Markdown", async () => {
+    const body = "## 正文\r\n\r\n第一段\r\n\r\n---\r\n\r\n第二段";
+    article("a", "source: {origin: generated}", `---\nslug: a\ntitle: 模型标题\nsummary: 模型摘要\n---\n\n${body}`);
+    const content = await loadContent(root);
+    expect(content.errors).toEqual([]);
+    expect(content.articles[0]).toMatchObject({ title: "标题 a", summary: "摘要", markdown: body + "\n" });
+  });
+
   it("publishes free articles and renders markdown", async () => {
     article("a", "tags: [setup]", "# 标题\n\n段落 **加粗**");
     const c = await loadContent(root);

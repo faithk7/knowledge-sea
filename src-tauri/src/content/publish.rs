@@ -1,6 +1,6 @@
 use crate::content::frontmatter::has_frontmatter_like_block_at_start;
 use crate::content::fsutil::{copy_dir_recursive, remove_dir_if_exists, uuid8};
-use crate::content::load::load_content;
+use crate::content::load::{load_content, ArticleRepair};
 use crate::content::markdown::{render_markdown, Asset, MechanismDiagrams, RenderContext};
 use crate::content::schema::{
     parse_front_matter, validate_taxonomy_value, ArticleAccess, ArticleStatus,
@@ -9,6 +9,7 @@ use crate::domain::{ArticleOrigin, DomainError, DomainResult, Taxonomy};
 use regex::Regex;
 use serde::Serialize;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
@@ -34,6 +35,37 @@ pub fn with_content_publish_lock<T>(fn_once: impl FnOnce() -> DomainResult<T>) -
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     fn_once()
+}
+
+impl ArticleRepair {
+    pub(crate) fn save(&self, root: &Path) -> std::io::Result<PathBuf> {
+        let dir = root.join(".data/revisions").join(&self.slug);
+        fs::create_dir_all(&dir)?;
+        let id = uuid::Uuid::new_v4();
+        let backup = dir.join(format!("repair-{id}.md"));
+        let temp = self.file.with_extension(format!("md.{id}.tmp"));
+        let permissions = fs::symlink_metadata(&self.file)?.permissions();
+        let mut revision = fs::File::create_new(&backup)?;
+        revision.set_permissions(permissions.clone())?;
+        revision.write_all(self.original.as_bytes())?;
+        revision.sync_all()?;
+        let mut output = fs::File::create_new(&temp)?;
+        let result = (|| {
+            output.set_permissions(permissions)?;
+            output.write_all(self.replacement.as_bytes())?;
+            output.sync_all()?;
+            if !fs::symlink_metadata(&self.file)?.is_file()
+                || fs::read_to_string(&self.file)? != self.original
+            {
+                return Err(std::io::Error::other("修复期间文件已变更"));
+            }
+            fs::rename(&temp, &self.file)
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(&temp);
+        }
+        result.map(|_| backup)
+    }
 }
 
 fn front_matter_re() -> &'static Regex {

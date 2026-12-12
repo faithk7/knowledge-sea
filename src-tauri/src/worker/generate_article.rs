@@ -1,4 +1,4 @@
-use super::{domain_err, io_err, prepare_staging, taxonomy_summary, JobContext};
+use super::{domain_err, io_err, prepare_staging, JobContext};
 use crate::content::frontmatter::{split_model_frontmatter, strip_markdown_fence};
 use crate::content::load::load_content;
 use crate::content::publish::{publish_staged_article, with_content_publish_lock, PublishOptions};
@@ -690,7 +690,7 @@ pub async fn execute(
             Some(Some(&ctx.job.id)),
         )
         .map_err(domain_err)?;
-    let taxonomy = taxonomy_summary(&ctx.root);
+    let taxonomy = ctx.load_for_job()?.taxonomy;
     let staging = prepare_staging(&ctx.root, &ctx.job.id)?;
     let github_topics = fetch_github_repo_topics(&payload.repos, &ctx.cancellation).await;
     let github_topic_line = if github_topics.is_empty() {
