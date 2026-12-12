@@ -17,19 +17,18 @@ pub fn time_ms(value: Option<&str>) -> i64 {
 }
 
 fn effective_time_ms(a: &ArticleMeta) -> i64 {
-    time_ms(Some(&a.published_at)).max(time_ms(a.updated_at.as_deref()))
+    let added = a
+        .source
+        .as_ref()
+        .and_then(|s| s.generated_at.as_deref())
+        .unwrap_or(&a.published_at);
+    time_ms(Some(added)).max(time_ms(a.updated_at.as_deref()))
 }
 
-/// Newest effective update first, then publication time, generation time, and slug.
+/// Most recently added or updated first, using publication for articles without a generation time.
 pub fn by_newest(a: &ArticleMeta, b: &ArticleMeta) -> Ordering {
     effective_time_ms(b)
         .cmp(&effective_time_ms(a))
-        .then_with(|| time_ms(Some(&b.published_at)).cmp(&time_ms(Some(&a.published_at))))
-        .then_with(|| {
-            let ag = a.source.as_ref().and_then(|s| s.generated_at.as_deref());
-            let bg = b.source.as_ref().and_then(|s| s.generated_at.as_deref());
-            time_ms(bg).cmp(&time_ms(ag))
-        })
         .then_with(|| a.slug.cmp(&b.slug))
 }
 

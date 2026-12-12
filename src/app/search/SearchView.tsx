@@ -7,7 +7,6 @@ import { ArticleCard } from "../../components/ArticleCard";
 import { ARTICLE_DELETED_EVENT } from "../../components/DeleteArticleButton";
 import { SearchForm } from "../../components/SearchForm";
 import type { ArticleMeta } from "../../lib/meta";
-import { featured } from "../../lib/recommend";
 import { parseQuery, searchArticles, toSearchString } from "../../lib/search";
 
 type Term = { id: string; label: string };
@@ -18,13 +17,11 @@ export function SearchView({
   topics,
   tags,
   basePath = "/",
-  showFeaturedWhenUnfiltered = false,
 }: {
   index: ArticleMeta[];
   topics: Term[];
   tags: Term[];
   basePath?: string;
-  showFeaturedWhenUnfiltered?: boolean;
 }) {
   const router = useRouter();
   const params = useSearchParams();
@@ -66,10 +63,6 @@ export function SearchView({
     return () => controller.abort();
   }, [params.toString(), useServerSearch, refreshIndex]);
 
-  const picks = showFeaturedWhenUnfiltered && !filtered && page === 1 ? featured(index) : [];
-  const pickedSlugs = new Set(picks.map((article) => article.slug));
-  const restItems = picks.length > 0 ? items.filter((article) => !pickedSlugs.has(article.slug)) : items;
-
   return (
     <>
       <SearchForm
@@ -91,23 +84,6 @@ export function SearchView({
         <p>暂时还没有已发布的文章。</p>
       ) : items.length === 0 ? (
         <p>没有找到符合条件的文章，请减少关键词或取消部分筛选。</p>
-      ) : picks.length > 0 ? (
-        <>
-          <section className="library-section" aria-labelledby="featured">
-            <h2 id="featured">精选</h2>
-            <div className="list">
-              {picks.map((a) => <ArticleCard key={a.slug} article={a} labels={labels} />)}
-            </div>
-          </section>
-          {restItems.length > 0 && (
-            <section className="library-section" aria-labelledby="all-articles">
-              <h2 id="all-articles">全部文章</h2>
-              <div className="list">
-                {restItems.map((a) => <ArticleCard key={a.slug} article={a} labels={labels} />)}
-              </div>
-            </section>
-          )}
-        </>
       ) : (
         <div className="list" aria-busy={useServerSearch && !server}>
           {items.map((a) => <ArticleCard key={a.slug} article={a} labels={labels} />)}

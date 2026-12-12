@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import type { HarnessProfile } from "../../lib/harness/types";
 import type { Job, Topic } from "../../lib/store/types";
 import { QUEUE_UPDATED_EVENT } from "../queue/QueueView";
@@ -35,8 +35,12 @@ function topicSummaryText(topic: Topic): string {
   return "默认源码深度导读（架构图解 + 核心代码片段）";
 }
 
-export function ExploreView({ showTopicPool = false }: { showTopicPool?: boolean }) {
+export function ExploreView({ showTopicPool = false, onSubmitted }: {
+  showTopicPool?: boolean;
+  onSubmitted?: (message: string) => void;
+}) {
   const local = process.env.NEXT_PUBLIC_LOCAL_SERVICE === "1";
+  const hintId = useId();
   const repos = useRef<HTMLTextAreaElement>(null);
   const [profiles, setProfiles] = useState<HarnessProfile[]>([]);
   const [topics, setTopics] = useState<Topic[]>([]);
@@ -68,7 +72,7 @@ export function ExploreView({ showTopicPool = false }: { showTopicPool?: boolean
 
   useEffect(() => {
     if (!local) return;
-    if (repos.current?.closest(".collapsible-explore[open]")) repos.current.focus();
+    if (repos.current?.closest(".collapsible-explore[open], dialog[open]")) repos.current.focus();
     void loadOptions();
     if (!showTopicPool) return;
     void loadTopics();
@@ -101,7 +105,9 @@ export function ExploreView({ showTopicPool = false }: { showTopicPool?: boolean
       }
       form.reset();
       setDuplicateTarget(null);
-      setStatus(enqueue ? "研究任务已提交并加入队列" : "研究主题已保存到待研究列表");
+      const message = enqueue ? "研究任务已提交并加入队列" : "研究主题已保存到待研究列表";
+      if (onSubmitted) onSubmitted(message);
+      else setStatus(message);
       window.dispatchEvent(new Event(QUEUE_UPDATED_EVENT));
       if (showTopicPool) await loadTopics();
     } catch (e) { setError(e instanceof Error ? e.message : "创建失败"); }
@@ -136,8 +142,8 @@ export function ExploreView({ showTopicPool = false }: { showTopicPool?: boolean
         panel.open = false;
         panel.querySelector("summary")?.focus();
       }} onSubmit={(e) => { e.preventDefault(); void submit(e.currentTarget); }}>
-        <label>GitHub 仓库 URL<textarea ref={repos} id="research-repos" name="repos" rows={2} placeholder="https://github.com/owner/repo" aria-describedby="repo-analysis-hint" /></label>
-        <small id="repo-analysis-hint" className="hint">粘贴链接即可按默认要求开始分析。可填多个仓库，每行一个，最多 5 个。</small>
+        <label>GitHub 仓库 URL<textarea ref={repos} name="repos" rows={2} placeholder="https://github.com/owner/repo" aria-describedby={hintId} /></label>
+        <small id={hintId} className="hint">粘贴链接即可按默认要求开始分析。可填多个仓库，每行一个，最多 5 个。</small>
         <details>
           <summary>自定义研究选项</summary>
           <div className="research-options">
@@ -154,7 +160,7 @@ export function ExploreView({ showTopicPool = false }: { showTopicPool?: boolean
       <div role="status" aria-atomic="true">{status}</div>
       {error && <p className="error" role="alert">
         {error}
-        {duplicateTarget && <>{" "}<Link href={duplicateTarget.href}>{duplicateTarget.label}</Link></>}
+        {duplicateTarget && <>{" "}<Link href={duplicateTarget.href} onClick={(e) => e.currentTarget.closest("dialog")?.close()}>{duplicateTarget.label}</Link></>}
       </p>}
       {showTopicPool && (
         <section>

@@ -1,8 +1,9 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname, useRouter } from "next/navigation";
-import { useEffect } from "react";
+import { usePathname } from "next/navigation";
+import { useEffect, useRef, useState } from "react";
+import { ExploreView } from "../app/explore/ExploreView";
 import { HeaderArticleBackButton } from "./ArticleBackButton";
 
 const items = [
@@ -12,26 +13,8 @@ const items = [
 
 export function SiteHeader({ fallbackHref }: { fallbackHref: string }) {
   const pathname = usePathname();
-  const router = useRouter();
   const current = pathname.length > 1 ? pathname.replace(/\/+$/, "") : "/";
   const tagline = current === "/" ? "围绕开源软件与编程 Agent 的精选阅读" : "KS · 开源软件与编程 Agent 精选阅读";
-
-  useEffect(() => {
-    if (process.env.NEXT_PUBLIC_LOCAL_SERVICE !== "1") return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey ||
-          !event.metaKey || event.ctrlKey || event.key.toLowerCase() !== "n") return;
-      event.preventDefault();
-      if (event.repeat) return;
-      const input = document.getElementById("research-repos");
-      const panel = input?.closest<HTMLDetailsElement>(".collapsible-explore");
-      if (!input || !panel) return router.push("/explore/");
-      panel.open = true;
-      input.focus();
-    };
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
-  }, [router]);
 
   return (
     <header className="site">
@@ -48,7 +31,65 @@ export function SiteHeader({ fallbackHref }: { fallbackHref: string }) {
         </span>
       </span>
       <SiteNav current={current} />
+      {process.env.NEXT_PUBLIC_LOCAL_SERVICE === "1" && <QuickCreateDialog />}
     </header>
+  );
+}
+
+function QuickCreateDialog() {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [mounted, setMounted] = useState(false);
+  const [notice, setNotice] = useState("");
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey ||
+          !event.metaKey || event.ctrlKey || event.key.toLowerCase() !== "n") return;
+      event.preventDefault();
+      const panel = dialog.current;
+      if (!panel || event.repeat || panel.open) return;
+      setNotice("");
+      setMounted(true);
+      panel.showModal();
+      panel.querySelector<HTMLTextAreaElement>('textarea[name="repos"]')?.focus();
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  useEffect(() => {
+    if (!notice) return;
+    const timer = setTimeout(() => setNotice(""), 3500);
+    return () => clearTimeout(timer);
+  }, [notice]);
+
+  return (
+    <>
+      <dialog
+        className="quick-create"
+        ref={dialog}
+        aria-labelledby="quick-create-title"
+        onPointerDown={(event) => event.stopPropagation()}
+        onClick={(event) => {
+          if (event.target === event.currentTarget) event.currentTarget.close();
+        }}
+        onKeyDown={(event) => {
+          if (event.key === "Escape") event.stopPropagation();
+        }}
+      >
+        <div className="quick-create-content">
+          <div className="quick-create-heading">
+            <h2 id="quick-create-title">新建研究任务</h2>
+            <button type="button" className="secondary" onClick={() => dialog.current?.close()}>关闭</button>
+          </div>
+          {mounted && <ExploreView onSubmitted={(message) => {
+            dialog.current?.close();
+            setNotice(message);
+          }} />}
+        </div>
+      </dialog>
+      <div className="quick-create-notice" role="status">{notice}</div>
+    </>
   );
 }
 

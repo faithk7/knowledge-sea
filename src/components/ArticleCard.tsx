@@ -59,6 +59,7 @@ export function ArticleCard({ article, labels }: ArticleProps) {
       </h3>
       <p>{article.summary}</p>
       <div className="meta">
+        {article.recommended && <span>精选</span>}
         <time dateTime={article.publishedAt}>{formatDate(article.publishedAt)}</time>
         {article.updatedAt && <time dateTime={article.updatedAt}>更新 {formatDate(article.updatedAt)}</time>}
         <StarButton slug={article.slug} initial={article.starred ?? false} />

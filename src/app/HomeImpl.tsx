@@ -19,7 +19,6 @@ export async function HomePageImpl({ starredSlugs }: { starredSlugs?: Set<string
           topics={taxonomy.topics.filter((t) => usedTopics.has(t.id))}
           tags={taxonomy.tags.filter((t) => usedTags.has(t.id))}
           basePath="/"
-          showFeaturedWhenUnfiltered
         />
       </Suspense>
     </>

@@ -43,7 +43,6 @@ export function HomePage() {
         topics={data.taxonomy.topics.filter((term) => usedTopics.has(term.id))}
         tags={data.taxonomy.tags.filter((term) => usedTags.has(term.id))}
         basePath="/"
-        showFeaturedWhenUnfiltered
       />
     </>
   );

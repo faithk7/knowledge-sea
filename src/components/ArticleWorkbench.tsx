@@ -676,6 +676,7 @@ export function ArticleWorkbench({ slug, html }: { slug: string; html: string })
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (event.target instanceof Element && event.target.closest("dialog[open]")) return;
       event.preventDefault();
       event.stopPropagation();
       if (bubble.mode === "composer") collapseComposer();

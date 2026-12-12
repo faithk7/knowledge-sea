@@ -212,11 +212,15 @@ describe("desktop pages", () => {
     expect(container.querySelector<HTMLInputElement>('input[name="tag"]')?.checked).toBe(true);
   });
 
-  it("renders HomePage with mocked article and taxonomy APIs", async () => {
+  it("ranks additions and updates above older featured articles on the homepage", async () => {
     vi.stubEnv("NEXT_PUBLIC_LOCAL_SERVICE", "0");
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
-      if (url === "/api/articles/") return json({ articles: [meta], redirects: {} });
+      if (url === "/api/articles/") return json({ articles: [
+        meta,
+        { ...meta, slug: "updated", title: "刚更新", recommended: false, updatedAt: "2026-06-01T03:00:00Z" },
+        { ...meta, slug: "added", title: "刚添加", recommended: false, publishedAt: "2025-01-01", source: { generated_at: "2026-06-01T05:00:00Z" } },
+      ], redirects: {} });
       if (url === "/api/taxonomy/") return json(taxonomy);
       return json({ error: "not found" }, 404);
     });
@@ -224,8 +228,8 @@ describe("desktop pages", () => {
 
     const container = await render(<HomePage />);
     expect(container.textContent).toContain("围绕开源软件与");
-    expect(container.textContent).toContain("精选");
-    expect(container.textContent).toContain("桌面文章");
+    expect([...container.querySelectorAll(".card h3")].map((h) => h.textContent)).toEqual(["刚添加", "刚更新", "桌面文章"]);
+    expect(container.querySelector(".card:last-child .meta")?.textContent).toContain("精选");
     expect(document.title).toBe("KS");
   });
 
@@ -544,27 +548,35 @@ describe("desktop queue explore layout", () => {
     expect(readFileSync("src/app/explore/page.tsx", "utf8")).toContain('<details className="collapsible-explore" open>');
   });
 
-  it("opens creation with Cmd+N and restores focus on Escape without losing a draft", async () => {
+  it("opens Cmd+N over the current workflow, keeps drafts and closes on success", async () => {
     vi.stubEnv("NEXT_PUBLIC_LOCAL_SERVICE", "1");
+    window.history.replaceState(null, "", "/queue/?job=job-1");
     vi.stubGlobal("fetch", vi.fn(async () => json({ ...taxonomy, articles: [], profiles: [], jobs: [] })));
     const container = await render(<App />);
     expect(container.querySelector('header nav a[href="/explore/"]')).toBeNull();
-    const shortcut = () => new KeyboardEvent("keydown", { key: "n", metaKey: true, cancelable: true, bubbles: true });
-    const event = shortcut();
-    await act(async () => { document.dispatchEvent(event); await settle(); });
-    expect(event.defaultPrevented).toBe(true);
-    const input = container.querySelector<HTMLTextAreaElement>("#research-repos")!;
-    const panel = container.querySelector<HTMLDetailsElement>(".collapsible-explore")!;
-    expect(panel.open).toBe(true);
+    const inline = container.querySelector<HTMLTextAreaElement>('.collapsible-explore textarea[name="repos"]')!;
+    inline.value = "existing draft";
+    const shortcut = async () => {
+      const event = new KeyboardEvent("keydown", { key: "n", metaKey: true, cancelable: true, bubbles: true });
+      await act(async () => { document.dispatchEvent(event); await settle(); });
+      expect(event.defaultPrevented).toBe(true);
+    };
+    await shortcut();
+    const dialog = container.querySelector<HTMLDialogElement>("dialog.quick-create")!;
+    const input = dialog.querySelector<HTMLTextAreaElement>('textarea[name="repos"]')!;
+    expect(dialog.open).toBe(true);
     expect(document.activeElement).toBe(input);
+    expect(input.getAttribute("aria-describedby")).not.toBe(inline.getAttribute("aria-describedby"));
     input.value = "https://github.com/example/project";
-    await act(async () => { input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
-    expect(panel.open).toBe(false);
-    expect(document.activeElement).toBe(panel.querySelector("summary"));
-    await act(async () => { document.dispatchEvent(shortcut()); });
-    expect(panel.open).toBe(true);
-    expect(document.activeElement).toBe(input);
+    await click(dialog.querySelector(".quick-create-heading button"));
+    expect(dialog.open).toBe(false);
+    await shortcut();
     expect(input.value).toBe("https://github.com/example/project");
+    await click(dialog.querySelector('button[type="submit"]'));
+    expect(dialog.open).toBe(false);
+    expect(container.querySelector(".quick-create-notice")?.textContent).toContain("已提交");
+    expect(inline.value).toBe("existing draft");
+    expect(window.location.pathname + window.location.search).toBe("/queue/?job=job-1");
   });
 
   it("submits once on the first click and shows feedback while refreshing the queue", async () => {
@@ -589,7 +601,7 @@ describe("desktop queue explore layout", () => {
     const callsBeforeSubmit = jobListCalls();
     expect(callsBeforeSubmit).toBeGreaterThan(0);
 
-    const input = container.querySelector<HTMLTextAreaElement>("#research-repos")!;
+    const input = container.querySelector<HTMLTextAreaElement>('textarea[name="repos"]')!;
     const submit = container.querySelector<HTMLButtonElement>('button[type="submit"]')!;
     input.value = "https://github.com/example/project";
     submit.focus();

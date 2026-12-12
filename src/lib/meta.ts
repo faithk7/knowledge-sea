@@ -26,17 +26,14 @@ function timeMs(value: string | null | undefined): number {
 }
 
 function effectiveTimeMs(a: ArticleMeta): number {
-  return Math.max(timeMs(a.publishedAt), timeMs(a.updatedAt));
+  const added = a.source?.generated_at ?? a.publishedAt;
+  return Math.max(timeMs(added), timeMs(a.updatedAt));
 }
 
-/** 最近更新从新到旧；缺失更新时按发布时间，再按生成时间与 slug 稳定排序 */
+/** 最近添加或更新的文章排在前面，时间相同时按 slug 排序。 */
 export function byNewest(a: ArticleMeta, b: ArticleMeta): number {
   const effective = effectiveTimeMs(b) - effectiveTimeMs(a);
   if (effective !== 0) return effective;
-  const published = timeMs(b.publishedAt) - timeMs(a.publishedAt);
-  if (published !== 0) return published;
-  const generated = timeMs(b.source?.generated_at) - timeMs(a.source?.generated_at);
-  if (generated !== 0) return generated;
   return a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0;
 }
 

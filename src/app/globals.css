@@ -2158,15 +2158,47 @@ article pre[data-lang]::before {
   color: var(--muted);
   font-size: .84rem;
 }
-.library-section + .library-section {
-  margin-top: 1.8rem;
+
+html:has(.quick-create[open]) { overflow: hidden; }
+.quick-create {
+  width: min(36rem, calc(100% - 2rem));
+  max-height: 88dvh;
+  padding: 0;
+  margin: auto;
+  color: var(--fg);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: var(--shadow-overlay);
+  overscroll-behavior: contain;
 }
-.library-section h2 {
-  margin: 0 0 .75rem;
-  font-size: 1.05rem;
-  color: var(--muted);
-  font-weight: 650;
+.quick-create::backdrop { background: rgb(9 16 23 / .48); }
+.quick-create-content { padding: 0 clamp(1rem, 4vw, 1.5rem) 1.5rem; }
+.quick-create-heading {
+  position: sticky;
+  top: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 1rem 0 .75rem;
+  background: var(--surface);
+  z-index: 1;
 }
+.quick-create-heading h2 { margin: 0; font-size: 1.3rem; }
+.quick-create-heading button { padding: .3rem .8rem; font-size: .9rem; }
+.quick-create .panel { margin-top: .25rem; }
+.quick-create-notice:not(:empty) {
+  position: absolute;
+  top: calc(100% + .75rem);
+  justify-self: center;
+  padding: .5rem 1rem;
+  color: var(--success-fg);
+  background: var(--success-bg);
+  border-radius: 10px;
+  box-shadow: var(--shadow-card);
+  pointer-events: none;
+}
+.quick-create-notice:empty { position: absolute; }
 
 /* Collapsible Explore section inside combined Queue page */
 .collapsible-explore {
@@ -2230,8 +2262,9 @@ article pre[data-lang]::before {
   margin-top: .75rem;
   color: var(--success-fg);
 }
-.collapsible-explore-body .panel {
-  margin: 1rem 0 0;
+.collapsible-explore-body .panel { margin: 1rem 0 0; }
+.quick-create .panel, .collapsible-explore-body .panel {
+  margin-bottom: 0;
   border: 0;
   padding: 0;
   box-shadow: none;

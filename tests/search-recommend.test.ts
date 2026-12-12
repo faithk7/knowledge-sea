@@ -60,7 +60,7 @@ describe("search", () => {
     expect(r.items.map((x) => x.slug)).toEqual(["same-day-later", "a-iso", "z-date"]);
   });
 
-  it("uses publishedAt to break ties between an update and another article's publication", () => {
+  it("uses generation time for additions even when the model supplies an older publication date", () => {
     const generated = (generated_at: string) => ({ origin: "generated" as const, repos: [], references: [], generated_at });
     const r = searchArticles([
       a("updated-old", {
@@ -73,7 +73,7 @@ describe("search", () => {
         source: generated("2026-06-09T12:00:00.000Z"),
       }),
     ], q(""));
-    expect(r.items.map((x) => x.slug)).toEqual(["published-new", "updated-old"]);
+    expect(r.items.map((x) => x.slug)).toEqual(["updated-old", "published-new"]);
   });
 
   it("breaks same-day ties by source.generated_at and then slug", () => {

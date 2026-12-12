@@ -139,7 +139,7 @@ fn stage_article(root: &Path, slug: &str, body: &str) -> std::path::PathBuf {
 }
 
 #[test]
-fn by_newest_uses_updated_then_publication_then_generated_then_slug() {
+fn by_newest_uses_latest_addition_or_update_with_publication_fallback() {
     use knowledge_sea_lib::content::meta::by_newest;
     let mut items = [
         common::meta("published-new", "2026-06-10T00:00:00.000Z", None),
@@ -171,6 +171,7 @@ fn by_newest_uses_updated_then_publication_then_generated_then_slug() {
     let mut generated_late = generated_early.clone();
     generated_late.slug = "b-late".into();
     generated_late.source.as_mut().unwrap().generated_at = Some("2026-12-07T09:58:09.465Z".into());
+    generated_late.published_at = "2026-12-01T00:00:00.000Z".into();
     let plain = common::meta("a-no-generated", "2026-12-07T00:00:00.000Z", None);
     let mut tied = [generated_early, plain, generated_late];
     tied.sort_by(by_newest);
