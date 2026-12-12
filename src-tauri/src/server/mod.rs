@@ -213,6 +213,24 @@ pub async fn start_server(
     let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, state.port)).await?;
     let addr = listener.local_addr()?;
     let server_shutdown = shutdown.clone();
+    let refresh = state.clone();
+    let stop = shutdown.clone();
+    tokio::spawn(async move {
+        let mut results = String::new();
+        loop {
+            tokio::select! {
+                _ = stop.cancelled() => break,
+                _ = tokio::time::sleep(std::time::Duration::from_secs(2)) => {}
+            }
+            let app = refresh.clone();
+            let previous = results.clone();
+            match tokio::task::spawn_blocking(move || app.refresh_workspace(&previous)).await {
+                Ok(Ok(current)) => results = current,
+                Ok(Err(error)) => tracing::warn!(%error, "刷新本地文章与生成记录失败"),
+                Err(error) => tracing::warn!(%error, "后台刷新任务中断"),
+            }
+        }
+    });
     let task = tokio::spawn(async move {
         let result = axum::serve(listener, router(state))
             .with_graceful_shutdown(async move {

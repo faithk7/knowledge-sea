@@ -293,6 +293,35 @@ async fn repeated_article_reads_hit_the_content_cache() {
 }
 
 #[tokio::test]
+async fn pulled_articles_restore_history_and_search_without_a_request() {
+    let server = spawn_test_server().await;
+    let root = server.root.path();
+    let job = uuid::Uuid::new_v4().to_string();
+    let time = "2026-01-01T00:00:00Z";
+    write_article(root, "pulled", "refreshmarker");
+    write_file(root, "content/results/pulled.json", &json!({
+        "slug":"pulled", "title":"Pulled", "jobId":job, "topicId":uuid::Uuid::new_v4().to_string(),
+        "profileId":"deep-research-default", "topicCreatedAt":time, "createdAt":time, "finishedAt":time
+    }).to_string());
+    tokio::time::timeout(std::time::Duration::from_secs(8), async {
+        while server.state.queue.get_job(&job).unwrap().is_none() {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("background import");
+    assert!(server
+        .state
+        .state
+        .fts_lookup("refreshmarker")
+        .unwrap()
+        .iter()
+        .any(|(_, slug)| slug == "pulled"));
+    assert!(!server.state.sync_search_index().unwrap());
+    server.handle.shutdown().await;
+}
+
+#[tokio::test]
 async fn article_filesystem_changes_invalidate_the_content_cache() {
     let server = spawn_test_server().await;
     let client = reqwest::Client::new();

@@ -98,6 +98,29 @@ fn permanent_failure(
     false
 }
 
+async fn sync_article(ctx: &JobContext) {
+    let node = ["/opt/homebrew/bin/node", "/usr/local/bin/node"]
+        .into_iter()
+        .find(|path| std::path::Path::new(path).is_file())
+        .unwrap_or("node");
+    let output = tokio::process::Command::new(node)
+        .current_dir(&ctx.root)
+        .args(["scripts/sync-article.mjs", &ctx.job.id])
+        .output()
+        .await;
+    match output {
+        Ok(output) if !output.stdout.is_empty() => {
+            let level = if output.status.success() {
+                "info"
+            } else {
+                "warn"
+            };
+            (ctx.on_log)(level, String::from_utf8_lossy(&output.stdout).trim());
+        }
+        _ => (ctx.on_log)("warn", "文章已发布，自动同步失败，请检查 Node.js 和 Git"),
+    }
+}
+
 pub async fn run_job(
     root: PathBuf,
     job: Job,
@@ -212,6 +235,9 @@ pub async fn run_job(
         Ok(result) => match queue.complete_job(&job.id, owner, &result) {
             Ok(true) => {
                 ctx.log("info", "任务完成");
+                if job.job_type == "generate_article" && root.join(".git").exists() {
+                    sync_article(&ctx).await;
+                }
                 true
             }
             _ => {

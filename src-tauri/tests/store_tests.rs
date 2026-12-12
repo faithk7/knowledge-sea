@@ -2,7 +2,7 @@ mod common;
 
 use knowledge_sea_lib::content::blocks::extract_blocks;
 use knowledge_sea_lib::domain::{JobStatus, NoteKind, NoteStatus, ReplyAuthor, TopicStatus};
-use knowledge_sea_lib::store::db::{lock_db, open_database, SharedDb};
+use knowledge_sea_lib::store::db::{lock_db, open_database, open_root_database, SharedDb};
 use knowledge_sea_lib::store::queue::{backoff_ms, QueueStore};
 use knowledge_sea_lib::store::search::{search_server, SearchQuery};
 use knowledge_sea_lib::store::state::{fts_match_query, normalize_for_fts, StateStore};
@@ -12,6 +12,39 @@ use std::path::Path;
 fn stores() -> (SharedDb, StateStore, QueueStore) {
     let db = open_database(":memory:").expect("memory db");
     (db.clone(), StateStore::new(db.clone()), QueueStore::new(db))
+}
+
+#[test]
+fn pulled_results_restore_completed_history_once() {
+    let root = common::setup_root();
+    let topic = uuid::Uuid::new_v4().to_string();
+    let job = uuid::Uuid::new_v4().to_string();
+    let time = "2026-01-01T00:00:00Z";
+    let result = json!({
+        "slug": "existing", "title": "Result", "topicId": topic, "jobId": job,
+        "profileId": "deep-research-default", "createdAt": time,
+        "topicCreatedAt": time, "startedAt": time, "finishedAt": time
+    });
+    common::write_file(
+        root.path(),
+        "content/results/existing.json",
+        &result.to_string(),
+    );
+    for _ in 0..2 {
+        let db = open_root_database(root.path()).unwrap();
+        let state = StateStore::new(db.clone());
+        let queue = QueueStore::new(db);
+        let restored = state.get_topic(&topic).unwrap().unwrap();
+        assert_eq!(restored.status, TopicStatus::Done);
+        assert_eq!(restored.prompt, "");
+        assert_eq!(restored.result_slug.as_deref(), Some("existing"));
+        assert_eq!(queue.list_jobs(None).unwrap().len(), 1);
+        assert_eq!(
+            queue.get_job(&job).unwrap().unwrap().status,
+            JobStatus::Done
+        );
+        assert!(queue.claim_next_job("test", None).unwrap().is_none());
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

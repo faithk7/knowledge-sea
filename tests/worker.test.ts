@@ -1,4 +1,5 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync, copyFileSync, existsSync, readdirSync, readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync, copyFileSync, existsSync, readdirSync, readFileSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -184,6 +185,102 @@ async function waitFor(condition: () => boolean, timeoutMs = 3000): Promise<void
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
 }
+
+describe("article sync", () => {
+  function setupSync() {
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: "pipe" }).trim();
+    git("init", "-b", "main");
+    git("config", "user.name", "Worker");
+    git("config", "user.email", "worker@example.test");
+    git("add", "content");
+    git("commit", "-m", "base");
+    git("init", "--bare", "-b", "main", "remote.git");
+    git("remote", "add", "origin", join(root, "remote.git"));
+    git("push", "-u", "origin", "main");
+    symlinkSync(join(originalRoot, "scripts"), "scripts", "dir");
+    const db = database.openDatabase(join(root, ".data/knowledge-sea.db"));
+    vi.spyOn(database, "getDb").mockReturnValue(db);
+    return { git, db, state: new StateStore(db), queue: new QueueStore(db) };
+  }
+
+  it("pushes only completed results to main and restores history without private state", async () => {
+    const { git, db, state, queue } = setupSync();
+    mockGenerateTags = ["iframe-sandbox"];
+    file("private.txt", "private staged edit");
+    git("add", "private.txt");
+    file("content/taxonomy.yml", readFileSync("content/taxonomy.yml", "utf8") + "  - {id: local-only, label: private}\n");
+    const { topic, job } = await (await submitTopic({ repos: ["github.com/org/repo"] })).json();
+    queue.appendLog(job.id, "info", "private log");
+    state.createNote({ slug: "existing", kind: "note", body: "private note" });
+    expect(await runJob(queue.claimNext("worker")!, queue, state)).toBe(true);
+    expect(queue.listLogs(job.id).at(-1)?.message).toContain("已同步至 origin/main");
+    expect(git("--git-dir=remote.git", "rev-parse", "main")).toBe(git("rev-parse", "HEAD"));
+    const slug = "generated-by-worker";
+    const metadata = `content/results/${slug}.json`;
+    expect(git("diff", "--name-only", "HEAD^", "HEAD").split("\n")).toEqual([
+      `content/articles/${slug}/index.md`, metadata, "content/taxonomy.yml",
+    ]);
+    expect(git("show", "HEAD:content/taxonomy.yml")).not.toContain("local-only");
+    expect(git("show", "HEAD:content/taxonomy.yml")).toContain("iframe-sandbox");
+    expect(readFileSync("content/taxonomy.yml", "utf8")).toContain("local-only");
+    expect(git("diff", "--cached", "--name-only")).toBe("private.txt");
+    const snapshot = git("show", "HEAD:" + metadata);
+    expect(snapshot).not.toMatch(/prompt|private|payload|repos|Mermaid/i);
+    const other = stores();
+    database.importResults(other.state.db, root);
+    database.importResults(other.state.db, root);
+    expect(other.state.listTopics()).toMatchObject([{ id: topic.id, prompt: "", status: "done", resultSlug: slug }]);
+    expect(other.queue.getJob(job.id)).toMatchObject({ status: "done", resultJson: queue.getJob(job.id)?.resultJson });
+    expect(other.queue.listLogs(job.id)).toEqual([]);
+    expect(other.state.listNotes()).toEqual([]);
+    expect(other.queue.claimNext("other")).toBeNull();
+    database.importResults(db, root);
+    expect(state.getTopic(topic.id)?.prompt).toBe(topic.prompt);
+    db.close();
+  }, 15000);
+
+  it.each(["branch", "ahead", "offline"])("keeps results local when %s", async (scenario) => {
+    const { git, db, state, queue } = setupSync();
+    const base = git("rev-parse", "HEAD");
+    if (scenario === "branch") git("switch", "-c", "feature");
+    if (scenario === "ahead") git("commit", "--allow-empty", "-m", "local only");
+    if (scenario === "offline") git("remote", "set-url", "origin", join(root, "missing.git"));
+    const before = git("rev-parse", "HEAD");
+    const { job } = await (await submitTopic({ repos: ["github.com/org/repo"] })).json();
+    expect(await runJob(queue.claimNext("worker")!, queue, state)).toBe(true);
+    expect(queue.getJob(job.id)?.status).toBe("done");
+    expect(queue.listLogs(job.id).at(-1)?.level).toBe("warn");
+    expect(existsSync("content/articles/generated-by-worker/index.md")).toBe(true);
+    expect(git("--git-dir=remote.git", "rev-parse", "main")).toBe(base);
+    expect(git("rev-parse", scenario === "offline" ? "HEAD^" : "HEAD")).toBe(before);
+    db.close();
+  }, 15000);
+
+  it("refreshes pulled results and same-slug edits while idle, skipping unchanged files", async () => {
+    const { db, state, queue } = setupSync();
+    const writes = vi.spyOn(StateStore.prototype, "syncSearchIndex");
+    const worker = createWorkerLoop({ intervalMs: 30 });
+    try {
+      await waitFor(() => writes.mock.calls.length === 1);
+      const now = new Date().toISOString();
+      const jobId = crypto.randomUUID();
+      file("content/results/existing.json", JSON.stringify({
+        jobId, topicId: crypto.randomUUID(), title: "已完成", slug: "existing",
+        profileId: "deep-research-default", createdAt: now, topicCreatedAt: now, finishedAt: now,
+      }));
+      await waitFor(() => queue.getJob(jobId)?.status === "done");
+      expect(writes).toHaveBeenCalledTimes(1);
+      const path = "content/articles/existing/index.md";
+      file(path, readFileSync(path, "utf8") + "\n\nrefreshmarker\n");
+      await waitFor(() => state.ftsLookup("refreshmarker").some(hit => hit.entityId === "existing"));
+      await new Promise(resolve => setTimeout(resolve, 100));
+      expect(writes).toHaveBeenCalledTimes(2);
+    } finally {
+      await worker.stop();
+      db.close();
+    }
+  });
+});
 
 describe("worker handlers", () => {
   it("answers a question, writes the assistant reply back and marks the note answered", async () => {

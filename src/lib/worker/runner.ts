@@ -1,11 +1,42 @@
-import { readdirSync, rmSync } from "node:fs";
+import { execFile } from "node:child_process";
+import { existsSync, readdirSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { promisify } from "node:util";
+import { importResults } from "../db";
 import { getProfile } from "../harness/profiles";
+import { ArticleStore } from "../store/articles";
+import { withContentPublishLock } from "../store/publish";
 import { QueueStore } from "../store/queue";
 import { StateStore } from "../store/state";
 import type { Job } from "../store/types";
 import { handlers } from "./handlers";
 
+function fileStamp(path: string): string {
+  const stat = statSync(path, { throwIfNoEntry: false });
+  return `${path}:${stat?.mtimeMs}:${stat?.size}`;
+}
+
+function workspaceRefresh(state: StateStore) {
+  let indexed = "";
+  let imported = "";
+  return () => withContentPublishLock(async () => {
+    const articles = readdirSync("content/articles").sort()
+      .filter(name => !name.startsWith("."))
+      .map(name => fileStamp(join("content/articles", name, "index.md")));
+    const content = [fileStamp("content/taxonomy.yml"), fileStamp("content/redirects.yml"), ...articles].join("|");
+    const results = existsSync("content/results") ? readdirSync("content/results").sort()
+      .filter(name => name.endsWith(".json"))
+      .map(name => fileStamp(join("content/results", name))).join("|") : "";
+    if (indexed !== content || imported !== results) {
+      importResults(state.db, process.cwd());
+      imported = results;
+    }
+    if (indexed !== content) {
+      state.syncSearchIndex(await new ArticleStore().listArticles());
+      indexed = content;
+    }
+  });
+}
 
 function cleanOrphanStaging(queue: QueueStore, activeIds: ReadonlySet<string> = new Set()): void {
   const active = queue.activeJobIds();
@@ -87,7 +118,6 @@ export async function runJob(job: Job, queue = new QueueStore(), state = new Sta
       return false;
     }
     log("info", "任务完成");
-    return true;
   } catch (error) {
     const message = (error as Error).message;
     if (cancelled) {
@@ -108,6 +138,16 @@ export async function runJob(job: Job, queue = new QueueStore(), state = new Sta
     clearInterval(heartbeat);
     clearTimeout(timeout);
   }
+
+  if (job.type === "generate_article" && existsSync(".git")) {
+    try {
+      const { stdout } = await promisify(execFile)(process.execPath, ["scripts/sync-article.mjs", job.id]);
+      log("info", stdout.trim());
+    } catch (error) {
+      log("warn", (error as { stdout?: string }).stdout?.trim() || "文章已发布，自动同步失败，请检查 Node.js 和 Git");
+    }
+  }
+  return true;
 }
 
 function syncTerminalSideEffects(state: StateStore, job: Job, recovered: Job | null): void {
@@ -126,6 +166,8 @@ export function createWorkerLoop(options: { owner?: string; intervalMs?: number;
   const concurrency = normalizedConcurrency(options.concurrency);
   const queue = new QueueStore();
   const state = new StateStore();
+  const refresh = existsSync(".git") ? workspaceRefresh(state) : undefined;
+  let refreshing: Promise<void> | undefined;
   const active = new Map<string, Promise<boolean>>();
   let stopped = false;
   const intervalMs = options.intervalMs ?? 2000;
@@ -154,6 +196,9 @@ export function createWorkerLoop(options: { owner?: string; intervalMs?: number;
 
   const maintenance = (): void => {
     if (stopped) return;
+    if (refresh && !refreshing) {
+      refreshing = refresh().catch(console.error).finally(() => { refreshing = undefined; });
+    }
     try {
       queue.recoverStaleJobs(
         Date.now(),
@@ -168,12 +213,12 @@ export function createWorkerLoop(options: { owner?: string; intervalMs?: number;
   };
 
   const timer = setInterval(maintenance, intervalMs);
-  refill();
+  maintenance();
   return {
     async stop() {
       stopped = true;
       clearInterval(timer);
-      await Promise.all([...active.values()]);
+      await Promise.all([...active.values(), refreshing]);
     },
     owner,
     concurrency,

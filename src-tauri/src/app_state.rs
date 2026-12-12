@@ -55,9 +55,9 @@ fn file_stamp(path: &Path, out: &mut String) {
     .expect("writing to String cannot fail");
 }
 
-fn append_asset_stamps(assets_dir: &Path, out: &mut String) {
+fn append_file_stamps(dir: &Path, out: &mut String) {
     let mut files = Vec::new();
-    let mut stack = vec![assets_dir.to_path_buf()];
+    let mut stack = vec![dir.to_path_buf()];
     while let Some(dir) = stack.pop() {
         let Ok(entries) = fs::read_dir(dir) else {
             continue;
@@ -73,7 +73,7 @@ fn append_asset_stamps(assets_dir: &Path, out: &mut String) {
     }
     files.sort();
     for file in files {
-        write!(out, "asset:{:?}:", file).expect("writing to String cannot fail");
+        write!(out, "file:{:?}:", file).expect("writing to String cannot fail");
         file_stamp(&file, out);
     }
 }
@@ -100,7 +100,7 @@ fn content_fingerprint(root: &Path) -> String {
         write!(out, "article-dir:{name:?}:").expect("writing to String cannot fail");
         if entry.file_type().is_ok_and(|file_type| file_type.is_dir()) {
             file_stamp(&dir.join("index.md"), &mut out);
-            append_asset_stamps(&dir.join("assets"), &mut out);
+            append_file_stamps(&dir.join("assets"), &mut out);
         } else {
             file_stamp(&dir, &mut out);
         }
@@ -257,6 +257,15 @@ impl AppState {
     pub fn sync_search_index(&self) -> DomainResult<bool> {
         let (content, fingerprint) = self.load_content_with_fingerprint()?;
         self.ensure_search_index_synced(&content.articles, &fingerprint)
+    }
+
+    pub(crate) fn refresh_workspace(&self, previous_results: &str) -> DomainResult<String> {
+        let mut results = String::new();
+        append_file_stamps(&self.workspace_root.join("content/results"), &mut results);
+        if self.sync_search_index()? || results != previous_results {
+            crate::store::db::import_results(&self.state.db, &self.workspace_root)?;
+        }
+        Ok(results)
     }
 
     // shortcut: search filtering duplicates store::search to reuse cached content, refactor store::search to accept Content and delete this copy.

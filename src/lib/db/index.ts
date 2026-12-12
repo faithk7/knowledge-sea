@@ -43,7 +43,29 @@ export function openDatabase(path = defaultDatabasePath, migrationsDir = default
   db.exec("PRAGMA busy_timeout = 5000;");
   db.exec("PRAGMA foreign_keys = ON;");
   migrate(db, migrationsDir);
+  if (path === defaultDatabasePath) importResults(db, process.cwd());
   return db;
+}
+
+export function importResults(db: DatabaseSync, root: string): void {
+  const dir = join(root, "content", "results");
+  if (!existsSync(dir)) return;
+  const sql = readFileSync(join(defaultMigrationsDir, "..", "import-result.sql"), "utf8");
+  const statements = sql.split(";").filter(s => s.trim()).map(s => db.prepare(s));
+  db.exec("BEGIN");
+  try {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (!entry.isFile() || !/^[a-z0-9-]+\.json$/.test(entry.name)) continue;
+      const slug = entry.name.slice(0, -5);
+      if (!existsSync(join(root, "content", "articles", slug, "index.md"))) continue;
+      const data = readFileSync(join(dir, entry.name), "utf8");
+      for (const statement of statements) statement.run(data, slug);
+    }
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
 }
 
 const globalDb = globalThis as typeof globalThis & { __knowledgeSeaDb?: DatabaseSync };

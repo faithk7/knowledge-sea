@@ -65,7 +65,45 @@ pub fn open_database(path: impl AsRef<Path>) -> DomainResult<SharedDb> {
 }
 
 pub fn open_root_database(root: impl AsRef<Path>) -> DomainResult<SharedDb> {
-    open_database(root.as_ref().join(".data").join("knowledge-sea.db"))
+    let root = root.as_ref();
+    let db = open_database(database_path(root))?;
+    import_results(&db, root)?;
+    Ok(db)
+}
+
+pub fn import_results(db: &SharedDb, root: &Path) -> DomainResult<()> {
+    let dir = root.join("content/results");
+    if dir.is_dir() {
+        let mut conn = lock_db(db)?;
+        let tx = conn.transaction()?;
+        let sql = include_str!("../../../src/lib/db/import-result.sql");
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(slug) = name.to_str().and_then(|name| name.strip_suffix(".json")) else {
+                continue;
+            };
+            if !entry.file_type()?.is_file()
+                || !slug
+                    .bytes()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+                || !root
+                    .join("content/articles")
+                    .join(slug)
+                    .join("index.md")
+                    .is_file()
+            {
+                continue;
+            }
+            let data = fs::read_to_string(entry.path())?;
+            for statement in sql.split(';').filter(|s| !s.trim().is_empty()) {
+                tx.prepare_cached(statement)?
+                    .execute([data.as_str(), slug])?;
+            }
+        }
+        tx.commit()?;
+    }
+    Ok(())
 }
 
 pub fn database_path(root: impl AsRef<Path>) -> PathBuf {
