@@ -34,7 +34,7 @@ description: 为 Knowledge Sea 技术文章按任务复杂度动态选择单代�
 - 只写纯 JavaScript：不使用 TypeScript 标注，不写 `export const meta`，脚本体内禁止文件系统、网络、计时器或 Node.js API；实际研究全部交给 `agent()`。
 - 必须前台执行；不要尝试 `run_in_background`。脚本末尾用 `return { ... }` 返回普通 JSON 值。
 - `meta` 是数据而非代码：`name` 用短 kebab-case，`description` 用一句中文；`phases` 只写真实会用到的阶段。`phase("...")` 标题与 `agent(..., { label })` 都用简短中文，方便队列日志阅读。
-- 遵守单次任务上限：并发子代理不超过 3 个，总子代理不超过 8 个。通常 `parallel([...])` 启动 2–4 个研究角色，再做一次简短综合或批评即可。
+- 遵守单次任务上限：并发子代理不超过 3 个，总子代理不超过 9 个。通常 `parallel([...])` 启动 2–4 个研究角色，再做一次简短综合或批评即可。
 - `agent(prompt, opts)` 的 prompt 必须自包含：说明仓库/问题、要核验的证据、禁止事项与返回格式。`opts.schema` 只使用对象根 JSON Schema 的受支持子集（`type/properties/required/additionalProperties/items/enum/const/oneOf`）。
 - 单个子代理失败时先利用 `parallel()` 返回的 `null` 做降级综合；不要为了单个失败重试整轮团队。
 

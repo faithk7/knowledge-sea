@@ -509,6 +509,12 @@ describe("desktop instant navigation cache", () => {
 });
 
 describe("desktop queue explore layout", () => {
+  async function pressEnter(target: HTMLElement, options: KeyboardEventInit = {}) {
+    const event = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...options });
+    await act(async () => { target.dispatchEvent(event); await settle(2); });
+    return event.defaultPrevented;
+  }
+
   it("renders collapsible explore before the queue and hides the topic pool by default", async () => {
     vi.stubEnv("NEXT_PUBLIC_LOCAL_SERVICE", "1");
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
@@ -548,7 +554,7 @@ describe("desktop queue explore layout", () => {
     expect(readFileSync("src/app/explore/page.tsx", "utf8")).toContain('<details className="collapsible-explore" open>');
   });
 
-  it("opens Cmd+N over the current workflow, keeps drafts and closes on success", async () => {
+  it("opens with Cmd+N, keeps drafts and submits only the dialog with Cmd+Enter", async () => {
     vi.stubEnv("NEXT_PUBLIC_LOCAL_SERVICE", "1");
     window.history.replaceState(null, "", "/queue/?job=job-1");
     vi.stubGlobal("fetch", vi.fn(async () => json({ ...taxonomy, articles: [], profiles: [], jobs: [] })));
@@ -572,11 +578,33 @@ describe("desktop queue explore layout", () => {
     expect(dialog.open).toBe(false);
     await shortcut();
     expect(input.value).toBe("https://github.com/example/project");
-    await click(dialog.querySelector('button[type="submit"]'));
+    expect(dialog.querySelector('button[type="submit"]')?.getAttribute("aria-keyshortcuts")).toBe("Meta+Enter");
+    expect(await pressEnter(input, { metaKey: true })).toBe(true);
     expect(dialog.open).toBe(false);
     expect(container.querySelector(".quick-create-notice")?.textContent).toContain("已提交");
     expect(inline.value).toBe("existing draft");
     expect(window.location.pathname + window.location.search).toBe("/queue/?job=job-1");
+  });
+
+  it("respects the inline save preference and ignores plain Enter, composition and key repeats", async () => {
+    vi.stubEnv("NEXT_PUBLIC_LOCAL_SERVICE", "1");
+    const posts: unknown[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === "/api/topics/" && init?.method === "POST") posts.push(JSON.parse(String(init.body)));
+      return json({ ...taxonomy, articles: [], profiles: [], jobs: [] });
+    }));
+    const container = await render(<QueuePage defaultExploreOpen />);
+    const prompt = container.querySelector<HTMLTextAreaElement>('textarea[name="prompt"]')!;
+    prompt.closest("details")!.open = true;
+    prompt.value = "分析架构";
+    container.querySelector<HTMLInputElement>('input[name="title"]')!.value = "主题";
+    container.querySelector<HTMLInputElement>('input[name="enqueue"]')!.checked = false;
+    expect(await pressEnter(prompt)).toBe(false);
+    expect(await pressEnter(prompt, { metaKey: true, isComposing: true })).toBe(false);
+    await pressEnter(prompt, { metaKey: true, repeat: true });
+    expect(posts).toHaveLength(0);
+    expect(await pressEnter(prompt, { metaKey: true })).toBe(true);
+    expect(posts).toMatchObject([{ title: "主题", prompt: "分析架构", enqueue: false }]);
   });
 
   it("submits once on the first click and shows feedback while refreshing the queue", async () => {
@@ -610,6 +638,7 @@ describe("desktop queue explore layout", () => {
     expect(submit.getAttribute("aria-disabled")).toBe("true");
     expect(document.activeElement).toBe(submit);
     await click(submit);
+    await pressEnter(input, { metaKey: true });
     const posts = fetchMock.mock.calls.filter(([input]) => input === "/api/topics/");
     expect(posts).toHaveLength(1);
     expect(JSON.parse(String(posts[0]![1]?.body))).toMatchObject({

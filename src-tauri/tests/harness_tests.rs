@@ -121,7 +121,7 @@ fn dsh_patch_yaml_matches_generate_rewrite_and_answer_modes() {
             .find(|e| e.get("id") == Some(&json!("workflow-ptc")))
             .expect("workflow-ptc entry");
         assert_eq!(workflow_ptc["config"]["maxConcurrentAgents"], json!(3));
-        assert_eq!(workflow_ptc["config"]["maxTotalAgents"], json!(8));
+        assert_eq!(workflow_ptc["config"]["maxTotalAgents"], json!(9));
         let workflow = entries
             .iter()
             .find(|e| e.get("id") == Some(&json!("tool-workflow")))
@@ -438,6 +438,9 @@ fn article_prompt_contains_visualization_and_code_requirements() {
     let taxonomy = knowledge_sea_lib::domain::Taxonomy::default();
     let article = knowledge_sea_lib::harness::prompts::article_system_prompt(&taxonomy);
     assert!(article.contains("Mermaid"));
+    assert!(article.contains("为表中每个核心组件写一个小节"));
+    assert!(article.contains("该组件的 Mermaid 图和 1–2 段已核验的源码片段"));
+    assert!(article.contains("把复现思路融入每个组件和关键机制的讲解，不单列复刻章节"));
     assert!(article.contains("单张图节点 ≤ 8 个"));
     assert!(article.contains("优先 `flowchart TD`（纵向）"));
     assert!(article.contains("节点文案 ≤ 12 个汉字"));

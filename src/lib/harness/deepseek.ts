@@ -143,7 +143,7 @@ export function buildDshPatchYaml(
         config: { includeDefaultRoots: false, customSkillDirs: [join(process.cwd(), "config", "dsh-skills")] },
       },
       { id: "subagent", config: { maxDepth: 1, maxActiveSubagents: 3 } },
-      { id: "workflow-ptc", config: { maxConcurrentAgents: 3, maxTotalAgents: 8 } },
+      { id: "workflow-ptc", config: { maxConcurrentAgents: 3, maxTotalAgents: 9 } },
       { id: "tool-workflow", config: { enableRunInBackground: false } },
     );
   } else if (jobType === "answer_question") {

@@ -135,7 +135,13 @@ export function ExploreView({ showTopicPool = false, onSubmitted }: {
   return (
     <>
       <form className="panel" aria-label="新建研究任务" onInput={() => setStatus("")} onKeyDown={(event) => {
-        if (event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing) return;
+        if (event.defaultPrevented || event.nativeEvent.isComposing) return;
+        if (event.key === "Enter" && event.metaKey && !event.altKey && !event.ctrlKey && !event.shiftKey) {
+          event.preventDefault();
+          if (!event.repeat && !busy) event.currentTarget.requestSubmit();
+          return;
+        }
+        if (event.key !== "Escape") return;
         const panel = (event.target as HTMLElement).closest<HTMLDetailsElement>("details[open]");
         if (!panel) return;
         event.preventDefault();
@@ -155,7 +161,9 @@ export function ExploreView({ showTopicPool = false, onSubmitted }: {
             <label className="check"><input type="checkbox" name="enqueue" defaultChecked />立即加入生成队列（不选则保存到待研究列表）</label>
           </div>
         </details>
-        <button type="submit" aria-disabled={busy} aria-busy={busy}>{busy ? "提交中…" : "提交研究任务"}</button>
+        <button type="submit" aria-keyshortcuts="Meta+Enter" aria-disabled={busy} aria-busy={busy}>
+          {busy ? "提交中…" : <>提交研究任务 <span aria-hidden="true">⌘↵</span></>}
+        </button>
       </form>
       <div role="status" aria-atomic="true">{status}</div>
       {error && <p className="error" role="alert">

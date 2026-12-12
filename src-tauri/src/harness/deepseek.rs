@@ -346,7 +346,7 @@ pub fn build_dsh_patch_yaml(
     if matches!(job_type, Some("generate_article" | "rewrite_article")) {
         entries.push(json!({"id":"skill-filesystem","config":{"includeDefaultRoots":false,"customSkillDirs":[workspace_root.join("config/dsh-skills").to_string_lossy()]}}));
         entries.push(json!({"id":"subagent","config":{"maxDepth":1,"maxActiveSubagents":3}}));
-        entries.push(json!({"id":"workflow-ptc","config":{"maxConcurrentAgents":3,"maxTotalAgents":8}}));
+        entries.push(json!({"id":"workflow-ptc","config":{"maxConcurrentAgents":3,"maxTotalAgents":9}}));
         entries.push(json!({"id":"tool-workflow","config":{"enableRunInBackground":false}}));
     } else if job_type == Some("answer_question") {
         entries.push(json!({"id":"tool-workflow","disabled":true}));
