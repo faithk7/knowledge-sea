@@ -1,15 +1,12 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { ArticleCard } from "../../../components/ArticleCard";
+import { ArticleCard, ArticleHeader } from "../../../components/ArticleCard";
 import { ArticleToc } from "../../../components/ArticleToc";
-import { formatDate } from "../../../lib/format";
 import { toMeta } from "../../../lib/meta";
 import { relatedTo } from "../../../lib/recommend";
 import { getSite, labelMap } from "../../../lib/site";
 import { ArticleWorkbench } from "../../../components/ArticleWorkbench";
-import { StarButton } from "../../../components/StarButton";
-import { DeleteArticleButton } from "../../../components/DeleteArticleButton";
 
 
 export type ArticleParams = { params: Promise<{ slug: string }> };
@@ -48,42 +45,13 @@ export async function ArticlePageImpl({ params, starredSlugs }: ArticleParams & 
   const article = articles.find((a) => a.slug === slug);
   if (!article) notFound();
 
-  const labels = labelMap([taxonomy.topics, taxonomy.tags]);
+  const labels = labelMap([taxonomy.tags]);
   const related = relatedTo(article, articles.map(toMeta));
 
   return (
     <>
       <article className={article.headings.length ? "article-with-toc" : undefined} lang={article.language === "zh" ? "zh-CN" : "en"}>
-        <header>
-          <h1>{article.title}</h1>
-          <p className="summary">{article.summary}</p>
-          <p className="meta">
-            <time dateTime={article.publishedAt}>发布于 {formatDate(article.publishedAt)}</time>
-            {article.updatedAt && (
-              <>
-                {" · "}
-                <time dateTime={article.updatedAt}>更新于 {formatDate(article.updatedAt)}</time>
-              </>
-            )}
-          </p>
-          <p className="meta">
-            来源：{article.source?.origin === "generated" ? `AI 生成（${article.source.profile ?? "未知 Profile"}）` : "手动编写"}
-            {article.source?.repos?.length ? <> · 仓库：{article.source.repos.map((repo) => <a key={repo} href={repo}>{repo.replace(/^https?:\/\//, "")}</a>)}</> : null}
-            {article.source?.references?.length ? <> · 参考来源 {article.source.references.length} 个</> : null}
-            {" · "}<StarButton slug={article.slug} initial={starredSlugs?.has(article.slug) ?? false} />
-            {" · "}<DeleteArticleButton slug={article.slug} title={article.title} redirectTo="/search/" />
-          </p>
-          <ul className="chips" aria-label="主题与标签">
-            {[
-              ...article.topics.map((id) => ["topic", id] as const),
-              ...article.tags.map((id) => ["tag", id] as const),
-            ].map(([param, id]) => (
-              <li key={`${param}:${id}`}>
-                <Link href={`/search/?${param}=${encodeURIComponent(id)}`}>{labels[id] ?? id}</Link>
-              </li>
-            ))}
-          </ul>
-        </header>
+        <ArticleHeader article={{ ...article, starred: starredSlugs?.has(article.slug) }} labels={labels} basePath="/search/" />
         {article.headings.length > 0 && (
           <ArticleToc headings={article.headings} language={article.language} />
         )}

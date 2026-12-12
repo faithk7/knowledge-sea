@@ -21,6 +21,7 @@ export async function SearchPageImpl() {
       <Suspense fallback={<p>加载中…</p>}>
         <SearchView
           index={index}
+          basePath="/search/"
           topics={taxonomy.topics.filter((t) => usedTopics.has(t.id))}
           tags={taxonomy.tags.filter((t) => usedTags.has(t.id))}
         />

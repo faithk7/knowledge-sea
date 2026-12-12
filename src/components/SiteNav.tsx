@@ -2,16 +2,38 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { HeaderArticleBackButton } from "./ArticleBackButton";
 
 const items = [
   { href: "/", label: "首页" },
   { href: "/queue/", label: "队列" },
 ];
 
-export function SiteNav() {
+export function SiteHeader({ fallbackHref }: { fallbackHref: string }) {
   const pathname = usePathname();
   const current = pathname.length > 1 ? pathname.replace(/\/+$/, "") : "/";
+  const tagline = current === "/" ? "围绕开源软件与编程 Agent 的精选阅读" : "KS · 开源软件与编程 Agent 精选阅读";
 
+  return (
+    <header className="site">
+      <div className="header-brand">
+        <Link href="/" className="brand" aria-describedby="brand-tagline">KS</Link>
+        <HeaderArticleBackButton fallbackHref={fallbackHref} />
+      </div>
+      <span className="brand-tagline" id="brand-tagline" role="tooltip">
+        <span className="sr-only">{tagline}</span>
+        <span aria-hidden="true">
+          {Array.from(tagline, (letter, i) => (
+            <span key={i} style={{ animationDelay: `${65 + i * 38}ms` }}>{letter}</span>
+          ))}
+        </span>
+      </span>
+      <SiteNav current={current} />
+    </header>
+  );
+}
+
+function SiteNav({ current }: { current: string }) {
   return (
     <nav aria-label="主导航">
       {items.map(({ href, label }) => {

@@ -191,6 +191,27 @@ describe("desktop SPA router compatibility", () => {
 });
 
 describe("desktop pages", () => {
+  it("keeps home filters compact and reveals active tags from a card", async () => {
+    vi.stubEnv("NEXT_PUBLIC_LOCAL_SERVICE", "1");
+    vi.spyOn(window, "scrollTo").mockImplementation(() => {});
+    window.history.replaceState(null, "", "/");
+    const tagged = { ...meta, tags: ["sdk"] };
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input) === "/api/articles/") return json({ articles: [tagged], redirects: {} });
+      if (String(input) === "/api/taxonomy/") return json({ ...taxonomy, tags: [{ id: "sdk", label: "SDK" }] });
+      return json({ items: [tagged], total: 1, page: 1, pageCount: 1 });
+    }));
+    const container = await render(<App />);
+    expect(container.querySelector(".brand")?.getAttribute("aria-describedby")).toBe("brand-tagline");
+    expect(container.querySelector("details.home-filters")?.hasAttribute("open")).toBe(false);
+    expect(container.querySelectorAll(".card .chips a")).toHaveLength(1);
+    expect(container.querySelector('input[name="topic"]')).toBeNull();
+    await click(container.querySelector(".card .chips a"));
+    expect(window.location.search).toBe("?tag=sdk");
+    expect(container.querySelector("details.home-filters")?.hasAttribute("open")).toBe(true);
+    expect(container.querySelector<HTMLInputElement>('input[name="tag"]')?.checked).toBe(true);
+  });
+
   it("renders HomePage with mocked article and taxonomy APIs", async () => {
     vi.stubEnv("NEXT_PUBLIC_LOCAL_SERVICE", "0");
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {

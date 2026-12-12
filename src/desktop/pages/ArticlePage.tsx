@@ -1,11 +1,8 @@
 import Link from "next/link";
 import { useEffect } from "react";
-import { ArticleCard } from "../../components/ArticleCard";
+import { ArticleCard, ArticleHeader } from "../../components/ArticleCard";
 import { ArticleToc } from "../../components/ArticleToc";
 import { ArticleWorkbench } from "../../components/ArticleWorkbench";
-import { DeleteArticleButton } from "../../components/DeleteArticleButton";
-import { StarButton } from "../../components/StarButton";
-import { formatDate } from "../../lib/format";
 import { fetchArticle, fetchTaxonomy, getCached, getCachedMetaBySlug, useApi, type ArticleResponse, type TaxonomyResponse } from "../api";
 import { navigate } from "../router";
 
@@ -40,33 +37,11 @@ export function ArticlePage({ slug }: { slug: string }) {
 
   if (!data && cachedMeta && !error) {
     const previewLabels = Object.fromEntries(
-      [...(cachedTaxonomy?.topics ?? []), ...(cachedTaxonomy?.tags ?? [])].map((term) => [term.id, term.label]),
+      (cachedTaxonomy?.tags ?? []).map((term) => [term.id, term.label]),
     );
     return (
       <article lang={cachedMeta.language === "zh" ? "zh-CN" : "en"}>
-        <header>
-          <h1>{cachedMeta.title}</h1>
-          <p className="summary">{cachedMeta.summary}</p>
-          <p className="meta">
-            <time dateTime={cachedMeta.publishedAt}>发布于 {formatDate(cachedMeta.publishedAt)}</time>
-            {cachedMeta.updatedAt && (
-              <>
-                {" · "}
-                <time dateTime={cachedMeta.updatedAt}>更新于 {formatDate(cachedMeta.updatedAt)}</time>
-              </>
-            )}
-          </p>
-          <ul className="chips" aria-label="主题与标签">
-            {[
-              ...cachedMeta.topics.map((id) => ["topic", id] as const),
-              ...cachedMeta.tags.map((id) => ["tag", id] as const),
-            ].map(([param, id]) => (
-              <li key={`${param}:${id}`}>
-                <Link href={`/?${param}=${encodeURIComponent(id)}`}>{previewLabels[id] ?? id}</Link>
-              </li>
-            ))}
-          </ul>
-        </header>
+        <ArticleHeader article={cachedMeta} labels={previewLabels} loading />
         {loading && (
           <div className="article-body-skeleton" role="status" aria-label="正在加载正文">
             <span className="skeleton-line wide" />
@@ -100,41 +75,12 @@ export function ArticlePage({ slug }: { slug: string }) {
   }
 
   const { article, related, starred } = response;
-  const labels = Object.fromEntries([...data.taxonomy.topics, ...data.taxonomy.tags].map((term) => [term.id, term.label]));
+  const labels = Object.fromEntries(data.taxonomy.tags.map((term) => [term.id, term.label]));
 
   return (
     <>
       <article className={article.headings.length ? "article-with-toc" : undefined} lang={article.language === "zh" ? "zh-CN" : "en"}>
-        <header>
-          <h1>{article.title}</h1>
-          <p className="summary">{article.summary}</p>
-          <p className="meta">
-            <time dateTime={article.publishedAt}>发布于 {formatDate(article.publishedAt)}</time>
-            {article.updatedAt && (
-              <>
-                {" · "}
-                <time dateTime={article.updatedAt}>更新于 {formatDate(article.updatedAt)}</time>
-              </>
-            )}
-          </p>
-          <p className="meta">
-            来源：{article.source?.origin === "generated" ? `AI 生成（${article.source.profile ?? "未知 Profile"}）` : "手动编写"}
-            {article.source?.repos?.length ? <> · 仓库：{article.source.repos.map((repo) => <a key={repo} href={repo} target="_blank" rel="noopener noreferrer">{repo.replace(/^https?:\/\//, "")}</a>)}</> : null}
-            {article.source?.references?.length ? <> · 参考来源 {article.source.references.length} 个</> : null}
-            {" · "}<StarButton slug={article.slug} initial={starred} />
-            {" · "}<DeleteArticleButton slug={article.slug} title={article.title} redirectTo="/" />
-          </p>
-          <ul className="chips" aria-label="主题与标签">
-            {[
-              ...article.topics.map((id) => ["topic", id] as const),
-              ...article.tags.map((id) => ["tag", id] as const),
-            ].map(([param, id]) => (
-              <li key={`${param}:${id}`}>
-                <Link href={`/?${param}=${encodeURIComponent(id)}`}>{labels[id] ?? id}</Link>
-              </li>
-            ))}
-          </ul>
-        </header>
+        <ArticleHeader article={{ ...article, starred }} labels={labels} />
         {article.headings.length > 0 && (
           <ArticleToc headings={article.headings} language={article.language} />
         )}
