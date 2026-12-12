@@ -1,0 +1,11 @@
+{
+  "topicId": "fbd6d7be-4825-4bb8-84a9-29e1bb7e091d",
+  "topicCreatedAt": "2026-12-12T17:57:21.928Z",
+  "slug": "letta-v1-stateful-agent-server-architecture",
+  "jobId": "8183697b-6747-48bf-bb84-c17f48825457",
+  "profileId": "deep-research-default",
+  "createdAt": "2026-12-12T17:57:21.928Z",
+  "startedAt": "2026-12-12T17:57:22.230Z",
+  "finishedAt": "2026-12-12T18:29:21.662Z",
+  "title": "Letta V1 服务端源码导读：有状态 Agent 的记忆、步进与工具边界"
+}
