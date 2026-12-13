@@ -134,14 +134,26 @@ function extractRepoId(input: string): string {
   return trimmed;
 }
 
-function parseJobResult(job: Job | null): Record<string, unknown> | null {
-  if (!job?.resultJson) return null;
+function parseJobJson(json: string | null | undefined): Record<string, unknown> | null {
+  if (!json) return null;
   try {
-    const parsed = JSON.parse(job.resultJson) as unknown;
+    const parsed = JSON.parse(json) as unknown;
     return parsed && typeof parsed === "object" ? parsed as Record<string, unknown> : null;
   } catch {
     return null;
   }
+}
+
+function parseJobResult(job: Job | null): Record<string, unknown> | null {
+  return parseJobJson(job?.resultJson);
+}
+
+function parseJobPayload(job: Job | null): Record<string, unknown> | null {
+  return parseJobJson(job?.payloadJson);
+}
+
+function isHttpUrl(value: unknown): value is string {
+  return typeof value === "string" && /^https?:\/\//i.test(value.trim());
 }
 
 function isTerminal(job: Job | null): boolean {
@@ -199,6 +211,7 @@ export function ExportPublishDrawer({ open, onClose, slug, articleTitle, notes, 
   const [jobLogs, setJobLogs] = useState<JobLog[]>([]);
   const [publishBusy, setPublishBusy] = useState(false);
   const closeRef = useRef<HTMLButtonElement>(null);
+  const syncedKuJobRef = useRef("");
 
   const selectedNotes = useMemo<ExportNote[]>(() => {
     if (!includeNotes) return [];
@@ -334,6 +347,34 @@ export function ExportPublishDrawer({ open, onClose, slug, articleTitle, notes, 
     return () => { cancelled = true; clearTimeout(timer); };
   }, [open, jobId, jobTerminal]);
 
+  useEffect(() => {
+    if (!open || job?.status !== "done" || syncedKuJobRef.current === job.id) return;
+    const result = parseJobResult(job);
+    const remoteId = typeof result?.docId === "string" ? result.docId.trim() : "";
+    if (!remoteId) return;
+    syncedKuJobRef.current = job.id;
+    const remoteUrl = isHttpUrl(result?.docUrl) ? result.docUrl.trim() : null;
+    const now = new Date().toISOString();
+    setSavedTarget((current) => ({
+      slug,
+      target: "baidu-ku",
+      remoteId,
+      remoteUrl: remoteUrl ?? current?.remoteUrl ?? null,
+      repoId: repoId.trim() ? extractRepoId(repoId) : current?.repoId ?? null,
+      parentDocId: parentDocId.trim() ? extractDocId(parentDocId) : current?.parentDocId ?? null,
+      lastJobId: job.id,
+      lastPayloadHash: typeof result?.payloadHash === "string" ? result.payloadHash : current?.lastPayloadHash ?? null,
+      lastVerifiedAt: now,
+      createdAt: current?.createdAt ?? now,
+      updatedAt: now,
+    }));
+    setKuMode("update");
+    setDocInput(remoteUrl ?? remoteId);
+    const payload = parseJobPayload(job);
+    const mode = typeof result?.mode === "string" ? result.mode : typeof payload?.mode === "string" ? payload.mode : "";
+    setPublishMessage(mode === "update" ? "已重新发布到如流知识库" : "已发布到如流知识库");
+  }, [open, job, slug, repoId, parentDocId]);
+
   if (!open) return null;
 
   const toggleNote = (id: string) => {
@@ -415,9 +456,11 @@ export function ExportPublishDrawer({ open, onClose, slug, articleTitle, notes, 
       });
       const nextJobId = data.job?.id ?? data.jobId ?? data.id;
       if (!nextJobId) throw new Error("发布接口没有返回任务 ID");
+      setJobId("");
+      setJob(null);
+      setJobLogs([]);
       setJobId(nextJobId);
       setJob(data.job ?? null);
-      setJobLogs([]);
       setPublishMessage("发布任务已加入队列");
     } catch (error) {
       setPublishError(error instanceof Error ? error.message : "发布任务排队失败");
@@ -447,6 +490,10 @@ export function ExportPublishDrawer({ open, onClose, slug, articleTitle, notes, 
   const verifiedCounts = (jobResult?.verifiedCounts ?? jobResult?.counts ?? jobResult?.verification) as Record<string, unknown> | undefined;
   const fixesApplied = Array.isArray(jobResult?.fixesApplied) ? jobResult.fixesApplied.filter((item): item is string => typeof item === "string" && item.trim().length > 0) : [];
   const docUrl = typeof jobResult?.docUrl === "string" ? jobResult.docUrl : typeof jobResult?.url === "string" ? jobResult.url : savedTarget?.remoteUrl;
+  const docUrlLink = isHttpUrl(docUrl) ? docUrl.trim() : "";
+  const jobPayload = parseJobPayload(job);
+  const completedKuMode = typeof jobResult?.mode === "string" ? jobResult.mode : typeof jobPayload?.mode === "string" ? jobPayload.mode : kuMode;
+  const completedKuLabel = completedKuMode === "update" ? "已重新发布到如流知识库" : "已发布到如流知识库";
   const kuCanAttempt = Boolean(preflight?.canPublish || (hasDiagramHardBlock && preflight?.ok));
 
   return (
@@ -583,7 +630,14 @@ export function ExportPublishDrawer({ open, onClose, slug, articleTitle, notes, 
                     {detectedKu.defaultParentHint ? ` · 默认目录：${detectedKu.defaultParentHint}` : ""}
                   </p>
                 )}
-                {savedTarget && <p className="hint">已保存映射：{savedTarget.remoteUrl || savedTarget.remoteId}{savedTarget.lastVerifiedAt ? ` · 最近验证 ${new Date(savedTarget.lastVerifiedAt).toLocaleString()}` : ""}</p>}
+                {savedTarget && (
+                  <p className="hint">
+                    已发布到如流知识库：
+                    {isHttpUrl(savedTarget.remoteUrl) ? <a href={savedTarget.remoteUrl} target="_blank" rel="noreferrer">{savedTarget.remoteUrl}</a> : (savedTarget.remoteUrl || savedTarget.remoteId)}
+                    {isHttpUrl(savedTarget.remoteUrl) ? <> · <a href={savedTarget.remoteUrl} target="_blank" rel="noreferrer">打开如流文档 ↗</a></> : null}
+                    {savedTarget.lastVerifiedAt ? ` · 最近验证 ${new Date(savedTarget.lastVerifiedAt).toLocaleString()}` : ""}
+                  </p>
+                )}
                 <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(230px, 1fr))", gap: ".75rem", marginTop: ".65rem" }}>
                   {kuMode === "update" ? (
                     <label>Ku 文档 URL 或 docId
@@ -639,7 +693,7 @@ export function ExportPublishDrawer({ open, onClose, slug, articleTitle, notes, 
                         disabled={publishBusy || !kuCanAttempt || (hasDiagramHardBlock && !confirmDiagramOverwrite)}
                         onClick={() => void startPublish()}
                       >
-                        {publishBusy ? "排队中…" : "发布到 Ku"}
+                        {publishBusy ? "排队中…" : kuMode === "update" ? "重新发布到 Ku" : "发布到 Ku"}
                       </button>
                       {!kuCanAttempt && <span className="hint">预检查未满足发布条件</span>}
                     </div>
@@ -653,7 +707,13 @@ export function ExportPublishDrawer({ open, onClose, slug, articleTitle, notes, 
                       <strong>发布任务 {job?.status ?? "queued"}</strong>
                       {(job?.status === "queued" || job?.status === "running") && <button type="button" style={secondaryButtonStyle} onClick={() => void cancelJob()}>取消任务</button>}
                     </div>
-                    {docUrl && <p><a href={docUrl}>{docUrl}</a></p>}
+                    {docUrl && job?.status === "done" && (
+                      <p>
+                        {completedKuLabel}：
+                        {docUrlLink ? <a href={docUrlLink} target="_blank" rel="noreferrer">{docUrl}</a> : docUrl}
+                        {docUrlLink ? <> · <a href={docUrlLink} target="_blank" rel="noreferrer">打开如流文档 ↗</a></> : null}
+                      </p>
+                    )}
                     {job?.error && <p className="error" role="alert">{job.error}</p>}
                     {fixesApplied.length > 0 && (
                       <div>

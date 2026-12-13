@@ -42,7 +42,17 @@ description: 按如流知识库（Ku）排版与发布规范（1180px HTML 表�
    - 本地图片严禁编造 `attachId`；通过 `md_to_ku.py --upload-images`（及可选 `--reuse-existing-images`）上传或复用。
    - 报告的本地非图片链接（`.md` / `.html`）如无法在 Ku 打开，改为纯文本引用或替换为已有 Ku URL。
 
-## 3. 标准执行步骤（结合 `ku-doc-manage` 路径约定）
+## 3. Mermaid & UML Diagram Governance（发布前必做）
+
+在运行 `md_to_ku.py` 之前，必须审查并直接打磨暂存 `input.md` 中的全部 Mermaid 图；发现密集 ASCII 架构图、UML 图或复杂调用链时，若其表达的是结构、状态、实体或跨组件交互，应先改写为准确、可渲染的 Mermaid/UML 图，再继续转换。
+
+1. **按问题选择正确图型**：接口、实现、所有权、继承/依赖层级用 `classDiagram`；跨组件调用、请求响应、事件与失败恢复时间线用 `sequenceDiagram`；生命周期、超时、取消、重试、资源释放用 `stateDiagram-v2` 并配状态矩阵表；schema、实体与基数关系用 `erDiagram`；UML 组件图、部署图、活动图与数据流图用 `flowchart TD` 加 `subgraph` 表达边界。
+2. **遵守可读性硬约束**：单张图节点 ≤ 8 个，超过必须拆图；节点标签为简洁纯文本且 ≤ 12 个汉字，分支标签 ≤ 6 个字；同一判断节点分支少于 5 个；每张图写一行 `accTitle`；宁可拆图也不要超宽横向长链。
+3. **遵守 Knowledge Sea/Ku 安全语法**：严禁原始 HTML、`<br/>`、`style`、`classDef`、`click`、`linkStyle`、frontmatter 或 `%%{...}%%` 初始化指令；`classDiagram` 泛型用 `~T~`；箭头方向、返回路径、失败分支必须有正文或源码证据。
+4. **逐图修复而不是照搬**：检查图型是否匹配问题、节点是否重复或悬空、标签是否过长、是否存在无法渲染语法、是否有密集 ASCII 块应转成 crisp Mermaid/UML；将修复记入 `fixesApplied`。
+5. **Ku 兼容性终检**：`md_to_ku.py` 必须把所有 Mermaid 转为 `<blockcode lang="mermaid" view="preview">`，HTML 转义 `<tag>` 子串，块内零空行，块前后保留空行；最终由 `ku_publish_verify.py` 确认 100% `view="preview"`，不得手工降级为图片或纯文本。
+
+## 4. 标准执行步骤（结合 `ku-doc-manage` 路径约定）
 
 1. **若 `mode == "create"`**：
    - 若未提供 `repoId`，先执行 `bash <KU_BIN> query-user-info` 读取个人知识库 `result.userPersonalRepo.repositoryGuid` 作为 `repoId`。
@@ -60,8 +70,9 @@ description: 按如流知识库（Ku）排版与发布规范（1180px HTML 表�
    `python3 <KU_PUBLISH_VERIFY> --doc-id <DOC_ID> --username <USERNAME> --markdown <OUTPUT> --meta <META> --wait <WAIT> --retries <RETRIES> --ku-bin <KU_BIN> [--allow-diagram-overwrite]`
    - 不可仅凭 `edit.success: true` 宣告成功；必须等待 `ku_publish_verify.py` 退出码 `0` 并出现 `VERIFIED` 计数（`dup_h1=0`、Mermaid `view="preview"` 100%、表格宽高行列匹配、代码块与标题数匹配、图片与 spacer 完整、0 处字面 `**`、0 处段尾/单元格尾 `。`）。
    - 若验证报字面 `**` 或格式不匹配，允许针对暂存 `<INPUT>` 做一次定向修正后重新生成并再次发布验证。
+6. **必须返回完整可点击文档链接**：`create` 与 `update`（重新发布）都要返回 4 段 Ku 文档 URL：`https://ku.baidu-int.com/knowledge/<spaceGuid>/<groupGuid>/<repositoryGuid>/<docGuid>`。优先使用 `create-doc` 返回的 `result.url`；若缺失或只有 1 段 `/knowledge/<docId>`，执行 `bash <KU_BIN> query-content --doc-id <DOC_ID> --show-doc-info=true --protocol json` 并提取 `result.docInfo.url` / `result.url` / `result.docUrl`；`mode == "update"` 且任务参数提供 `existingDocUrl` 时，可将其作为已验证 fallback。严禁把 1 段链接当作最终 `docUrl`。
 
-## 4. 最终输出格式
+## 5. 最终输出格式
 
 执行过程中可用一行以「发布进度：」开头的简短说明汇报关键步骤（不打印任何密钥或 token）。
 最终响应必须只包含一个合法 JSON 对象（不要额外解释文字）：
@@ -70,7 +81,7 @@ description: 按如流知识库（Ku）排版与发布规范（1180px HTML 表�
 {
   "ok": true,
   "docId": "<DOC_ID>",
-  "docUrl": "https://ku.baidu-int.com/knowledge/<DOC_ID>",
+  "docUrl": "https://ku.baidu-int.com/knowledge/<spaceGuid>/<groupGuid>/<repositoryGuid>/<docGuid>",
   "verified": true,
   "verifiedCounts": {},
   "fixesApplied": ["修复 2 处粗体包含反引号隐患"],

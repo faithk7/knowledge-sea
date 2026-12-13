@@ -208,6 +208,56 @@ export async function queryKuUserInfo(kuBin: string, username?: string): Promise
   return parsed?.result ?? null;
 }
 
+function kuKnowledgeSegments(url: string): string[] | null {
+  if (!/^https?:\/\//i.test(url.trim())) return null;
+  const clean = url.trim().split(/[?#]/)[0] ?? "";
+  const marker = "/knowledge/";
+  const index = clean.indexOf(marker);
+  if (index < 0) return null;
+  return clean.slice(index + marker.length).split("/").filter(Boolean);
+}
+
+export function isFullKuDocUrl(url: string, docId?: string): boolean {
+  const segments = kuKnowledgeSegments(url);
+  return Boolean(segments && segments.length === 4 && (!docId || segments[3] === docId));
+}
+
+function stringAt(value: unknown, path: string[]): string | null {
+  let current = value;
+  for (const key of path) {
+    if (!current || typeof current !== "object" || Array.isArray(current)) return null;
+    current = (current as Record<string, unknown>)[key];
+  }
+  return typeof current === "string" && current.trim() ? current.trim() : null;
+}
+
+export async function queryKuDocUrl(kuBin: string, docId: string, username?: string): Promise<string | null> {
+  if (!kuBin || !existsSync(kuBin) || !docId.trim()) return null;
+  const queried = await runJson("bash", [kuBin, "query-content", "--doc-id", docId, "--show-doc-info=true", "--protocol", "json"], kuEnv(username), 5000);
+  if (!queried.ok) return null;
+  const parsed = jsonObject(queried.stdout) as Record<string, unknown> | null;
+  const result = parsed?.result && typeof parsed.result === "object" && !Array.isArray(parsed.result)
+    ? parsed.result as Record<string, unknown>
+    : parsed;
+  if (!result) return null;
+  for (const path of [["docInfo", "url"], ["url"], ["docUrl"], ["docInfo", "docUrl"]]) {
+    const url = stringAt(result, path);
+    if (url && isFullKuDocUrl(url, docId)) return url;
+  }
+  const repoId = [["docInfo", "repositoryGuid"], ["repositoryGuid"], ["repoId"], ["docInfo", "repoId"]]
+    .map((path) => stringAt(result, path))
+    .find((value): value is string => Boolean(value));
+  if (!repoId) return null;
+  const info = await queryKuUserInfo(kuBin, username);
+  const personalRepo = info?.userPersonalRepo as Record<string, unknown> | undefined;
+  const personalRepoId = typeof personalRepo?.repositoryGuid === "string" ? personalRepo.repositoryGuid : "";
+  const personalRepoUrl = typeof personalRepo?.url === "string" ? personalRepo.url.trim().replace(/\/+$/, "") : "";
+  if (repoId === personalRepoId && kuKnowledgeSegments(personalRepoUrl)?.length === 3) {
+    return `${personalRepoUrl}/${docId}`;
+  }
+  return null;
+}
+
 export async function detectKuEnvironment(settings: Record<string, string> = {}): Promise<DetectedKuEnvironment> {
   const kuBin = resolveKuBin(settings);
   const kuCli = Boolean(kuBin && existsSync(kuBin));

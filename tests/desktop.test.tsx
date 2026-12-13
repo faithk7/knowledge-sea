@@ -11,6 +11,7 @@ import { App } from "../src/desktop/App";
 import { navigate, refresh } from "../src/desktop/router";
 import { HomePage } from "../src/desktop/pages/HomePage";
 import { ArticleWorkbench } from "../src/components/ArticleWorkbench";
+import { ExportPublishDrawer } from "../src/components/ExportPublishDrawer";
 import { QueueView } from "../src/app/queue/QueueView";
 import { QueuePage } from "../src/desktop/pages/QueuePage";
 import type { Job } from "../src/lib/store/types";
@@ -758,6 +759,90 @@ describe("WKWebView-safe inline mutations", () => {
     await click(Array.from(container.querySelectorAll("button")).find((button) => button.textContent === "提交重试"));
     expect(posted).toEqual([{ action: "retry", profileId: "new-profile", prompt: "新提示词" }]);
     expect(container.querySelector("#retry-editor-job-1")).toBeNull();
+  });
+});
+
+describe("Ku publish result display", () => {
+  it("renders friendly Ku publish titles and clickable document links in the queue", async () => {
+    vi.stubEnv("NEXT_PUBLIC_LOCAL_SERVICE", "1");
+    const createUrl = "https://ku.baidu-int.com/knowledge/space/group/repo/created-doc";
+    const updateUrl = "https://ku.baidu-int.com/knowledge/space/group/repo/doc1";
+    const base = { ...jobFixture(), type: "publish_baidu_ku", status: "done" as const, error: null, finishedAt: "2026-01-01T00:01:00.000Z" };
+    const jobs: Job[] = [
+      {
+        ...base,
+        id: "ku-create",
+        payloadJson: JSON.stringify({ slug: "article", mode: "create", title: "桌面文章" }),
+        resultJson: JSON.stringify({ slug: "article", title: "桌面文章", mode: "create", docId: "created-doc", docUrl: createUrl }),
+      },
+      {
+        ...base,
+        id: "ku-update",
+        payloadJson: JSON.stringify({ slug: "article", mode: "update", docId: "doc1" }),
+        resultJson: JSON.stringify({ slug: "article", title: "桌面文章", mode: "update", docId: "doc1", docUrl: updateUrl }),
+      },
+    ];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input) === "/api/jobs/") return json({ jobs });
+      return json({ logs: [] });
+    }));
+
+    const container = await render(<QueueView articleTitles={{ article: "桌面文章" }} />);
+    expect(container.textContent).toContain("发布到 Ku：桌面文章");
+    expect(container.textContent).toContain("重新发布到 Ku：桌面文章");
+    const links = Array.from(container.querySelectorAll<HTMLAnchorElement>("a")).filter((link) => link.textContent === "查看如流文档 ↗");
+    expect(links.map((link) => link.getAttribute("href"))).toEqual([createUrl, updateUrl]);
+    expect(links.every((link) => link.getAttribute("target") === "_blank" && link.getAttribute("rel") === "noreferrer")).toBe(true);
+    expect(container.textContent).toContain("docId：created-doc");
+    expect(container.textContent).toContain("docId：doc1");
+  });
+
+  it("switches the drawer to update mode and shows the clickable Ku link after republish completes", async () => {
+    vi.stubEnv("NEXT_PUBLIC_LOCAL_SERVICE", "1");
+    const fullUrl = "https://ku.baidu-int.com/knowledge/space/group/repo/doc1";
+    const doneJob: Job = {
+      ...jobFixture(),
+      id: "job-ku",
+      type: "publish_baidu_ku",
+      status: "done",
+      error: null,
+      payloadJson: JSON.stringify({ slug: "article", mode: "update", docId: "doc1" }),
+      resultJson: JSON.stringify({ slug: "article", title: "桌面文章", mode: "update", docId: "doc1", docUrl: fullUrl, payloadHash: "abc123" }),
+      finishedAt: "2026-01-01T00:01:00.000Z",
+    };
+    const queuedJob = { ...doneJob, status: "queued" as const, resultJson: null, finishedAt: null };
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/export/wechat-mp/prepare/")) return json({ document: { slug: "article", title: "桌面文章", markdown: "正文", assets: {} }, mermaidBlocks: [] });
+      if (url.endsWith("/publish-targets/")) return json({ targets: [] });
+      if (url === "/api/publish-settings/") return json({ settings: {} });
+      if (url.endsWith("/publish/baidu-ku/preflight/")) {
+        return json({ ok: true, canPublish: true, capabilities: { kuCli: true, python3: true, authEnv: true }, boldHazards: [], jsxWarnings: [], nonImageLocalLinks: [], diagramCount: 0, warnings: [] });
+      }
+      if (url.endsWith("/publish/baidu-ku/") && init?.method === "POST") return json({ job: queuedJob });
+      if (url === "/api/jobs/job-ku/") return json({ job: doneJob, logs: [] });
+      return json({});
+    }));
+
+    const container = await render(<ExportPublishDrawer open onClose={() => {}} slug="article" articleTitle="桌面文章" notes={[]} replies={[]} local />);
+    await click(Array.from(container.querySelectorAll("button")).find((button) => button.textContent === "如流知识库 (Ku)"));
+    const input = container.querySelector<HTMLInputElement>('input[placeholder^="https://ku.baidu-int.com/knowledge/"]');
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    await act(async () => {
+      setter.call(input, fullUrl);
+      input!.dispatchEvent(new Event("input", { bubbles: true }));
+      await flush();
+    });
+    await click(Array.from(container.querySelectorAll("button")).find((button) => button.textContent === "运行预检查"));
+    await click(Array.from(container.querySelectorAll("button")).find((button) => button.textContent === "重新发布到 Ku"));
+    await act(async () => { await settle(8); });
+
+    expect(container.textContent).toContain("已重新发布到如流知识库");
+    expect(container.textContent).toContain(fullUrl);
+    const openLinks = Array.from(container.querySelectorAll<HTMLAnchorElement>("a")).filter((link) => link.textContent === "打开如流文档 ↗");
+    expect(openLinks.length).toBeGreaterThanOrEqual(2);
+    expect(openLinks.every((link) => link.getAttribute("href") === fullUrl && link.getAttribute("target") === "_blank" && link.getAttribute("rel") === "noreferrer")).toBe(true);
+    expect(container.querySelector<HTMLInputElement>('input[placeholder^="https://ku.baidu-int.com/knowledge/"]')?.value).toBe(fullUrl);
   });
 });
 

@@ -3,6 +3,7 @@ import { useEffect } from "react";
 import { ArticleCard, ArticleHeader } from "../../components/ArticleCard";
 import { ArticleToc } from "../../components/ArticleToc";
 import { ArticleWorkbench } from "../../components/ArticleWorkbench";
+import { StickyArticleTitle } from "../../components/StickyArticleTitle";
 import { fetchArticle, fetchTaxonomy, getCached, getCachedMetaBySlug, useApi, type ArticleResponse, type TaxonomyResponse } from "../api";
 import { navigate } from "../router";
 
@@ -41,6 +42,7 @@ export function ArticlePage({ slug }: { slug: string }) {
     );
     return (
       <article lang={cachedMeta.language === "zh" ? "zh-CN" : "en"}>
+        <StickyArticleTitle key={slug} title={cachedMeta.title} />
         <ArticleHeader article={cachedMeta} labels={previewLabels} loading />
         {loading && (
           <div className="article-body-skeleton" role="status" aria-label="正在加载正文">
@@ -80,6 +82,7 @@ export function ArticlePage({ slug }: { slug: string }) {
   return (
     <>
       <article className={article.headings.length ? "article-with-toc" : undefined} lang={article.language === "zh" ? "zh-CN" : "en"}>
+        <StickyArticleTitle key={article.slug} title={article.title} />
         <ArticleHeader article={{ ...article, starred }} labels={labels} />
         {article.headings.length > 0 && (
           <ArticleToc headings={article.headings} language={article.language} />

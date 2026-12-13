@@ -564,6 +564,14 @@ fn article_prompt_contains_visualization_and_code_requirements() {
     assert!(article.contains("严禁使用泛词"));
     assert!(article.contains("代码片段"));
     assert!(article.contains("机制：名称"));
+    let ku_publish = knowledge_sea_lib::harness::prompts::ku_publish_system_prompt_with_root(None);
+    assert!(ku_publish.contains("ku-md-upload"));
+    assert!(ku_publish.contains("mermaid-diagram-specialist"));
+    assert!(ku_publish.contains("classDiagram"));
+    assert!(ku_publish.contains("sequenceDiagram"));
+    assert!(ku_publish.contains("stateDiagram-v2"));
+    assert!(ku_publish.contains("erDiagram"));
+    assert!(ku_publish.contains("flowchart TD"));
     let rewrite = knowledge_sea_lib::harness::prompts::rewrite_system_prompt(&taxonomy);
     assert!(rewrite.contains("改写专用规则"));
     assert!(rewrite.contains("dynamic-research-workflow"));

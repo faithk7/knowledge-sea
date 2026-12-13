@@ -7,6 +7,7 @@ import { migrate } from "../src/lib/db";
 import { composeNotesMarkdown } from "../src/lib/export/notes-markdown";
 import { prepareWechatDocument, runKuPreflight } from "../src/lib/export/server";
 import { DeepSeekHarnessAdapter } from "../src/lib/harness/deepseek";
+import { kuPublishSystemPrompt } from "../src/lib/harness/prompts";
 import { registerHarnessAdapter } from "../src/lib/harness/registry";
 import type { HarnessAdapter, HarnessRequest, HarnessResult } from "../src/lib/harness/types";
 import { QueueStore } from "../src/lib/store/queue";
@@ -55,7 +56,13 @@ KU_FAKE_STATE="$(cd "$(dirname "$0")" && pwd)/fake-ku-edited"
 if [ "$KU_FAKE_AUTHFAIL" = "1" ]; then echo '401 unauthorized token=super-secret'; exit 1; fi
 case "$cmd" in
   query-content)
-    if [ "$KU_FAKE_DIAGRAM" = "1" ]; then
+    if printf '%s ' "$@" | grep -q -- '--show-doc-info=true'; then
+      doc=""
+      while [ "$#" -gt 0 ]; do
+        if [ "$1" = "--doc-id" ]; then doc="$2"; shift 2; else shift; fi
+      done
+      printf '{"result":{"docInfo":{"url":"https://ku.baidu-int.com/knowledge/space/group/repo/%s"}}}\n' "$doc"
+    elif [ "$KU_FAKE_DIAGRAM" = "1" ]; then
       echo '{"result":{"content":[{"type":"title","children":[{"text":"已有文章"}]},{"type":"diagram","children":[]}]}}'
     elif [ -f "$KU_FAKE_STATE" ]; then
       echo '{"result":{"content":[{"type":"title","children":[{"text":"已有文章"}]},{"type":"block-code","language":"ts","children":[{"text":"const x = 1;"}]},{"type":"paragraph","children":[{"text":"\u00a0"}]}]}}'
@@ -137,6 +144,15 @@ describe("export markdown", () => {
 });
 
 describe("Ku preflight and publish worker", () => {
+  it("embeds ku upload and Mermaid/UML diagram governance in the system prompt", () => {
+    const prompt = kuPublishSystemPrompt();
+    expect(prompt).toContain("ku-md-upload");
+    expect(prompt).toContain("mermaid-diagram-specialist");
+    for (const marker of ["classDiagram", "sequenceDiagram", "stateDiagram-v2", "erDiagram", "flowchart TD"]) {
+      expect(prompt).toContain(marker);
+    }
+  });
+
   const payload = (kuBinPath: string) => ({
     slug: "existing",
     mode: "update" as const,
@@ -183,6 +199,8 @@ describe("Ku preflight and publish worker", () => {
       },
     };
     registerHarnessAdapter(mockAdapter);
+    const fullUrl = "https://ku.baidu-int.com/knowledge/space/group/repo/doc1";
+    state.upsertPublishTarget({ slug: "existing", target: "baidu-ku", remoteId: "doc1", remoteUrl: fullUrl });
 
     const { job } = queue.enqueueJob({ type: "publish_baidu_ku", payload: payload(ku), profileId: "ku-publish-default" });
     const claimed = queue.claimNext("worker")!;
@@ -190,16 +208,23 @@ describe("Ku preflight and publish worker", () => {
     expect(captured).not.toBeNull();
     expect(captured!.profile.id).toBe("ku-publish-default");
     expect(captured!.systemPrompt).toContain("ku-md-upload");
+    expect(captured!.systemPrompt).toContain("mermaid-diagram-specialist");
+    expect(captured!.systemPrompt).toContain("classDiagram");
+    expect(captured!.systemPrompt).toContain("sequenceDiagram");
+    expect(captured!.systemPrompt).toContain("stateDiagram-v2");
     expect(captured!.systemPrompt).toContain("1180");
+    expect(captured!.userPrompt).toContain("mermaid-diagram-specialist");
+    expect(captured!.userPrompt).toContain("classDiagram");
     expect(captured!.userPrompt).toContain("md_to_ku.py");
     expect(captured!.userPrompt).toContain("ku_publish_verify.py");
+    expect(captured!.userPrompt).toContain(`"existingDocUrl": "${fullUrl}"`);
 
     const done = queue.getJob(job.id)!;
     expect(done.status).toBe("done");
     const result = JSON.parse(done.resultJson!);
-    expect(result).toMatchObject({ engine: "dsh", docId: "doc1", verified: true, fixesApplied: ["修复 1 处粗体隐患"] });
+    expect(result).toMatchObject({ engine: "dsh", slug: "existing", title: "已有文章", mode: "update", docId: "doc1", docUrl: fullUrl, verified: true, fixesApplied: ["修复 1 处粗体隐患"] });
     expect(result.payloadHash).toMatch(/^[a-f0-9]{64}$/);
-    expect(state.getPublishTarget("existing", "baidu-ku")).toMatchObject({ remoteId: "doc1", lastJobId: job.id, lastPayloadHash: result.payloadHash });
+    expect(state.getPublishTarget("existing", "baidu-ku")).toMatchObject({ remoteId: "doc1", remoteUrl: fullUrl, lastJobId: job.id, lastPayloadHash: result.payloadHash });
     expect(queue.listLogs(job.id).map((log) => log.message).join("\n")).not.toMatch(/super-secret|token=/i);
   }, 20000);
 
@@ -273,7 +298,17 @@ describe("Ku preflight and publish worker", () => {
       });
       await expect(runJob(queue.claimNext("worker")!, queue, state)).resolves.toBe(true);
       expect(seenPrompt).toContain("\"username\": \"detected-user\"");
-      expect(queue.getJob(job.id)?.status).toBe("done");
+      const finished = queue.getJob(job.id);
+      expect(finished?.status).toBe("done");
+      const result = JSON.parse(finished!.resultJson!);
+      expect(result).toMatchObject({
+        slug: "existing",
+        title: "已有文章",
+        mode: "create",
+        docId: "created-doc",
+        docUrl: "https://ku.baidu-int.com/knowledge/space/group/repo/created-doc",
+      });
+      expect(state.getPublishTarget("existing", "baidu-ku")).toMatchObject({ remoteId: "created-doc", remoteUrl: result.docUrl, lastJobId: job.id });
     } finally {
       if (prevSandbox === undefined) delete process.env.SANDBOX_USERNAME;
       else process.env.SANDBOX_USERNAME = prevSandbox;

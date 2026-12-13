@@ -1335,7 +1335,7 @@ fn write_fake_ku(root: &Path, diagram: bool) -> std::path::PathBuf {
     std::fs::write(
         &path,
         format!(
-            "#!/usr/bin/env bash\ncmd=\"$1\"; shift || true\ncase \"$cmd\" in\n  query-content) echo '{content}' ;;\n  edit-mdsl-content) echo '{{\"result\":{{\"publish\":{{\"status\":\"done\"}}}},\"publish\":{{\"status\":\"done\"}}}}' ;;\n  publish-doc) echo '{{\"result\":{{\"status\":\"done\"}}}}' ;;\n  create-doc) echo '{{\"returnCode\":200,\"result\":{{\"docGuid\":\"created-doc\",\"url\":\"https://ku.baidu-int.com/knowledge/created-doc\"}}}}' ;;\n  upload-attachment) echo '{{\"result\":{{\"attachId\":\"fake-attach\"}}}}' ;;\n  *) echo '{{\"result\":{{}}}}' ;;\nesac\n"
+            "#!/usr/bin/env bash\ncmd=\"$1\"; shift || true\ncase \"$cmd\" in\n  query-content) if printf '%s ' \"$@\" | grep -q -- '--show-doc-info=true'; then doc=\"\"; while [ \"$#\" -gt 0 ]; do if [ \"$1\" = \"--doc-id\" ]; then doc=\"$2\"; shift 2; else shift; fi; done; printf '{{\"result\":{{\"docInfo\":{{\"url\":\"https://ku.baidu-int.com/knowledge/space/group/repo/%s\"}}}}}}\\n' \"$doc\"; else echo '{content}'; fi ;;\n  edit-mdsl-content) echo '{{\"result\":{{\"publish\":{{\"status\":\"done\"}}}},\"publish\":{{\"status\":\"done\"}}}}' ;;\n  publish-doc) echo '{{\"result\":{{\"status\":\"done\"}}}}' ;;\n  create-doc) echo '{{\"returnCode\":200,\"result\":{{\"docGuid\":\"created-doc\",\"url\":\"https://ku.baidu-int.com/knowledge/created-doc\"}}}}' ;;\n  upload-attachment) echo '{{\"result\":{{\"attachId\":\"fake-attach\"}}}}' ;;\n  *) echo '{{\"result\":{{}}}}' ;;\nesac\n"
         ),
     )
     .expect("write fake ku");
@@ -1355,6 +1355,10 @@ async fn publish_baidu_ku_dsh_job_end_to_end_persists_target() {
     copy_publish_scripts(root.path());
     let ku = write_fake_ku(root.path(), false);
     let (_db, state, queue) = stores();
+    let full_url = "https://ku.baidu-int.com/knowledge/space/group/repo/doc1";
+    state
+        .upsert_publish_target("existing", "baidu-ku", "doc1", Some(full_url), None, None, None, None, None)
+        .expect("seed target");
     let payload = json!({
         "slug": "existing", "mode": "update", "docId": "doc1", "username": "alice",
         "includeNotes": false, "kuBinPath": ku
@@ -1367,10 +1371,17 @@ async fn publish_baidu_ku_dsh_job_end_to_end_persists_target() {
         assert_eq!(req.job_type, "publish_baidu_ku");
         assert_eq!(req.profile.id, "ku-publish-default");
         assert!(req.system_prompt.contains("ku-md-upload"));
+        assert!(req.system_prompt.contains("mermaid-diagram-specialist"));
+        assert!(req.system_prompt.contains("classDiagram"));
+        assert!(req.system_prompt.contains("sequenceDiagram"));
+        assert!(req.system_prompt.contains("stateDiagram-v2"));
         assert!(req.system_prompt.contains("1180"));
+        assert!(req.user_prompt.contains("mermaid-diagram-specialist"));
+        assert!(req.user_prompt.contains("classDiagram"));
         assert!(req.user_prompt.contains("md_to_ku.py"));
         assert!(req.user_prompt.contains("ku_publish_verify.py"));
         assert!(req.user_prompt.contains("\"docId\": \"doc1\""));
+        assert!(req.user_prompt.contains("\"existingDocUrl\": \"https://ku.baidu-int.com/knowledge/space/group/repo/doc1\""));
         if let Some(dir) = &req.working_dir {
             std::fs::write(dir.join("ku-payload.md"), "<blockcode lang=\"ts\">const x = 1;</blockcode>\n").expect("write payload");
             std::fs::write(dir.join("ku-meta.json"), r#"{"code_blocks":1}"#).expect("write meta");
@@ -1404,14 +1415,85 @@ async fn publish_baidu_ku_dsh_job_end_to_end_persists_target() {
     assert_eq!(finished.status, JobStatus::Done);
     let result: serde_json::Value = serde_json::from_str(finished.result_json.as_deref().expect("result")).expect("result json");
     assert_eq!(result["engine"], "dsh");
+    assert_eq!(result["slug"], "existing");
+    assert_eq!(result["title"], "标题 existing");
+    assert_eq!(result["mode"], "update");
     assert_eq!(result["docId"], "doc1");
+    assert_eq!(result["docUrl"], full_url);
     assert_eq!(result["verified"], true);
     assert_eq!(result["fixesApplied"], json!(["修复 1 处粗体隐患"]));
     assert!(result["payloadHash"].as_str().unwrap().len() == 64);
     let target = state.get_publish_target("existing", "baidu-ku").expect("target").expect("target");
     assert_eq!(target.remote_id, "doc1");
+    assert_eq!(target.remote_url.as_deref(), Some(full_url));
     assert_eq!(target.last_job_id.as_deref(), Some(job.id.as_str()));
     assert_eq!(target.last_payload_hash.as_deref(), result["payloadHash"].as_str());
+}
+
+#[tokio::test]
+async fn publish_baidu_ku_create_resolves_full_doc_url_and_persists_target() {
+    std::env::set_var("KU_VERIFY_WAIT", "0");
+    std::env::set_var("KU_VERIFY_RETRIES", "1");
+    let root = setup_workspace();
+    copy_publish_scripts(root.path());
+    let ku = write_fake_ku(root.path(), false);
+    let (_db, state, queue) = stores();
+    let payload = json!({
+        "slug": "existing", "mode": "create", "title": "创建测试", "username": "alice",
+        "includeNotes": false, "kuBinPath": ku
+    });
+    let (job, _) = queue
+        .enqueue_job("publish_baidu_ku", &payload, "ku-publish-default", None, None, None, None)
+        .expect("enqueue");
+    let claimed = queue.claim_next_job("test-worker", Some(60_000)).expect("claim").expect("job");
+    let adapter = FakeAdapter::new(Duration::ZERO, |req| {
+        assert!(req.system_prompt.contains("mermaid-diagram-specialist"));
+        assert!(req.system_prompt.contains("erDiagram"));
+        assert!(req.user_prompt.contains("mermaid-diagram-specialist"));
+        assert!(req.user_prompt.contains("sequenceDiagram"));
+        assert!(req.user_prompt.contains("\"mode\": \"create\""));
+        if let Some(dir) = &req.working_dir {
+            std::fs::write(dir.join("ku-payload.md"), "<blockcode lang=\"ts\">const x = 1;</blockcode>\n").expect("write payload");
+            std::fs::write(dir.join("ku-meta.json"), r#"{"code_blocks":1}"#).expect("write meta");
+        }
+        HarnessResult {
+            output_text: json!({
+                "ok": true,
+                "docId": "created-doc",
+                "docUrl": "https://ku.baidu-int.com/knowledge/created-doc",
+                "verified": true,
+                "verifiedCounts": {"code_blocks": 1, "dup_h1": 0},
+                "fixesApplied": [],
+                "warnings": []
+            })
+            .to_string(),
+            ..Default::default()
+        }
+    });
+    let ok = run_job(
+        root.path().to_path_buf(),
+        claimed,
+        queue.clone(),
+        state.clone(),
+        Arc::new(adapter),
+        "test-worker",
+        CancellationToken::new(),
+    )
+    .await;
+    let finished = queue.get_job(&job.id).expect("get").expect("job");
+    assert!(ok, "job error: {:?}; logs: {:?}", finished.error, queue.list_logs(&job.id));
+    assert_eq!(finished.status, JobStatus::Done);
+    let result: serde_json::Value = serde_json::from_str(finished.result_json.as_deref().expect("result")).expect("result json");
+    let full_url = "https://ku.baidu-int.com/knowledge/space/group/repo/created-doc";
+    assert_eq!(result["slug"], "existing");
+    assert_eq!(result["title"], "标题 existing");
+    assert_eq!(result["mode"], "create");
+    assert_eq!(result["docId"], "created-doc");
+    assert_eq!(result["docUrl"], full_url);
+    let target = state.get_publish_target("existing", "baidu-ku").expect("target").expect("target");
+    assert_eq!(target.remote_id, "created-doc");
+    assert_eq!(target.remote_url.as_deref(), Some(full_url));
+    assert_eq!(target.last_job_id.as_deref(), Some(job.id.as_str()));
 }
 
 #[tokio::test]

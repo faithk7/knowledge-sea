@@ -124,5 +124,21 @@ import ku_bridge
 sample = "VERIFIED (attempt 1/4):\\n{\\n  \\\"title\\\": \\\"T\\\",\\n  \\\"heading\\\": 2\\n}\\n"
 print(json.dumps(ku_bridge.parse_verified_counts(sample), sort_keys=True))`], { encoding: "utf8" });
     expect(JSON.parse(parserCheck)).toEqual({ title: "T", heading: 2 });
+
+    const urlCheck = execFileSync("python3", ["-c", `import json, sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, "scripts/publish")
+import ku_bridge
+payload = {"result": {"docInfo": {"url": "https://ku.baidu-int.com/knowledge/space/group/repo/doc1"}}}
+print(json.dumps({
+  "extracted": ku_bridge.doc_url_from_query_payload(payload, "doc1"),
+  "oneSegmentRejected": ku_bridge.is_full_ku_doc_url("https://ku.baidu-int.com/knowledge/doc1", "doc1"),
+  "wrongDocRejected": ku_bridge.is_full_ku_doc_url("https://ku.baidu-int.com/knowledge/space/group/repo/other", "doc1")
+}, sort_keys=True))`], { encoding: "utf8" });
+    expect(JSON.parse(urlCheck)).toEqual({
+      extracted: "https://ku.baidu-int.com/knowledge/space/group/repo/doc1",
+      oneSegmentRejected: false,
+      wrongDocRejected: false,
+    });
   });
 });

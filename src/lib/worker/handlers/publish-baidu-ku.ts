@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import { kuPublishSystemPrompt } from "../../harness/prompts";
 import { getHarnessAdapter } from "../../harness/registry";
-import { publishMarkdown, publishTargetFromResult, queryKuUserInfo, resolveKuBin, resolveUuapUsername, runKuPreflight } from "../../export/server";
+import { isFullKuDocUrl, publishMarkdown, publishTargetFromResult, queryKuDocUrl, queryKuUserInfo, resolveKuBin, resolveUuapUsername, runKuPreflight } from "../../export/server";
 import type { JobHandler } from "../types";
 
 const payloadSchema = z.object({
@@ -81,6 +81,7 @@ function buildPublishPrompt(args: {
   kuBin: string;
   waitSec: string;
   retries: string;
+  existingDocUrl?: string;
 }): string {
   const reuse = args.payload.reuseExistingImages !== false;
   const allowDiagram = args.payload.confirmDiagramOverwrite === true;
@@ -93,6 +94,7 @@ function buildPublishPrompt(args: {
     repoId: args.payload.repoId ?? null,
     parentDocId: args.payload.parentDocId ?? null,
     username: args.payload.username,
+    existingDocUrl: args.existingDocUrl ?? null,
     reuseExistingImages: reuse,
     confirmDiagramOverwrite: allowDiagram,
     verifyWaitSec: args.waitSec,
@@ -118,12 +120,14 @@ function buildPublishPrompt(args: {
     "",
     "执行要求：",
     "1. 仅读取和修改 stagingDir 下的 `inputMarkdown` 及产物文件，绝不修改原文章目录。",
-    "2. 若 `mode == \"create\"`，先用 `bash <kuBin> create-doc --create-mode=empty --title ...`（可选 `--repo-id` / `--parent-doc-id`）创建空文档并获取 `docGuid` 与 `url`。",
-    "3. 若 `mode == \"update\"`，先用 `bash <kuBin> query-content --doc-id <docId> --protocol json` 确认是否存在原生 `type: \"diagram\"`；若存在且 `confirmDiagramOverwrite != true`，立即中止并返回 `ok: false`。",
-    "4. 先运行 `python3 <mdToKuScript> --input <inputMarkdown> --doc-id <docId> --output <outputMarkdown> --meta <metaJson> --ku-bin <kuBin> --dry`，根据规范直接修复 `inputMarkdown` 中的 Knowledge Sea 专属阅读标记（`==...==`、`::...::`）、粗体隐患（`bold_hazards`）、过长标题（`long_headings`）、JSX 裸 `<` 行警告及失效本地非图片链接，并在 `fixesApplied` 中简述修改。",
-    `5. 再运行 \`python3 <mdToKuScript>\` 带 \`--img-cache <imageCacheJson> --upload-images${reuse ? " --reuse-existing-images" : ""}\` 生成最终 \`<outputMarkdown>\` 和 \`<metaJson>\`。`,
-    `6. 最后运行 \`python3 <verifyScript> --doc-id <docId> --username <username> --markdown <outputMarkdown> --meta <metaJson> --wait <verifyWaitSec> --retries <verifyRetries> --ku-bin <kuBin>${allowDiagram ? " --allow-diagram-overwrite" : ""}\`，必须等待退出码 0 且回读 \`VERIFIED\` 通过。`,
-    "7. 全程严禁打印或返回任何 token/AK/SK/cookie；最终仅输出约定的 JSON 对象。",
+    "2. 在任何转换前，先按 `mermaid-diagram-specialist` 审查并直接打磨 `inputMarkdown` 中的所有 Mermaid/UML 图：接口/所有权用 `classDiagram`，跨组件调用/事件时间线用 `sequenceDiagram`，状态机用 `stateDiagram-v2`，schema/实体用 `erDiagram`，UML 组件/部署/活动图用 `flowchart TD` + `subgraph`；单图 ≤ 8 节点、标签 ≤ 12 个汉字、分支标签 ≤ 6 字、补 `accTitle`，密集 ASCII 架构/UML 块应改写成准确 Mermaid，禁止 `<br/>`/`style`/`classDef`/`click` 等破坏渲染的语法。",
+    "3. 若 `mode == \"create\"`，先用 `bash <kuBin> create-doc --create-mode=empty --title ...`（可选 `--repo-id` / `--parent-doc-id`）创建空文档并获取 `docGuid` 与完整 `result.url`。",
+    "4. 若 `mode == \"update\"`，先用 `bash <kuBin> query-content --doc-id <docId> --protocol json` 确认是否存在原生 `type: \"diagram\"`；若存在且 `confirmDiagramOverwrite != true`，立即中止并返回 `ok: false`。",
+    "5. 先运行 `python3 <mdToKuScript> --input <inputMarkdown> --doc-id <docId> --output <outputMarkdown> --meta <metaJson> --ku-bin <kuBin> --dry`，根据规范直接修复 `inputMarkdown` 中的 Knowledge Sea 专属阅读标记（`==...==`、`::...::`）、粗体隐患（`bold_hazards`）、过长标题（`long_headings`）、JSX 裸 `<` 行警告及失效本地非图片链接，并在 `fixesApplied` 中简述修改。",
+    `6. 再运行 \`python3 <mdToKuScript>\` 带 \`--img-cache <imageCacheJson> --upload-images${reuse ? " --reuse-existing-images" : ""}\` 生成最终 \`<outputMarkdown>\` 和 \`<metaJson>\`。`,
+    `7. 最后运行 \`python3 <verifyScript> --doc-id <docId> --username <username> --markdown <outputMarkdown> --meta <metaJson> --wait <verifyWaitSec> --retries <verifyRetries> --ku-bin <kuBin>${allowDiagram ? " --allow-diagram-overwrite" : ""}\`，必须等待退出码 0 且回读 \`VERIFIED\` 通过。`,
+    "8. 最终 JSON 必须包含 `docId` 和完整可点击 `docUrl`（`https://ku.baidu-int.com/knowledge/<spaceGuid>/<groupGuid>/<repositoryGuid>/<docGuid>` 4 段路径）；create 优先用 `create-doc` 的 `result.url`，缺失时执行 `query-content --show-doc-info=true --protocol json` 提取 `docInfo.url`/`url`/`docUrl`，update 可使用任务参数里的 `existingDocUrl` 作为已验证 fallback。严禁返回 1 段 `/knowledge/<docId>` 链接。",
+    "9. 全程严禁打印或返回任何 token/AK/SK/cookie；最终仅输出约定的 JSON 对象。",
   ].join("\n");
 }
 
@@ -146,6 +150,11 @@ export const publishBaiduKuHandler: JobHandler<z.infer<typeof payloadSchema>, Js
       const personalRepo = (info?.userPersonalRepo as Record<string, unknown> | undefined)?.repositoryGuid;
       if (typeof personalRepo === "string" && personalRepo.trim()) payload.repoId = personalRepo.trim();
     }
+
+    const savedTarget = ctx.state.getPublishTarget(payload.slug, "baidu-ku");
+    const existingDocUrl = payload.docId && savedTarget?.remoteId === payload.docId && typeof savedTarget.remoteUrl === "string" && isFullKuDocUrl(savedTarget.remoteUrl, payload.docId)
+      ? savedTarget.remoteUrl
+      : undefined;
 
     // Defense-in-depth native <diagram> guard before invoking DSH.
     const preflight = await runKuPreflight(process.cwd(), ctx.state, payload);
@@ -177,6 +186,7 @@ export const publishBaiduKuHandler: JobHandler<z.infer<typeof payloadSchema>, Js
         kuBin: payload.kuBinPath,
         waitSec: process.env.KU_VERIFY_WAIT ?? "15",
         retries: process.env.KU_VERIFY_RETRIES ?? "4",
+        existingDocUrl,
       });
 
       let dshResult: Awaited<ReturnType<typeof adapter.run>>;
@@ -213,9 +223,9 @@ export const publishBaiduKuHandler: JobHandler<z.infer<typeof payloadSchema>, Js
 
       const docId = (typeof parsed.docId === "string" && parsed.docId.trim()) ? parsed.docId.trim() : (payload.docId ?? "");
       if (!docId) throw new Error("DSH 返回缺少 docId");
-      const docUrl = (typeof parsed.docUrl === "string" && parsed.docUrl.trim())
-        ? parsed.docUrl.trim()
-        : `https://ku.baidu-int.com/knowledge/${docId}`;
+      const parsedDocUrl = typeof parsed.docUrl === "string" && isFullKuDocUrl(parsed.docUrl, docId) ? parsed.docUrl.trim() : null;
+      const docUrl = parsedDocUrl ?? existingDocUrl ?? await queryKuDocUrl(payload.kuBinPath, docId, payload.username);
+      if (!docUrl) throw new Error("Ku 发布已验证，但无法解析完整 4 段文档链接；请检查 query-content --show-doc-info=true 返回");
 
       const outputMarkdown = existsSync(converted) ? readFileSync(converted, "utf8") : markdown;
       const payloadHash = createHash("sha256").update(outputMarkdown).digest("hex");
@@ -227,6 +237,9 @@ export const publishBaiduKuHandler: JobHandler<z.infer<typeof payloadSchema>, Js
       const result: JsonRecord = {
         ok: true,
         engine: "dsh",
+        slug: payload.slug,
+        title: articleTitle,
+        mode: payload.mode,
         docId,
         docUrl,
         verified: true,

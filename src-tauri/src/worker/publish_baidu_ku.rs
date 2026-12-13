@@ -220,6 +220,78 @@ fn parse_dsh_json(output: &str) -> Option<Value> {
     None
 }
 
+fn ku_knowledge_segments(url: &str) -> Option<Vec<&str>> {
+    let trimmed = url.trim();
+    if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
+        return None;
+    }
+    let clean = trimmed.split(['?', '#']).next().unwrap_or(trimmed);
+    let (_, path) = clean.split_once("/knowledge/")?;
+    Some(path.split('/').filter(|segment| !segment.is_empty()).collect())
+}
+
+fn is_full_ku_doc_url(url: &str, doc_id: Option<&str>) -> bool {
+    ku_knowledge_segments(url).is_some_and(|segments| {
+        segments.len() == 4 && doc_id.is_none_or(|doc_id| segments[3] == doc_id)
+    })
+}
+
+fn str_at<'a>(value: &'a Value, path: &[&str]) -> Option<&'a str> {
+    let mut current = value;
+    for key in path {
+        current = current.get(*key)?;
+    }
+    current.as_str().map(str::trim).filter(|value| !value.is_empty())
+}
+
+async fn query_ku_doc_url(ku_bin: &Path, doc_id: &str, username: Option<&str>) -> Option<String> {
+    if doc_id.trim().is_empty() {
+        return None;
+    }
+    let output = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        ku_bash_command(ku_bin, username)
+            .args(["query-content", "--doc-id", doc_id, "--show-doc-info=true", "--protocol", "json"])
+            .output(),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let start = stdout.find('{')?;
+    let parsed: Value = serde_json::from_str(&stdout[start..]).ok()?;
+    let result = parsed.get("result").unwrap_or(&parsed);
+    for path in [
+        &["docInfo", "url"][..],
+        &["url"][..],
+        &["docUrl"][..],
+        &["docInfo", "docUrl"][..],
+    ] {
+        if let Some(url) = str_at(result, path).filter(|url| is_full_ku_doc_url(url, Some(doc_id))) {
+            return Some(url.to_string());
+        }
+    }
+    let repo_id = [
+        &["docInfo", "repositoryGuid"][..],
+        &["repositoryGuid"][..],
+        &["repoId"][..],
+        &["docInfo", "repoId"][..],
+    ]
+    .into_iter()
+    .find_map(|path| str_at(result, path))?;
+    let info = query_ku_user_info(ku_bin, username).await?;
+    let personal_repo = info.get("userPersonalRepo")?;
+    let personal_repo_id = str_at(personal_repo, &["repositoryGuid"])?;
+    let personal_repo_url = str_at(personal_repo, &["url"])?.trim_end_matches('/');
+    if repo_id == personal_repo_id && ku_knowledge_segments(personal_repo_url).is_some_and(|segments| segments.len() == 3) {
+        return Some(format!("{personal_repo_url}/{doc_id}"));
+    }
+    None
+}
+
 async fn remote_diagram_count(
     ku_bin: &Path,
     doc_id: &str,
@@ -264,11 +336,14 @@ fn build_publish_prompt(
     ku_bin: &Path,
     wait_sec: &str,
     retries: &str,
+    existing_doc_url: Option<&str>,
 ) -> String {
     let md_to_ku = scripts_dir.join("md_to_ku.py");
     let verify = scripts_dir.join("ku_publish_verify.py");
     let reuse = payload.reuse_existing_images != Some(false);
     let allow_diagram = payload.confirm_diagram_overwrite == Some(true);
+    let reuse_suffix = if reuse { " --reuse-existing-images" } else { "" };
+    let allow_diagram_suffix = if allow_diagram { " --allow-diagram-overwrite" } else { "" };
     let params = json!({
         "slug": payload.slug,
         "articleTitle": article_title,
@@ -278,6 +353,7 @@ fn build_publish_prompt(
         "repoId": payload.repo_id,
         "parentDocId": payload.parent_doc_id,
         "username": payload.username,
+        "existingDocUrl": existing_doc_url,
         "reuseExistingImages": reuse,
         "confirmDiagramOverwrite": allow_diagram,
         "verifyWaitSec": wait_sec,
@@ -294,10 +370,8 @@ fn build_publish_prompt(
         }
     });
     format!(
-        "请按照 `ku-md-upload` 规范，将暂存目录中的文章发布到如流知识库（Ku）并完成 JSON 回读验证。\n\n任务参数：\n```json\n{}\n```\n\n执行要求：\n1. 仅读取和修改 stagingDir 下的 `inputMarkdown` 及产物文件，绝不修改原文章目录。\n2. 若 `mode == \"create\"`，先用 `bash <kuBin> create-doc --create-mode=empty --title ...`（可选 `--repo-id` / `--parent-doc-id`）创建空文档并获取 `docGuid` 与 `url`。\n3. 若 `mode == \"update\"`，先用 `bash <kuBin> query-content --doc-id <docId> --protocol json` 确认是否存在原生 `type: \"diagram\"`；若存在且 `confirmDiagramOverwrite != true`，立即中止并返回 `ok: false`。\n4. 先运行 `python3 <mdToKuScript> --input <inputMarkdown> --doc-id <docId> --output <outputMarkdown> --meta <metaJson> --ku-bin <kuBin> --dry`，根据规范直接修复 `inputMarkdown` 中的 Knowledge Sea 专属阅读标记（`==...==`、`::...::`）、粗体隐患（`bold_hazards`）、过长标题（`long_headings`）、JSX 裸 `<` 行警告及失效本地非图片链接，并在 `fixesApplied` 中简述修改。\n5. 再运行 `python3 <mdToKuScript>` 带 `--img-cache <imageCacheJson> --upload-images`{} 生成最终 `<outputMarkdown>` 和 `<metaJson>`。\n6. 最后运行 `python3 <verifyScript> --doc-id <docId> --username <username> --markdown <outputMarkdown> --meta <metaJson> --wait <verifyWaitSec> --retries <verifyRetries> --ku-bin <kuBin>`{}，必须等待退出码 0 且回读 `VERIFIED` 通过。\n7. 全程严禁打印或返回任何 token/AK/SK/cookie；最终仅输出约定的 JSON 对象。",
+        "请按照 `ku-md-upload` 规范，将暂存目录中的文章发布到如流知识库（Ku）并完成 JSON 回读验证。\n\n任务参数：\n```json\n{}\n```\n\n执行要求：\n1. 仅读取和修改 stagingDir 下的 `inputMarkdown` 及产物文件，绝不修改原文章目录。\n2. 在任何转换前，先按 `mermaid-diagram-specialist` 审查并直接打磨 `inputMarkdown` 中的所有 Mermaid/UML 图：接口/所有权用 `classDiagram`，跨组件调用/事件时间线用 `sequenceDiagram`，状态机用 `stateDiagram-v2`，schema/实体用 `erDiagram`，UML 组件/部署/活动图用 `flowchart TD` + `subgraph`；单图 ≤ 8 节点、标签 ≤ 12 个汉字、分支标签 ≤ 6 字、补 `accTitle`，密集 ASCII 架构/UML 块应改写成准确 Mermaid，禁止 `<br/>`/`style`/`classDef`/`click` 等破坏渲染的语法。\n3. 若 `mode == \"create\"`，先用 `bash <kuBin> create-doc --create-mode=empty --title ...`（可选 `--repo-id` / `--parent-doc-id`）创建空文档并获取 `docGuid` 与完整 `result.url`。\n4. 若 `mode == \"update\"`，先用 `bash <kuBin> query-content --doc-id <docId> --protocol json` 确认是否存在原生 `type: \"diagram\"`；若存在且 `confirmDiagramOverwrite != true`，立即中止并返回 `ok: false`。\n5. 先运行 `python3 <mdToKuScript> --input <inputMarkdown> --doc-id <docId> --output <outputMarkdown> --meta <metaJson> --ku-bin <kuBin> --dry`，根据规范直接修复 `inputMarkdown` 中的 Knowledge Sea 专属阅读标记（`==...==`、`::...::`）、粗体隐患（`bold_hazards`）、过长标题（`long_headings`）、JSX 裸 `<` 行警告及失效本地非图片链接，并在 `fixesApplied` 中简述修改。\n6. 再运行 `python3 <mdToKuScript>` 带 `--img-cache <imageCacheJson> --upload-images{reuse_suffix}` 生成最终 `<outputMarkdown>` 和 `<metaJson>`。\n7. 最后运行 `python3 <verifyScript> --doc-id <docId> --username <username> --markdown <outputMarkdown> --meta <metaJson> --wait <verifyWaitSec> --retries <verifyRetries> --ku-bin <kuBin>{allow_diagram_suffix}`，必须等待退出码 0 且回读 `VERIFIED` 通过。\n8. 最终 JSON 必须包含 `docId` 和完整可点击 `docUrl`（`https://ku.baidu-int.com/knowledge/<spaceGuid>/<groupGuid>/<repositoryGuid>/<docGuid>` 4 段路径）；create 优先用 `create-doc` 的 `result.url`，缺失时执行 `query-content --show-doc-info=true --protocol json` 提取 `docInfo.url`/`url`/`docUrl`，update 可使用任务参数里的 `existingDocUrl` 作为已验证 fallback。严禁返回 1 段 `/knowledge/<docId>` 链接。\n9. 全程严禁打印或返回任何 token/AK/SK/cookie；最终仅输出约定的 JSON 对象。",
         serde_json::to_string_pretty(&params).unwrap_or_default(),
-        if reuse { " --reuse-existing-images" } else { "" },
-        if allow_diagram { " --allow-diagram-overwrite" } else { "" },
     )
 }
 
@@ -332,6 +406,21 @@ pub async fn execute(ctx: &JobContext, payload: &PublishPayload) -> Result<Value
         }
     }
     let _ = augmented_path();
+
+    let existing_doc_url = ctx
+        .state
+        .get_publish_target(&payload.slug, "baidu-ku")
+        .map_err(HarnessError::from)?
+        .and_then(|target| {
+            let doc_id = payload.doc_id.as_deref().unwrap_or("");
+            if !doc_id.is_empty() && target.remote_id == doc_id {
+                target
+                    .remote_url
+                    .filter(|url| is_full_ku_doc_url(url, Some(doc_id)))
+            } else {
+                None
+            }
+        });
 
     let content = ctx.load_for_job()?;
     let article = content
@@ -427,6 +516,7 @@ pub async fn execute(ctx: &JobContext, payload: &PublishPayload) -> Result<Value
             &ku_bin,
             &wait_sec,
             &retries,
+            existing_doc_url.as_deref(),
         );
         let request = HarnessRequest {
             job_id: ctx.job.id.clone(),
@@ -498,12 +588,24 @@ pub async fn execute(ctx: &JobContext, payload: &PublishPayload) -> Result<Value
             .map(str::to_string)
             .or_else(|| payload.doc_id.clone().filter(|v| !v.trim().is_empty()))
             .ok_or_else(|| HarnessError::retryable("DSH 返回缺少 docId"))?;
-        let doc_url = parsed
+        let parsed_doc_url = parsed
             .get("docUrl")
             .and_then(Value::as_str)
-            .filter(|v| !v.trim().is_empty())
-            .map(str::to_string)
-            .unwrap_or_else(|| format!("https://ku.baidu-int.com/knowledge/{doc_id}"));
+            .filter(|url| is_full_ku_doc_url(url, Some(&doc_id)))
+            .map(str::to_string);
+        let doc_url = if let Some(url) = parsed_doc_url {
+            url
+        } else if let Some(url) = existing_doc_url.clone() {
+            url
+        } else {
+            query_ku_doc_url(&ku_bin, &doc_id, payload.username.as_deref())
+                .await
+                .ok_or_else(|| {
+                    HarnessError::retryable(
+                        "Ku 发布已验证，但无法解析完整 4 段文档链接；请检查 query-content --show-doc-info=true 返回",
+                    )
+                })?
+        };
 
         let output_md = std::fs::read_to_string(&converted).unwrap_or_else(|_| markdown.clone());
         let payload_hash = format!("{:x}", Sha256::digest(output_md.as_bytes()));
@@ -516,6 +618,9 @@ pub async fn execute(ctx: &JobContext, payload: &PublishPayload) -> Result<Value
         let result_value = json!({
             "ok": true,
             "engine": "dsh",
+            "slug": payload.slug,
+            "title": article.title,
+            "mode": payload.mode,
             "docId": doc_id,
             "docUrl": doc_url,
             "verified": true,

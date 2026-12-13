@@ -2487,3 +2487,81 @@ html:has(.quick-create[open]) { overflow: hidden; }
   background: var(--surface);
 }
 .anchor-history { display: block; margin-top: -.2rem; }
+
+/* Persistent article title while scrolling */
+.sticky-article-title {
+  position: fixed;
+  top: 3.5rem;
+  left: 50%;
+  z-index: 25;
+  display: flex;
+  align-items: center;
+  width: min(var(--shell-width), calc(100vw - 2.5rem));
+  min-height: 2.35rem;
+  padding: .3rem .62rem .3rem .82rem;
+  color: var(--fg);
+  background: var(--surface);
+  background: color-mix(in srgb, var(--surface) 88%, transparent);
+  border: 1px solid var(--line);
+  border-top: 0;
+  border-radius: 0 0 12px 12px;
+  box-shadow: var(--shadow-card);
+  -webkit-backdrop-filter: blur(18px) saturate(1.18);
+  backdrop-filter: blur(18px) saturate(1.18);
+  opacity: 0;
+  pointer-events: none;
+  transform: translateX(-50%) translateY(-.45rem);
+  transition: opacity 180ms var(--ease), transform 180ms var(--ease);
+}
+.sticky-article-title.visible {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateX(-50%) translateY(0);
+}
+.sticky-article-title-button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .75rem;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  color: var(--fg);
+  font-weight: 600;
+  text-align: start;
+  background: transparent;
+  border: 0;
+  border-radius: 7px;
+  box-shadow: none;
+}
+.sticky-article-title-button:hover:not(:disabled) {
+  color: var(--accent-strong);
+  background: transparent;
+  box-shadow: none;
+  transform: none;
+}
+.sticky-article-title-button:active:not(:disabled) { transform: none; }
+.sticky-article-title-text {
+  min-width: 0;
+  overflow: hidden;
+  font-size: .92rem;
+  line-height: 1.45;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sticky-article-title-action {
+  flex: none;
+  color: var(--muted);
+  font-size: .76rem;
+  font-weight: 500;
+}
+.sticky-article-title-button:hover:not(:disabled) .sticky-article-title-action { color: var(--accent-strong); }
+
+@media (max-width: 36rem) {
+  .sticky-article-title-action { display: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sticky-article-title { transition: none; }
+}

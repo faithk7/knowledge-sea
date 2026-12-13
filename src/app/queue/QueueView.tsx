@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import type { Job, JobLog } from "../../lib/store/types";
 
-function parseJobData(json: string | null): { title?: unknown; slug?: unknown; prompt?: unknown; instruction?: unknown } | null {
+function parseJobData(json: string | null): Record<string, unknown> | null {
   try { return JSON.parse(json ?? "null"); } catch { return null; }
 }
 
@@ -161,17 +161,25 @@ export function QueueView({ articleTitles }: { articleTitles: Record<string, str
       {!loaded ? <p className="hint" role="status" aria-live="polite">加载中…</p> : jobs.length === 0 ? <p className="hint">暂无任务。</p> : (
         <div className="list">{jobs.map((job) => {
           const result = job.status === "done" ? parseJobData(job.resultJson) : null;
-          const slug = typeof result?.slug === "string" ? result.slug : "";
           const payloadData = parseJobData(job.payloadJson);
-          const requestedTitle = payloadData?.title;
-          const publishedTitle = Object.hasOwn(articleTitles, slug) ? articleTitles[slug] : result?.title;
-          const rewriteSlug = typeof payloadData?.slug === "string" ? payloadData.slug : "";
+          const payloadSlug = typeof payloadData?.slug === "string" ? payloadData.slug : "";
+          const slug = (typeof result?.slug === "string" ? result.slug : "") || (job.type === "publish_baidu_ku" ? payloadSlug : "");
+          const payloadTitle = typeof payloadData?.title === "string" ? payloadData.title.trim() : "";
+          const resultTitle = typeof result?.title === "string" ? result.title.trim() : "";
+          const publishedTitle = (Object.hasOwn(articleTitles, slug) ? articleTitles[slug] : "") || resultTitle;
+          const rewriteSlug = payloadSlug;
           const rewriteTitle = rewriteSlug && Object.hasOwn(articleTitles, rewriteSlug) ? articleTitles[rewriteSlug] : rewriteSlug;
+          const kuPublishTitle = publishedTitle || payloadTitle || payloadSlug || "文章";
           const title = job.type === "generate_article"
-            ? (typeof publishedTitle === "string" && publishedTitle.trim()) || (typeof requestedTitle === "string" && requestedTitle.trim()) || "生成文章"
+            ? publishedTitle || payloadTitle || "生成文章"
             : job.type === "rewrite_article"
-              ? `改写：${rewriteTitle || (typeof publishedTitle === "string" && publishedTitle.trim()) || "文章"}`
-              : job.type;
+              ? `改写：${rewriteTitle || publishedTitle || "文章"}`
+              : job.type === "publish_baidu_ku"
+                ? `${payloadData?.mode === "update" ? "重新发布到 Ku" : "发布到 Ku"}：${kuPublishTitle}`
+                : job.type;
+          const kuDocUrl = job.type === "publish_baidu_ku" && typeof result?.docUrl === "string" ? result.docUrl.trim() : "";
+          const kuDocId = job.type === "publish_baidu_ku" && typeof result?.docId === "string" ? result.docId.trim() : "";
+          const kuDocLink = /^https?:\/\//i.test(kuDocUrl) ? kuDocUrl : "";
           const jobBusy = pending?.startsWith(`${job.id}:`) ?? false;
           const pendingKey = (key: string) => pending === `${job.id}:${key}`;
           const isExpanded = expanded === job.id;
@@ -190,10 +198,17 @@ export function QueueView({ articleTitles }: { articleTitles: Record<string, str
                 {job.finishedAt ? <time>结束 {new Date(job.finishedAt).toLocaleString()}</time> : null}
               </div>
               {job.error && <p className="error" role="alert">{job.error}</p>}
+              {job.type === "publish_baidu_ku" && job.status === "done" && (kuDocUrl || kuDocId) && (
+                <p className="hint">
+                  Ku 文档：{kuDocLink ? <a href={kuDocLink} target="_blank" rel="noreferrer">{kuDocUrl}</a> : (kuDocUrl || "链接缺失")}
+                  {kuDocId ? ` · docId：${kuDocId}` : ""}
+                </p>
+              )}
               <div className="actions">
                 {(job.status === "queued" || job.status === "running") && <button type="button" className="secondary" disabled={jobBusy} aria-busy={pendingKey("cancel")} onClick={() => void action(job, "cancel")}>{pendingKey("cancel") ? "处理中…" : "取消"}</button>}
                 {(job.status === "failed" || job.status === "cancelled") && <><button type="button" disabled={jobBusy} aria-busy={pendingKey("retry")} onClick={() => void action(job, "retry")}>{pendingKey("retry") ? "处理中…" : "重试"}</button><button type="button" className="secondary" disabled={jobBusy} aria-busy={pendingKey("adjusted-retry")} aria-expanded={retryEditor?.jobId === job.id} aria-controls={`retry-editor-${job.id}`} onClick={() => openAdjustedRetry(job)}>{pendingKey("adjusted-retry") ? "处理中…" : "调整后重试"}</button></>}
-                {slug && <Link href={`/articles/${slug}/`}>阅读成果</Link>}
+                {kuDocLink && <a href={kuDocLink} target="_blank" rel="noreferrer">查看如流文档 ↗</a>}
+                {slug && <Link href={`/articles/${slug}/`}>{job.type === "publish_baidu_ku" ? "阅读原文" : "阅读成果"}</Link>}
                 {job.status === "queued" && <><button type="button" className="secondary" disabled={jobBusy} aria-busy={pendingKey("up")} onClick={() => void action(job, "up")}>{pendingKey("up") ? "处理中…" : "上调"}</button><button type="button" className="secondary" disabled={jobBusy} aria-busy={pendingKey("down")} onClick={() => void action(job, "down")}>{pendingKey("down") ? "处理中…" : "下调"}</button></>}
                 <button type="button" className="secondary" id={toggleId} aria-expanded={isExpanded} aria-controls={logsId} onClick={() => setExpanded(isExpanded ? null : job.id)}>{isExpanded ? "收起日志" : "运行日志"}</button>
                 {finished && (

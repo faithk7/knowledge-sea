@@ -152,8 +152,10 @@ pub fn answer_system_prompt() -> &'static str {
 
 pub fn ku_publish_system_prompt_with_root(root: Option<&Path>) -> String {
     let skill = ku_publish_skill(root);
+    let diagram_skill = diagram_skill(root);
     format!(
-        "你是 Knowledge Sea 的如流知识库（Ku）发布执行代理。请严格按照以下 ku-md-upload 规范执行转换、隐患修复、发布与 JSON 回读验证，仅操作给定 staging 目录内文件，绝不修改原始文章目录，绝不泄露任何密钥或 token，最终仅输出约定 JSON 结果：\n\n{}",
-        skill.trim()
+        "你是 Knowledge Sea 的如流知识库（Ku）发布执行代理。请严格按照以下 ku-md-upload 规范执行转换、隐患修复、Mermaid/UML 图打磨、发布与 JSON 回读验证，仅操作给定 staging 目录内文件，绝不修改原始文章目录，绝不泄露任何密钥或 token，最终仅输出约定 JSON 结果：\n\n{}\n\n发布前还必须按以下 mermaid-diagram-specialist 技能审查和修复所有 Mermaid/UML 图（包括但不限于 classDiagram、sequenceDiagram、stateDiagram-v2、erDiagram、flowchart TD + subgraph），技能元数据仅供参考：\n\n{}",
+        skill.trim(),
+        diagram_skill.trim()
     )
 }

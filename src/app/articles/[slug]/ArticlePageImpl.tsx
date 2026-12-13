@@ -7,6 +7,7 @@ import { toMeta } from "../../../lib/meta";
 import { relatedTo } from "../../../lib/recommend";
 import { getSite, labelMap } from "../../../lib/site";
 import { ArticleWorkbench } from "../../../components/ArticleWorkbench";
+import { StickyArticleTitle } from "../../../components/StickyArticleTitle";
 
 
 export type ArticleParams = { params: Promise<{ slug: string }> };
@@ -51,6 +52,7 @@ export async function ArticlePageImpl({ params, starredSlugs }: ArticleParams & 
   return (
     <>
       <article className={article.headings.length ? "article-with-toc" : undefined} lang={article.language === "zh" ? "zh-CN" : "en"}>
+        <StickyArticleTitle key={article.slug} title={article.title} />
         <ArticleHeader article={{ ...article, starred: starredSlugs?.has(article.slug) }} labels={labels} basePath="/search/" />
         {article.headings.length > 0 && (
           <ArticleToc headings={article.headings} language={article.language} />
