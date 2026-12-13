@@ -1410,7 +1410,7 @@ async fn export_publish_settings_targets_preflight_and_enqueue_contract() {
     assert_eq!(publish.status(), StatusCode::ACCEPTED);
     let publish = body_json(publish).await;
     assert_eq!(publish["job"]["type"], "publish_baidu_ku");
-    assert_eq!(publish["job"]["profileId"], "system");
+    assert_eq!(publish["job"]["profileId"], "ku-publish-default");
 }
 
 fn base64_decode_test_png() -> Vec<u8> {

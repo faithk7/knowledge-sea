@@ -8,6 +8,8 @@ const EMBEDDED_RESEARCH_SKILL: &str =
     include_str!("../../../config/dsh-skills/deep-research-sources.md");
 const EMBEDDED_DYNAMIC_WORKFLOW_SKILL: &str =
     include_str!("../../../config/dsh-skills/dynamic-research-workflow.md");
+const EMBEDDED_KU_PUBLISH_SKILL: &str =
+    include_str!("../../../config/dsh-skills/ku-md-upload.md");
 
 fn diagram_skill(root: Option<&Path>) -> String {
     root.and_then(|root| {
@@ -28,6 +30,13 @@ fn dynamic_workflow_skill(root: Option<&Path>) -> String {
         fs::read_to_string(root.join("config/dsh-skills/dynamic-research-workflow.md")).ok()
     })
     .unwrap_or_else(|| EMBEDDED_DYNAMIC_WORKFLOW_SKILL.to_string())
+}
+
+fn ku_publish_skill(root: Option<&Path>) -> String {
+    root.and_then(|root| {
+        fs::read_to_string(root.join("config/dsh-skills/ku-md-upload.md")).ok()
+    })
+    .unwrap_or_else(|| EMBEDDED_KU_PUBLISH_SKILL.to_string())
 }
 
 pub fn article_system_prompt(taxonomy: &Taxonomy) -> String {
@@ -139,4 +148,12 @@ pub const ANSWER_SYSTEM_PROMPT: &str = "你是 Knowledge Sea 的文章问答助�
 
 pub fn answer_system_prompt() -> &'static str {
     ANSWER_SYSTEM_PROMPT
+}
+
+pub fn ku_publish_system_prompt_with_root(root: Option<&Path>) -> String {
+    let skill = ku_publish_skill(root);
+    format!(
+        "你是 Knowledge Sea 的如流知识库（Ku）发布执行代理。请严格按照以下 ku-md-upload 规范执行转换、隐患修复、发布与 JSON 回读验证，仅操作给定 staging 目录内文件，绝不修改原始文章目录，绝不泄露任何密钥或 token，最终仅输出约定 JSON 结果：\n\n{}",
+        skill.trim()
+    )
 }

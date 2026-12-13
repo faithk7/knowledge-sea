@@ -1,10 +1,11 @@
-import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
-import type { JobHandler } from "../types";
+import { kuPublishSystemPrompt } from "../../harness/prompts";
+import { getHarnessAdapter } from "../../harness/registry";
 import { publishMarkdown, publishTargetFromResult, resolveKuBin, runKuPreflight } from "../../export/server";
+import type { JobHandler } from "../types";
 
 const payloadSchema = z.object({
   slug: z.string().min(1),
@@ -25,100 +26,105 @@ const payloadSchema = z.object({
 
 type JsonRecord = Record<string, unknown>;
 
-function terminateProcessTree(child: { pid?: number; kill: () => boolean }) {
-  if (process.platform !== "win32" && child.pid) {
-    try {
-      process.kill(-child.pid, "SIGTERM");
-      return;
-    } catch {}
-  }
-  child.kill();
-}
-
 function permanent(message: string): Error {
   const error = new Error(message) as Error & { retryable?: boolean };
   error.retryable = false;
   return error;
 }
 
+function redactSecrets(text: string): string {
+  return text
+    .replace(/((?:token|secret|password|passwd|cookie|ak|sk|access[_-]?key|secret[_-]?key)\s*[=:]\s*)[^\s,;]+/gi, "$1[redacted]")
+    .replace(/((?:token|secret|password|ak|sk)=)[^&\s]+/gi, "$1[redacted]");
+}
+
 function authFailure(text: string): boolean {
-  return /\b(?:401|403)\b| unauthorized |forbidden|认证|鉴权/i.test(text);
+  return /\b(?:401|403)\b|unauthorized|forbidden|认证|鉴权/i.test(text);
 }
 
-function jsonObject(stdout: string): JsonRecord | null {
-  const start = stdout.indexOf("{");
-  if (start < 0) return null;
-  try { return JSON.parse(stdout.slice(start)) as JsonRecord; } catch { return null; }
+function parseDshJson(output: string): JsonRecord | null {
+  const trimmed = output.trim();
+  try {
+    const direct = JSON.parse(trimmed) as unknown;
+    if (direct && typeof direct === "object" && !Array.isArray(direct)) return direct as JsonRecord;
+  } catch {}
+  const fenceRegex = /```(?:json)?\s*(\{[\s\S]*?\})\s*```/g;
+  let last: JsonRecord | null = null;
+  for (const match of trimmed.matchAll(fenceRegex)) {
+    try {
+      const parsed = JSON.parse(match[1]!) as unknown;
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) last = parsed as JsonRecord;
+    } catch {}
+  }
+  if (last) return last;
+  for (let idx = trimmed.lastIndexOf("{"); idx >= 0; idx = trimmed.lastIndexOf("{", idx - 1)) {
+    try {
+      const parsed = JSON.parse(trimmed.slice(idx)) as unknown;
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        const record = parsed as JsonRecord;
+        if ("ok" in record || "docId" in record) return record;
+      }
+    } catch {}
+  }
+  return null;
 }
 
-async function runKuCreate(kuBin: string, payload: z.infer<typeof payloadSchema>, signal: AbortSignal): Promise<{ docId: string; docUrl?: string }> {
-  const args = [kuBin, "create-doc", "--create-mode=empty", "--title", payload.title ?? ""];
-  if (payload.repoId) args.push("--repo-id", payload.repoId);
-  if (payload.parentDocId) args.push("--parent-doc-id", payload.parentDocId);
-  return new Promise((resolvePromise, reject) => {
-    const child = spawn("bash", args, { stdio: ["ignore", "pipe", "pipe"], detached: process.platform !== "win32" });
-    let stdout = "";
-    let stderr = "";
-    const abort = () => terminateProcessTree(child);
-    signal.addEventListener("abort", abort, { once: true });
-    child.stdout.on("data", (chunk) => { stdout += chunk; });
-    child.stderr.on("data", (chunk) => { stderr += chunk; });
-    child.on("error", reject);
-    child.on("close", (code) => {
-      signal.removeEventListener("abort", abort);
-      if (signal.aborted) return reject(new Error("任务已取消"));
-      const text = `${stdout}\n${stderr}`;
-      if (code !== 0) {
-        const message = `创建知识库文档失败：${text.slice(-500)}`;
-        return reject(authFailure(text) ? permanent("知识库认证失败（401/403）。请通过 ugate-auth 重新登录后重试。") : new Error(message));
-      }
-      const parsed = jsonObject(stdout);
-      const result = parsed?.result as JsonRecord | undefined;
-      const docId = String(result?.docGuid ?? result?.docId ?? "");
-      if (!docId) return reject(new Error(`创建知识库文档失败：返回中缺少 docGuid`));
-      resolvePromise({ docId, docUrl: typeof result?.url === "string" ? result.url : undefined });
-    });
-  });
-}
-
-async function runBridge(args: string[], ctx: { signal: AbortSignal; log: (level: "info" | "warn" | "error", message: string) => void }): Promise<JsonRecord> {
-  return new Promise((resolvePromise, reject) => {
-    const child = spawn("python3", args, { stdio: ["ignore", "pipe", "pipe"], detached: process.platform !== "win32" });
-    let buffer = "";
-    let stderr = "";
-    let final: JsonRecord | null = null;
-    const abort = () => {
-      ctx.log("warn", "收到取消请求，正在终止 Ku 发布子进程；若覆盖发布已开始，远端文档可能已被更新");
-      terminateProcessTree(child);
-    };
-    ctx.signal.addEventListener("abort", abort, { once: true });
-    child.stdout.on("data", (chunk) => {
-      buffer += chunk;
-      const lines = buffer.split("\n");
-      buffer = lines.pop() ?? "";
-      for (const line of lines) {
-        if (!line.trim()) continue;
-        try {
-          const event = JSON.parse(line) as JsonRecord;
-          if (event.type === "progress") ctx.log("info", `[${String(event.stage ?? "ku")}] ${String(event.message ?? "")}`);
-          if (event.type === "result") final = event;
-        } catch {
-          ctx.log("info", line);
-        }
-      }
-    });
-    child.stderr.on("data", (chunk) => { stderr += chunk; });
-    child.on("error", reject);
-    child.on("close", (code) => {
-      ctx.signal.removeEventListener("abort", abort);
-      if (ctx.signal.aborted) return reject(new Error("任务已取消"));
-      if (code !== 0 || !final || final.ok !== true) {
-        const errorText = String((final as JsonRecord | null)?.error ?? stderr ?? "Ku 发布桥接失败");
-        return reject(authFailure(errorText) ? permanent("知识库认证失败（401/403）。请通过 ugate-auth 重新登录后重试。") : new Error(errorText));
-      }
-      resolvePromise(final);
-    });
-  });
+function buildPublishPrompt(args: {
+  payload: z.infer<typeof payloadSchema>;
+  articleTitle: string;
+  staging: string;
+  input: string;
+  output: string;
+  meta: string;
+  cache: string;
+  scriptsDir: string;
+  kuBin: string;
+  waitSec: string;
+  retries: string;
+}): string {
+  const reuse = args.payload.reuseExistingImages !== false;
+  const allowDiagram = args.payload.confirmDiagramOverwrite === true;
+  const params = {
+    slug: args.payload.slug,
+    articleTitle: args.articleTitle,
+    mode: args.payload.mode,
+    docId: args.payload.docId ?? null,
+    title: args.payload.title ?? args.articleTitle,
+    repoId: args.payload.repoId ?? null,
+    parentDocId: args.payload.parentDocId ?? null,
+    username: args.payload.username,
+    reuseExistingImages: reuse,
+    confirmDiagramOverwrite: allowDiagram,
+    verifyWaitSec: args.waitSec,
+    verifyRetries: args.retries,
+    paths: {
+      stagingDir: args.staging,
+      inputMarkdown: args.input,
+      outputMarkdown: args.output,
+      metaJson: args.meta,
+      imageCacheJson: args.cache,
+      mdToKuScript: join(args.scriptsDir, "md_to_ku.py"),
+      verifyScript: join(args.scriptsDir, "ku_publish_verify.py"),
+      kuBin: args.kuBin,
+    },
+  };
+  return [
+    "请按照 `ku-md-upload` 规范，将暂存目录中的文章发布到如流知识库（Ku）并完成 JSON 回读验证。",
+    "",
+    "任务参数：",
+    "```json",
+    JSON.stringify(params, null, 2),
+    "```",
+    "",
+    "执行要求：",
+    "1. 仅读取和修改 stagingDir 下的 `inputMarkdown` 及产物文件，绝不修改原文章目录。",
+    "2. 若 `mode == \"create\"`，先用 `bash <kuBin> create-doc --create-mode=empty --title ...`（可选 `--repo-id` / `--parent-doc-id`）创建空文档并获取 `docGuid` 与 `url`。",
+    "3. 若 `mode == \"update\"`，先用 `bash <kuBin> query-content --doc-id <docId> --protocol json` 确认是否存在原生 `type: \"diagram\"`；若存在且 `confirmDiagramOverwrite != true`，立即中止并返回 `ok: false`。",
+    "4. 先运行 `python3 <mdToKuScript> --input <inputMarkdown> --doc-id <docId> --output <outputMarkdown> --meta <metaJson> --ku-bin <kuBin> --dry`，根据规范直接修复 `inputMarkdown` 中的 Knowledge Sea 专属阅读标记（`==...==`、`::...::`）、粗体隐患（`bold_hazards`）、过长标题（`long_headings`）、JSX 裸 `<` 行警告及失效本地非图片链接，并在 `fixesApplied` 中简述修改。",
+    `5. 再运行 \`python3 <mdToKuScript>\` 带 \`--img-cache <imageCacheJson> --upload-images${reuse ? " --reuse-existing-images" : ""}\` 生成最终 \`<outputMarkdown>\` 和 \`<metaJson>\`。`,
+    `6. 最后运行 \`python3 <verifyScript> --doc-id <docId> --username <username> --markdown <outputMarkdown> --meta <metaJson> --wait <verifyWaitSec> --retries <verifyRetries> --ku-bin <kuBin>${allowDiagram ? " --allow-diagram-overwrite" : ""}\`，必须等待退出码 0 且回读 \`VERIFIED\` 通过。`,
+    "7. 全程严禁打印或返回任何 token/AK/SK/cookie；最终仅输出约定的 JSON 对象。",
+  ].join("\n");
 }
 
 export const publishBaiduKuHandler: JobHandler<z.infer<typeof payloadSchema>, JsonRecord> = {
@@ -136,6 +142,7 @@ export const publishBaiduKuHandler: JobHandler<z.infer<typeof payloadSchema>, Js
     if (!payload.username) throw permanent("缺少 uuapUsername，请先填写发布设置");
     if (!existsSync(payload.kuBinPath)) throw permanent(`未找到 ku CLI：${payload.kuBinPath}`);
 
+    // Defense-in-depth native <diagram> guard before invoking DSH.
     const preflight = await runKuPreflight(process.cwd(), ctx.state, payload);
     if (preflight.hardBlock) throw permanent(`${preflight.hardBlock}；请勾选确认覆盖流程图后重试`);
 
@@ -143,7 +150,7 @@ export const publishBaiduKuHandler: JobHandler<z.infer<typeof payloadSchema>, Js
     rmSync(staging, { recursive: true, force: true });
     mkdirSync(staging, { recursive: true });
     try {
-      const { markdown, articleDir } = await publishMarkdown(process.cwd(), ctx.state, payload);
+      const { markdown, articleDir, articleTitle } = await publishMarkdown(process.cwd(), ctx.state, payload);
       const assets = join(articleDir, "assets");
       if (existsSync(assets)) cpSync(assets, join(staging, "assets"), { recursive: true });
       const input = join(staging, "input.md");
@@ -152,49 +159,76 @@ export const publishBaiduKuHandler: JobHandler<z.infer<typeof payloadSchema>, Js
       const cache = join(process.cwd(), ".data", "ku-image-cache.json");
       writeFileSync(input, markdown, "utf8");
 
-      let docId = payload.docId ?? "";
-      let createUrl: string | undefined;
-      if (payload.mode === "create") {
-        ctx.log("info", "创建空知识库文档");
-        const created = await runKuCreate(payload.kuBinPath, payload, ctx.signal);
-        docId = created.docId;
-        createUrl = created.docUrl;
-        ctx.log("info", `已创建知识库文档：${docId}`);
+      const adapter = getHarnessAdapter(ctx.profile.adapter);
+      const userPrompt = buildPublishPrompt({
+        payload,
+        articleTitle,
+        staging,
+        input,
+        output: converted,
+        meta,
+        cache,
+        scriptsDir: join(process.cwd(), "scripts", "publish"),
+        kuBin: payload.kuBinPath,
+        waitSec: process.env.KU_VERIFY_WAIT ?? "15",
+        retries: process.env.KU_VERIFY_RETRIES ?? "4",
+      });
+
+      let dshResult: Awaited<ReturnType<typeof adapter.run>>;
+      try {
+        dshResult = await adapter.run({
+          jobId: ctx.job.id,
+          jobType: ctx.job.type,
+          profile: ctx.profile,
+          systemPrompt: kuPublishSystemPrompt(),
+          userPrompt,
+          articleTitle,
+          repos: [],
+          workingDir: staging,
+          signal: ctx.signal,
+          onLog: ctx.log,
+        });
+      } catch (error) {
+        const clean = redactSecrets((error as Error).message);
+        if (authFailure(clean)) throw permanent("知识库认证失败（401/403）。请通过 ugate-auth 重新登录后重试。");
+        const wrapped = new Error(clean) as Error & { retryable?: boolean };
+        wrapped.retryable = (error as { retryable?: boolean }).retryable;
+        throw wrapped;
+      }
+      if (ctx.signal.aborted) throw new Error("任务已取消或超时");
+
+      const parsed = parseDshJson(dshResult.outputText);
+      if (!parsed) throw new Error(`DSH 未返回可解析的 Ku 发布 JSON 结果：${redactSecrets(dshResult.outputText.slice(0, 300))}`);
+      if (parsed.ok !== true || parsed.verified !== true) {
+        const errText = redactSecrets(typeof parsed.error === "string" && parsed.error ? parsed.error : "DSH 发布未通过 Ku 回读验证");
+        if (authFailure(errText)) throw permanent("知识库认证失败（401/403）。请通过 ugate-auth 重新登录后重试。");
+        if (errText.includes("原生流程图") || errText.includes("diagram")) throw permanent(errText);
+        throw new Error(errText);
       }
 
-      const bridge = join(process.cwd(), "scripts/publish/ku_bridge.py");
-      const prepareArgs = [
-        bridge, "prepare",
-        "--input", input,
-        "--doc-id", docId,
-        "--output", converted,
-        "--meta", meta,
-        "--img-cache", cache,
-        "--upload-images",
-        "--ku-bin", payload.kuBinPath,
-      ];
-      if (payload.reuseExistingImages !== false) prepareArgs.push("--reuse-existing-images");
-      const prepared = await runBridge(prepareArgs, ctx);
-      if (prepared.ok !== true) throw new Error("Ku Markdown 转换失败");
+      const docId = (typeof parsed.docId === "string" && parsed.docId.trim()) ? parsed.docId.trim() : (payload.docId ?? "");
+      if (!docId) throw new Error("DSH 返回缺少 docId");
+      const docUrl = (typeof parsed.docUrl === "string" && parsed.docUrl.trim())
+        ? parsed.docUrl.trim()
+        : `https://ku.baidu-int.com/knowledge/${docId}`;
 
-      const publishArgs = [
-        bridge, "publish",
-        "--doc-id", docId,
-        "--username", payload.username,
-        "--markdown", converted,
-        "--meta", meta,
-        "--wait", process.env.KU_VERIFY_WAIT ?? "15",
-        "--retries", process.env.KU_VERIFY_RETRIES ?? "4",
-        "--ku-bin", payload.kuBinPath,
-      ];
-      if (payload.confirmDiagramOverwrite === true) publishArgs.push("--allow-diagram-overwrite");
-      const published = await runBridge(publishArgs, ctx);
       const outputMarkdown = existsSync(converted) ? readFileSync(converted, "utf8") : markdown;
       const payloadHash = createHash("sha256").update(outputMarkdown).digest("hex");
+      let metaValue: unknown = parsed.meta ?? {};
+      if (existsSync(meta)) {
+        try { metaValue = JSON.parse(readFileSync(meta, "utf8")); } catch {}
+      }
+
       const result: JsonRecord = {
-        ...published,
+        ok: true,
+        engine: "dsh",
         docId,
-        docUrl: createUrl ?? published.docUrl,
+        docUrl,
+        verified: true,
+        verifiedCounts: parsed.verifiedCounts ?? {},
+        fixesApplied: Array.isArray(parsed.fixesApplied) ? parsed.fixesApplied : [],
+        warnings: Array.isArray(parsed.warnings) ? parsed.warnings : [],
+        meta: metaValue,
         payloadHash,
       };
       ctx.state.upsertPublishTarget(publishTargetFromResult(payload.slug, ctx.job.id, payload, result));

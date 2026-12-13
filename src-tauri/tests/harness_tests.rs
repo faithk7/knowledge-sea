@@ -207,6 +207,31 @@ fn dsh_patch_yaml_matches_generate_rewrite_and_answer_modes() {
             .unwrap_or_else(|| panic!("missing {id}"));
         assert_eq!(entry["disabled"], json!(true));
     }
+
+    let publish_yaml = build_dsh_patch_yaml(
+        &profile.backend,
+        &profile.model,
+        true,
+        Some("publish_baidu_ku"),
+        root.path(),
+    )
+    .expect("publish yaml");
+    let publish_entries = parse_entries(&publish_yaml);
+    let publish_skill = publish_entries
+        .iter()
+        .find(|e| e.get("id") == Some(&json!("skill-filesystem")))
+        .expect("publish skill-filesystem");
+    assert!(publish_skill["config"]["customSkillDirs"][0]
+        .as_str()
+        .expect("skill dir")
+        .ends_with("config/dsh-skills"));
+    for id in ["tool-workflow", "tool-subagent", "tool-subagent-fork"] {
+        let entry = publish_entries
+            .iter()
+            .find(|e| e.get("id") == Some(&json!(id)))
+            .unwrap_or_else(|| panic!("missing publish {id}"));
+        assert_eq!(entry["disabled"], json!(true));
+    }
 }
 
 #[test]

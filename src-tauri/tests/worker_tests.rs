@@ -1348,7 +1348,7 @@ fn write_fake_ku(root: &Path, diagram: bool) -> std::path::PathBuf {
 }
 
 #[tokio::test]
-async fn publish_baidu_ku_system_job_end_to_end_persists_target() {
+async fn publish_baidu_ku_dsh_job_end_to_end_persists_target() {
     std::env::set_var("KU_VERIFY_WAIT", "0");
     std::env::set_var("KU_VERIFY_RETRIES", "1");
     let root = setup_workspace();
@@ -1360,15 +1360,41 @@ async fn publish_baidu_ku_system_job_end_to_end_persists_target() {
         "includeNotes": false, "kuBinPath": ku
     });
     let (job, _) = queue
-        .enqueue_job("publish_baidu_ku", &payload, "system", None, None, None, None)
+        .enqueue_job("publish_baidu_ku", &payload, "ku-publish-default", None, None, None, None)
         .expect("enqueue");
     let claimed = queue.claim_next_job("test-worker", Some(60_000)).expect("claim").expect("job");
+    let adapter = FakeAdapter::new(Duration::ZERO, |req| {
+        assert_eq!(req.job_type, "publish_baidu_ku");
+        assert_eq!(req.profile.id, "ku-publish-default");
+        assert!(req.system_prompt.contains("ku-md-upload"));
+        assert!(req.system_prompt.contains("1180"));
+        assert!(req.user_prompt.contains("md_to_ku.py"));
+        assert!(req.user_prompt.contains("ku_publish_verify.py"));
+        assert!(req.user_prompt.contains("\"docId\": \"doc1\""));
+        if let Some(dir) = &req.working_dir {
+            std::fs::write(dir.join("ku-payload.md"), "<blockcode lang=\"ts\">const x = 1;</blockcode>\n").expect("write payload");
+            std::fs::write(dir.join("ku-meta.json"), r#"{"code_blocks":1}"#).expect("write meta");
+        }
+        HarnessResult {
+            output_text: json!({
+                "ok": true,
+                "docId": "doc1",
+                "docUrl": "https://ku.baidu-int.com/knowledge/doc1",
+                "verified": true,
+                "verifiedCounts": {"code_blocks": 1, "dup_h1": 0},
+                "fixesApplied": ["修复 1 处粗体隐患"],
+                "warnings": []
+            })
+            .to_string(),
+            ..Default::default()
+        }
+    });
     let ok = run_job(
         root.path().to_path_buf(),
         claimed,
         queue.clone(),
         state.clone(),
-        Arc::new(FakeAdapter::simple(Duration::ZERO)),
+        Arc::new(adapter),
         "test-worker",
         CancellationToken::new(),
     )
@@ -1377,8 +1403,10 @@ async fn publish_baidu_ku_system_job_end_to_end_persists_target() {
     assert!(ok, "job error: {:?}; logs: {:?}", finished.error, queue.list_logs(&job.id));
     assert_eq!(finished.status, JobStatus::Done);
     let result: serde_json::Value = serde_json::from_str(finished.result_json.as_deref().expect("result")).expect("result json");
+    assert_eq!(result["engine"], "dsh");
     assert_eq!(result["docId"], "doc1");
     assert_eq!(result["verified"], true);
+    assert_eq!(result["fixesApplied"], json!(["修复 1 处粗体隐患"]));
     assert!(result["payloadHash"].as_str().unwrap().len() == 64);
     let target = state.get_publish_target("existing", "baidu-ku").expect("target").expect("target");
     assert_eq!(target.remote_id, "doc1");
@@ -1399,7 +1427,7 @@ async fn publish_baidu_ku_blocks_native_diagram_without_confirmation() {
         "includeNotes": false, "kuBinPath": ku
     });
     let (job, _) = queue
-        .enqueue_job("publish_baidu_ku", &payload, "system", None, None, None, None)
+        .enqueue_job("publish_baidu_ku", &payload, "ku-publish-default", None, None, None, None)
         .expect("enqueue");
     let claimed = queue.claim_next_job("test-worker", Some(60_000)).expect("claim").expect("job");
     assert!(!run_job(

@@ -415,6 +415,7 @@ export function ExportPublishDrawer({ open, onClose, slug, articleTitle, notes, 
   const hasDiagramHardBlock = Boolean(preflight?.hardBlock) || (preflight?.diagramCount ?? 0) > 0;
   const jobResult = parseJobResult(job);
   const verifiedCounts = (jobResult?.verifiedCounts ?? jobResult?.counts ?? jobResult?.verification) as Record<string, unknown> | undefined;
+  const fixesApplied = Array.isArray(jobResult?.fixesApplied) ? jobResult.fixesApplied.filter((item): item is string => typeof item === "string" && item.trim().length > 0) : [];
   const docUrl = typeof jobResult?.docUrl === "string" ? jobResult.docUrl : typeof jobResult?.url === "string" ? jobResult.url : savedTarget?.remoteUrl;
   const kuCanAttempt = Boolean(preflight?.canPublish || (hasDiagramHardBlock && preflight?.ok));
 
@@ -533,6 +534,7 @@ export function ExportPublishDrawer({ open, onClose, slug, articleTitle, notes, 
             {target === "baidu-ku" && (
               <section style={sectionStyle} aria-labelledby="ku-publish-title">
                 <h3 id="ku-publish-title" style={{ margin: 0, fontSize: "1rem" }}>发布到如流知识库</h3>
+                <p className="hint" style={{ margin: ".35rem 0 0" }}>通过 DeepSeek Harness（DSH）按 <code>ku-md-upload</code> 规范自动修复格式隐患、发布并完成 JSON 回读验证。</p>
                 <div style={{ display: "flex", flexWrap: "wrap", gap: ".4rem 1rem", marginTop: ".65rem" }}>
                   <label className="check">
                     <input type="radio" name="ku-mode" checked={kuMode === "update"} onChange={() => setKuMode("update")} />
@@ -615,6 +617,14 @@ export function ExportPublishDrawer({ open, onClose, slug, articleTitle, notes, 
                     </div>
                     {docUrl && <p><a href={docUrl}>{docUrl}</a></p>}
                     {job?.error && <p className="error" role="alert">{job.error}</p>}
+                    {fixesApplied.length > 0 && (
+                      <div>
+                        <strong>DSH 自动修复项</strong>
+                        <ul style={{ margin: ".35rem 0 0 1.1rem", padding: 0 }}>
+                          {fixesApplied.map((fix, index) => <li key={`${fix}-${index}`}>{fix}</li>)}
+                        </ul>
+                      </div>
+                    )}
                     {verifiedCounts && (
                       <div>
                         <strong>回读验证计数</strong>

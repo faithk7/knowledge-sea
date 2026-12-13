@@ -13,6 +13,19 @@ backends:
     use_dsh_credentials: true
     reasoning: max
 
+  dsh-oneapi-publish:
+    type: dsh
+    binary: dsh
+    dsh_profile: headless
+    approval_policy: never
+    permission_mode: danger-full-access
+    provider: oneapi-comate
+    api: anthropic-messages
+    base_url: https://oneapi-comate.baidu-int.com
+    api_key_env: ONEAPI_COMATE_API_KEY
+    use_dsh_credentials: true
+    reasoning: high
+
   oneapi-http:
     type: openai-compatible
     base_url: https://oneapi-comate.baidu-int.com/v1
@@ -65,3 +78,21 @@ profiles:
       language: zh
       output_format: knowledge-sea-answer-v1
     context_budget_chars: 48000
+
+  ku-publish-default:
+    adapter: deepseek-harness
+    backend: dsh-oneapi-publish
+    model: DeepSeek-V4.1-Flash-内部
+    timeout_sec: 600
+    thinking: true
+    tools:
+      web_search:
+        enabled: false
+        provider: dsh
+      read_url:
+        enabled: false
+      mcp_servers: []
+    defaults:
+      language: zh
+      output_format: knowledge-sea-ku-publish-v1
+    context_budget_chars: 60000

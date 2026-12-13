@@ -77,3 +77,8 @@ export const codeCommentarySystemPrompt = `你是 Knowledge Sea 的代码注释�
 2. 代码块后用简短中文回应用户笔记，概括核心 takeaway。直接、克制，不写客套话和冗长背景。若引用片段来自旧版本正文，只基于片段本身解释，不假设它仍在当前正文中。`;
 
 export const answerSystemPrompt = `你是 Knowledge Sea 的文章问答助手。基于给定文章、锚定片段、线程历史与仓库上下文回答。回答要直接、标明不确定处，并在末尾列出“参考来源”要点。不要虚构引用。`;
+
+export function kuPublishSystemPrompt(): string {
+  const skill = readFileSync(new URL("../../../config/dsh-skills/ku-md-upload.md", import.meta.url), "utf8");
+  return `你是 Knowledge Sea 的如流知识库（Ku）发布执行代理。请严格按照以下 ku-md-upload 规范执行转换、隐患修复、发布与 JSON 回读验证，仅操作给定 staging 目录内文件，绝不修改原始文章目录，绝不泄露任何密钥或 token，最终仅输出约定 JSON 结果：\n\n${skill.trim()}`;
+}

@@ -163,13 +163,18 @@ pub async fn run_job(
         Ok(payload) => payload,
         Err(error) => return permanent_failure(&queue, &state, &job, owner, &error.message),
     };
-    let system_job = job.profile_id == "system" || job.job_type == "publish_baidu_ku";
+    let requested_profile = if job.job_type == "publish_baidu_ku" && job.profile_id == "system" {
+        "ku-publish-default"
+    } else {
+        job.profile_id.as_str()
+    };
+    let system_job = requested_profile == "system";
     let profile = if system_job {
         system_profile()
     } else {
         match resolve_profile(
             &root,
-            Some(&job.profile_id),
+            Some(requested_profile),
             ProfileKind::for_job_type(&job.job_type),
         ) {
             Ok(profile) if profile.adapter == adapter.id() => profile,

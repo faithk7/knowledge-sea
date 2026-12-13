@@ -90,7 +90,8 @@ export async function runJob(job: Job, queue = new QueueStore(), state = new Sta
   try {
     parsed = handler.payloadSchema.safeParse(JSON.parse(job.payloadJson));
     if (!parsed.success) throw new Error(`任务 payload 无效：${parsed.error.message}`);
-    profile = job.profileId === "system" || job.type === "publish_baidu_ku" ? systemProfile() : getProfile(job.profileId);
+    const requestedProfile = job.type === "publish_baidu_ku" && job.profileId === "system" ? "ku-publish-default" : job.profileId;
+    profile = requestedProfile === "system" ? systemProfile() : getProfile(requestedProfile);
   } catch (error) {
     queue.finishFailed(job.id, job.leaseOwner ?? "", (error as Error).message);
     return false;

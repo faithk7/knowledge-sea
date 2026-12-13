@@ -6,6 +6,9 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { migrate } from "../src/lib/db";
 import { composeNotesMarkdown } from "../src/lib/export/notes-markdown";
 import { prepareWechatDocument, runKuPreflight } from "../src/lib/export/server";
+import { DeepSeekHarnessAdapter } from "../src/lib/harness/deepseek";
+import { registerHarnessAdapter } from "../src/lib/harness/registry";
+import type { HarnessAdapter, HarnessRequest, HarnessResult } from "../src/lib/harness/types";
 import { QueueStore } from "../src/lib/store/queue";
 import { StateStore } from "../src/lib/store/state";
 import { runJob } from "../src/lib/worker/runner";
@@ -41,6 +44,7 @@ published_at: 2026-09-15
 
 ${markdown}`);
   if (!existsSync(join(root, "scripts"))) symlinkSync(join(originalRoot, "scripts"), join(root, "scripts"), "dir");
+  if (!existsSync(join(root, "config"))) symlinkSync(join(originalRoot, "config"), join(root, "config"), "dir");
 }
 
 function fakeKu() {
@@ -79,6 +83,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  registerHarnessAdapter(new DeepSeekHarnessAdapter());
   process.chdir(originalRoot);
   delete process.env.KU_VERIFY_WAIT;
   delete process.env.KU_VERIFY_RETRIES;
@@ -152,42 +157,88 @@ describe("Ku preflight and publish worker", () => {
     expect(result.meta).toBeTruthy();
   });
 
-  it("runs a system publish job end-to-end and persists the target without leaking secrets", async () => {
+  it("runs a DSH ku-publish job end-to-end with guideline and persists the target without leaking secrets", async () => {
     const { state, queue } = stores();
     const ku = fakeKu();
-    const { job } = queue.enqueueJob({ type: "publish_baidu_ku", payload: payload(ku), profileId: "system" });
+    let captured: HarnessRequest | null = null;
+    const mockAdapter: HarnessAdapter = {
+      id: "deepseek-harness",
+      async run(req): Promise<HarnessResult> {
+        captured = req;
+        if (req.workingDir) {
+          writeFileSync(join(req.workingDir, "ku-payload.md"), "<blockcode lang=\"ts\">const x = 1;</blockcode>\n", "utf8");
+          writeFileSync(join(req.workingDir, "ku-meta.json"), JSON.stringify({ code_blocks: 1 }), "utf8");
+        }
+        return {
+          outputText: JSON.stringify({
+            ok: true,
+            docId: "doc1",
+            docUrl: "https://ku.baidu-int.com/knowledge/doc1",
+            verified: true,
+            verifiedCounts: { code_blocks: 1, dup_h1: 0 },
+            fixesApplied: ["修复 1 处粗体隐患"],
+            warnings: [],
+          }),
+        };
+      },
+    };
+    registerHarnessAdapter(mockAdapter);
+
+    const { job } = queue.enqueueJob({ type: "publish_baidu_ku", payload: payload(ku), profileId: "ku-publish-default" });
     const claimed = queue.claimNext("worker")!;
     await expect(runJob(claimed, queue, state)).resolves.toBe(true);
+    expect(captured).not.toBeNull();
+    expect(captured!.profile.id).toBe("ku-publish-default");
+    expect(captured!.systemPrompt).toContain("ku-md-upload");
+    expect(captured!.systemPrompt).toContain("1180");
+    expect(captured!.userPrompt).toContain("md_to_ku.py");
+    expect(captured!.userPrompt).toContain("ku_publish_verify.py");
+
     const done = queue.getJob(job.id)!;
     expect(done.status).toBe("done");
     const result = JSON.parse(done.resultJson!);
-    expect(result).toMatchObject({ docId: "doc1", verified: true });
+    expect(result).toMatchObject({ engine: "dsh", docId: "doc1", verified: true, fixesApplied: ["修复 1 处粗体隐患"] });
     expect(result.payloadHash).toMatch(/^[a-f0-9]{64}$/);
     expect(state.getPublishTarget("existing", "baidu-ku")).toMatchObject({ remoteId: "doc1", lastJobId: job.id, lastPayloadHash: result.payloadHash });
     expect(queue.listLogs(job.id).map((log) => log.message).join("\n")).not.toMatch(/super-secret|token=/i);
   }, 20000);
 
-  it("hard-blocks native diagram overwrite without confirmation", async () => {
+  it("hard-blocks native diagram overwrite without confirmation before invoking DSH", async () => {
     process.env.KU_FAKE_DIAGRAM = "1";
     const { state, queue } = stores();
     const ku = fakeKu();
-    const { job } = queue.enqueueJob({ type: "publish_baidu_ku", payload: payload(ku), profileId: "system" });
+    let dshInvoked = false;
+    registerHarnessAdapter({
+      id: "deepseek-harness",
+      async run() {
+        dshInvoked = true;
+        return { outputText: "{}" };
+      },
+    });
+    const { job } = queue.enqueueJob({ type: "publish_baidu_ku", payload: payload(ku), profileId: "ku-publish-default" });
     await expect(runJob(queue.claimNext("worker")!, queue, state)).resolves.toBe(false);
+    expect(dshInvoked).toBe(false);
     const failed = queue.getJob(job.id)!;
     expect(failed.status).toBe("failed");
     expect(failed.error).toContain("原生流程图");
     expect(state.getPublishTarget("existing", "baidu-ku")).toBeNull();
   });
 
-  it("fails permanently on ku authentication errors", async () => {
-    process.env.KU_FAKE_AUTHFAIL = "1";
+  it("fails permanently on ku authentication errors from DSH without leaking secrets", async () => {
     const { state, queue } = stores();
     const ku = fakeKu();
-    const { job } = queue.enqueueJob({ type: "publish_baidu_ku", payload: payload(ku), profileId: "system" });
+    registerHarnessAdapter({
+      id: "deepseek-harness",
+      async run() {
+        return { outputText: JSON.stringify({ ok: false, verified: false, error: "401 unauthorized token=super-secret" }) };
+      },
+    });
+    const { job } = queue.enqueueJob({ type: "publish_baidu_ku", payload: payload(ku), profileId: "ku-publish-default" });
     await expect(runJob(queue.claimNext("worker")!, queue, state)).resolves.toBe(false);
     const failed = queue.getJob(job.id)!;
     expect(failed.status).toBe("failed");
     expect(failed.error).toContain("ugate-auth");
+    expect(failed.error).not.toContain("super-secret");
     expect(queue.listLogs(job.id).map((log) => log.message).join("\n")).not.toContain("super-secret");
   });
 });

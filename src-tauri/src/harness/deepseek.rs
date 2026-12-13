@@ -376,6 +376,11 @@ fn dsh_patch(
         entries.push(json!({"id":"subagent","config":{"maxDepth":1,"maxActiveSubagents":3}}));
         entries.push(json!({"id":"workflow-ptc","config":{"maxConcurrentAgents":3,"maxTotalAgents":9}}));
         entries.push(json!({"id":"tool-workflow","config":{"enableRunInBackground":false}}));
+    } else if job_type == Some("publish_baidu_ku") {
+        entries.push(json!({"id":"skill-filesystem","config":{"includeDefaultRoots":false,"customSkillDirs":[workspace_root.join("config/dsh-skills").to_string_lossy()]}}));
+        entries.push(json!({"id":"tool-workflow","disabled":true}));
+        entries.push(json!({"id":"tool-subagent","disabled":true}));
+        entries.push(json!({"id":"tool-subagent-fork","disabled":true}));
     } else if job_type == Some("answer_question") {
         entries.push(json!({"id":"tool-workflow","disabled":true}));
         entries.push(json!({"id":"tool-subagent","disabled":true}));
@@ -551,7 +556,7 @@ impl DshEventParser {
             }
             Some("text") => {
                 if let Some(text) = event.get("text").and_then(Value::as_str) {
-                    if text.starts_with("研究进度：") {
+                    if text.starts_with("研究进度：") || text.starts_with("发布进度：") {
                         logs.push((
                             "info".into(),
                             text.lines()
@@ -694,7 +699,17 @@ async fn run_dsh_backend(
         args.extend(["--permission-mode".into(), mode.into()]);
     }
     args.extend(["--approval-policy".into(), approval, "--json".into()]);
-    let combined = [req.system_prompt.trim(), "---", user_prompt.trim(), "---", "需要调用研究工具时，可以先用一行以「研究进度：」开头的说明，概述正在核对的内容或已确认的事实。", "请直接输出最终结果正文，不要附加过程性寒暄或解释。"].join("\n\n");
+    let progress_hint = if req.job_type == "publish_baidu_ku" {
+        "执行发布步骤时，可用一行以「发布进度：」开头的说明概述当前操作，严禁输出任何 token 或密钥。"
+    } else {
+        "需要调用研究工具时，可以先用一行以「研究进度：」开头的说明，概述正在核对的内容或已确认的事实。"
+    };
+    let final_hint = if req.job_type == "publish_baidu_ku" {
+        "请严格仅输出最终约定 JSON 对象，不要附加过程性寒暄或解释。"
+    } else {
+        "请直接输出最终结果正文，不要附加过程性寒暄或解释。"
+    };
+    let combined = [req.system_prompt.trim(), "---", user_prompt.trim(), "---", progress_hint, final_hint].join("\n\n");
     let resolved_binary = resolve_dsh_binary(binary);
     req.log("info", &format!("调用 DeepSeek Harness ({resolved_binary} --profile {dsh_profile}, provider={}, model={})", backend_provider(backend), req.profile.model));
     loop {

@@ -33,7 +33,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ slu
     const { job, deduplicated } = new QueueStore().enqueueJob({
       type: "publish_baidu_ku",
       payload,
-      profileId: "system",
+      profileId: "ku-publish-default",
       idempotencyKey: publishIdempotencyKey(payload),
     });
     return Response.json({ job, deduplicated }, { status: deduplicated ? 200 : 202 });

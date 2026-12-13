@@ -149,12 +149,14 @@ pub enum ProfileKind {
     GenerateArticle,
     AnswerQuestion,
     RewriteArticle,
+    PublishBaiduKu,
 }
 
 impl ProfileKind {
     pub fn default_profile_id(self) -> &'static str {
         match self {
             Self::AnswerQuestion => "repo-qa-default",
+            Self::PublishBaiduKu => "ku-publish-default",
             Self::GenerateArticle | Self::RewriteArticle => "deep-research-default",
         }
     }
@@ -162,6 +164,7 @@ impl ProfileKind {
         match job_type {
             "answer_question" => Self::AnswerQuestion,
             "rewrite_article" => Self::RewriteArticle,
+            "publish_baidu_ku" => Self::PublishBaiduKu,
             _ => Self::GenerateArticle,
         }
     }

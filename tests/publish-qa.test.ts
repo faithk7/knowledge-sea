@@ -359,6 +359,23 @@ describe("configurable harness backends", () => {
       expect(entries[6]?.config).toEqual({ enableRunInBackground: false });
     }
 
+    const kuProfile = getProfile("ku-publish-default");
+    expect(kuProfile.backend.type).toBe("dsh");
+    if (kuProfile.backend.type !== "dsh") throw new Error("Expected dsh backend");
+    expect(kuProfile.backend.id).toBe("dsh-oneapi-publish");
+    expect(kuProfile.backend.permissionMode).toBe("danger-full-access");
+    const kuPatch = parseYaml(buildDshPatchYaml(kuProfile.backend, kuProfile.model, true, "publish_baidu_ku")) as PatchEntry[];
+    expect(kuPatch.map((e) => e.id)).toEqual([
+      "credentials",
+      "agent-default-model",
+      "llm-pi-ai",
+      "skill-filesystem",
+      "tool-workflow",
+      "tool-subagent",
+      "tool-subagent-fork",
+    ]);
+    expect(kuPatch[3]?.config).toEqual({ includeDefaultRoots: false, customSkillDirs: [join(process.cwd(), "config", "dsh-skills")] });
+
     process.env.KNOWLEDGE_SEA_BACKEND = "oneapi-http";
     process.env.KNOWLEDGE_SEA_MODEL = "DeepSeek-V4.1-Flash";
     const overridden = getProfile("deep-research-default");

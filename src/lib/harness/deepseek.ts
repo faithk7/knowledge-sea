@@ -154,6 +154,16 @@ export function buildDshPatchYaml(
       { id: "workflow-ptc", config: { maxConcurrentAgents: 3, maxTotalAgents: 9 } },
       { id: "tool-workflow", config: { enableRunInBackground: false } },
     );
+  } else if (jobType === "publish_baidu_ku") {
+    entries.push(
+      {
+        id: "skill-filesystem",
+        config: { includeDefaultRoots: false, customSkillDirs: [join(process.cwd(), "config", "dsh-skills")] },
+      },
+      { id: "tool-workflow", disabled: true },
+      { id: "tool-subagent", disabled: true },
+      { id: "tool-subagent-fork", disabled: true },
+    );
   } else if (jobType === "answer_question") {
     entries.push(
       { id: "tool-workflow", disabled: true },
@@ -308,7 +318,7 @@ export class DshEventParser {
         break;
       }
       case "text":
-        if (typeof event.text === "string" && event.text.startsWith("研究进度：")) {
+        if (typeof event.text === "string" && (event.text.startsWith("研究进度：") || event.text.startsWith("发布进度："))) {
           logs.push(["info", Array.from(event.text.split(/\r?\n/, 1)[0]!).slice(0, 240).join("")]);
         }
         break;
@@ -352,13 +362,19 @@ async function runDshBackend(
   if (backend.permissionMode) args.push("--permission-mode", backend.permissionMode);
   args.push("--approval-policy", backend.approvalPolicy, "--json");
 
+  const progressHint = req.jobType === "publish_baidu_ku"
+    ? "执行发布步骤时，可用一行以「发布进度：」开头的说明概述当前操作，严禁输出任何 token 或密钥。"
+    : "需要调用研究工具时，可以先用一行以「研究进度：」开头的说明，概述正在核对的内容或已确认的事实。";
+  const finalHint = req.jobType === "publish_baidu_ku"
+    ? "请严格仅输出最终约定 JSON 对象，不要附加过程性寒暄或解释。"
+    : "请直接输出最终结果正文，不要附加过程性寒暄或解释。";
   const combinedPrompt = [
     req.systemPrompt.trim(),
     "---",
     userPrompt.trim(),
     "---",
-    "需要调用研究工具时，可以先用一行以「研究进度：」开头的说明，概述正在核对的内容或已确认的事实。",
-    "请直接输出最终结果正文，不要附加过程性寒暄或解释。",
+    progressHint,
+    finalHint,
   ].join("\n\n");
 
   req.onLog("info", `调用 DeepSeek Harness (${backend.binary} --profile ${backend.dshProfile}, provider=${backend.provider}, model=${req.profile.model})`);

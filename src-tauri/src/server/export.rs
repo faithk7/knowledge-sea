@@ -377,7 +377,7 @@ pub async fn enqueue_baidu_ku(
     payload.as_object_mut().expect("payload object").insert("slug".into(), json!(slug.clone()));
     let doc = if input.mode == "create" { "create" } else { input.doc_id.as_deref().unwrap_or("missing") };
     let key = format!("{:x}", Sha256::digest(format!("publish:baidu-ku:{slug}:{doc}").as_bytes()));
-    let (job, deduplicated) = state.queue.enqueue_job("publish_baidu_ku", &payload, "system", Some(&key), None, None, None)?;
+    let (job, deduplicated) = state.queue.enqueue_job("publish_baidu_ku", &payload, "ku-publish-default", Some(&key), None, None, None)?;
     Ok(json_response(if deduplicated { StatusCode::OK } else { StatusCode::ACCEPTED }, json!({"job": job, "deduplicated": deduplicated})))
 }
 
