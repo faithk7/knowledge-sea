@@ -70,3 +70,9 @@ tags:
     label: Animation
   - id: agent
     label: Agent
+  - id: ai-search
+    label: Ai Search
+  - id: ai-search-engine
+    label: Ai Search Engine
+  - id: embeddings-similarity
+    label: Embeddings Similarity

@@ -1,0 +1,11 @@
+{
+  "topicId": "503cf9cc-c271-4c08-80ad-514fe0a82ebf",
+  "topicCreatedAt": "2026-12-13T11:41:05.658Z",
+  "slug": "qdrant-metadata-consensus-shard-hnsw",
+  "jobId": "3dfba403-bf6b-48ea-b167-dd3e0c38d817",
+  "profileId": "deep-research-default",
+  "createdAt": "2026-12-13T11:41:05.658Z",
+  "startedAt": "2026-12-13T11:41:05.890Z",
+  "finishedAt": "2026-12-13T12:06:07.018Z",
+  "title": "Qdrant 源码导读：元数据共识、分片副本与 HNSW 段索引"
+}
