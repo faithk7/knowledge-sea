@@ -92,3 +92,30 @@ pub fn resolve_frontend_dir(workspace_root: &Path, resource_dir: Option<&Path>) 
     }
     dev
 }
+
+/// Resolve the vendored Ku publish scripts in development checkouts and packaged app resources.
+pub fn resolve_publish_scripts_dir(workspace_root: &Path) -> PathBuf {
+    if let Some(configured) = env::var_os("KNOWLEDGE_SEA_PUBLISH_SCRIPTS") {
+        let path = PathBuf::from(configured);
+        if path.join("ku_bridge.py").is_file() {
+            return path;
+        }
+    }
+    let dev = workspace_root.join("scripts/publish");
+    if dev.join("ku_bridge.py").is_file() {
+        return dev;
+    }
+    if let Ok(exe) = env::current_exe() {
+        if let Some(resources) = exe.parent().and_then(|dir| dir.parent()).map(|dir| dir.join("Resources")) {
+            for candidate in [
+                resources.join("scripts/publish"),
+                resources.join("_up_/scripts/publish"),
+            ] {
+                if candidate.join("ku_bridge.py").is_file() {
+                    return candidate;
+                }
+            }
+        }
+    }
+    dev
+}

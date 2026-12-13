@@ -1,9 +1,10 @@
 use crate::domain::{
-    Article, DomainResult, Note, NoteKind, NoteReply, NoteStatus, ReplyAuthor, Topic, TopicStatus,
+    Article, DomainError, DomainResult, Note, NoteKind, NoteReply, NoteStatus, PublishTargetRecord,
+    ReplyAuthor, SnippetKind, Topic, TopicStatus,
 };
 use crate::store::db::{lock_db, now_iso, SharedDb};
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 fn enum_from<T: serde::de::DeserializeOwned>(value: String) -> T {
@@ -33,6 +34,14 @@ fn note_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Note> {
         quote_exact: row.get("quote_exact")?,
         quote_prefix: row.get("quote_prefix")?,
         quote_suffix: row.get("quote_suffix")?,
+        quote_raw: row.get("quote_raw")?,
+        snippet_kind: row
+            .get::<_, Option<String>>("snippet_kind")?
+            .map(|value| enum_from::<SnippetKind>(value)),
+        snippet_language: row.get("snippet_language")?,
+        block_index: row.get("block_index")?,
+        anchor_section: row.get("anchor_section")?,
+        anchor_article_updated_at: row.get("anchor_article_updated_at")?,
         body: row.get("body")?,
         created_at: row.get("created_at")?,
         updated_at: row.get("updated_at")?,
@@ -49,6 +58,85 @@ fn reply_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<NoteReply> {
         job_id: row.get("job_id")?,
         created_at: row.get("created_at")?,
     })
+}
+
+
+fn publish_target_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PublishTargetRecord> {
+    Ok(PublishTargetRecord {
+        slug: row.get("slug")?,
+        target: row.get("target")?,
+        remote_id: row.get("remote_id")?,
+        remote_url: row.get("remote_url")?,
+        repo_id: row.get("repo_id")?,
+        parent_doc_id: row.get("parent_doc_id")?,
+        last_job_id: row.get("last_job_id")?,
+        last_payload_hash: row.get("last_payload_hash")?,
+        last_verified_at: row.get("last_verified_at")?,
+        created_at: row.get("created_at")?,
+        updated_at: row.get("updated_at")?,
+    })
+}
+
+fn scan_secret_keys(value: &serde_json::Value, path: &str) -> DomainResult<()> {
+    let Some(obj) = value.as_object() else { return Ok(()) };
+    let secret = regex::Regex::new(r"(?i)(token|secret|password|passwd|cookie|ak|sk|access.?key)").expect("secret regex");
+    for (key, child) in obj {
+        let key_path = if path.is_empty() { key.clone() } else { format!("{path}.{key}") };
+        if secret.is_match(key) {
+            return Err(DomainError::BadRequest(format!("发布设置不允许保存敏感字段：{key_path}")));
+        }
+        scan_secret_keys(child, &key_path)?;
+    }
+    Ok(())
+}
+
+fn canonical_publish_setting_key(key: &str) -> Option<&'static str> {
+    match key {
+        "uuapUsername" | "baidu_ku.username" => Some("uuapUsername"),
+        "kuRepoId" | "baidu_ku.default_repo_id" => Some("kuRepoId"),
+        "kuParentDocId" | "baidu_ku.default_parent_doc_id" => Some("kuParentDocId"),
+        "kuBinPath" | "baidu_ku.ku_bin_path" => Some("kuBinPath"),
+        _ => None,
+    }
+}
+
+fn scalar_setting(value: &serde_json::Value, key: &str) -> DomainResult<Option<String>> {
+    match value {
+        serde_json::Value::Null => Ok(None),
+        serde_json::Value::String(value) => Ok(Some(value.trim().to_string())),
+        serde_json::Value::Number(value) => Ok(Some(value.to_string())),
+        serde_json::Value::Bool(value) => Ok(Some(value.to_string())),
+        _ => Err(DomainError::BadRequest(format!("发布设置字段 {key} 必须是字符串"))),
+    }
+}
+
+pub fn normalize_publish_settings(input: &serde_json::Value) -> DomainResult<HashMap<String, String>> {
+    scan_secret_keys(input, "")?;
+    let obj = input
+        .as_object()
+        .ok_or_else(|| DomainError::BadRequest("settings 必须是对象".to_string()))?;
+    let mut out = HashMap::new();
+    for (key, value) in obj {
+        if key == "baidu_ku" {
+            if let Some(nested) = value.as_object() {
+                for (nested_key, nested_value) in nested {
+                    let dotted = format!("baidu_ku.{nested_key}");
+                    if let Some(canonical) = canonical_publish_setting_key(&dotted) {
+                        if let Some(value) = scalar_setting(nested_value, &dotted)? {
+                            if !value.is_empty() { out.insert(canonical.to_string(), value); }
+                        }
+                    }
+                }
+                continue;
+            }
+        }
+        if let Some(canonical) = canonical_publish_setting_key(key) {
+            if let Some(value) = scalar_setting(value, key)? {
+                if !value.is_empty() { out.insert(canonical.to_string(), value); }
+            }
+        }
+    }
+    Ok(out)
 }
 
 fn topic_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Topic> {
@@ -156,6 +244,16 @@ pub(crate) fn update_topic_conn(
     get_topic_conn(conn, id)
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct NoteAnchorMetadata {
+    pub quote_raw: Option<String>,
+    pub snippet_kind: Option<SnippetKind>,
+    pub snippet_language: Option<String>,
+    pub block_index: Option<i64>,
+    pub anchor_section: Option<String>,
+    pub anchor_article_updated_at: Option<String>,
+}
+
 #[derive(Clone)]
 pub struct StateStore {
     pub db: SharedDb,
@@ -208,11 +306,55 @@ impl StateStore {
         quote_suffix: Option<&str>,
         status: Option<NoteStatus>,
     ) -> DomainResult<Note> {
+        self.create_note_with_metadata(
+            slug,
+            kind,
+            body,
+            block_id,
+            quote_exact,
+            quote_prefix,
+            quote_suffix,
+            status,
+            &NoteAnchorMetadata::default(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_note_with_metadata(
+        &self,
+        slug: &str,
+        kind: NoteKind,
+        body: &str,
+        block_id: Option<&str>,
+        quote_exact: Option<&str>,
+        quote_prefix: Option<&str>,
+        quote_suffix: Option<&str>,
+        status: Option<NoteStatus>,
+        metadata: &NoteAnchorMetadata,
+    ) -> DomainResult<Note> {
         let id = Uuid::new_v4().to_string();
         let ts = now_iso();
         lock_db(&self.db)?.execute(
-            "INSERT INTO notes (id, slug, kind, status, block_id, quote_exact, quote_prefix, quote_suffix, body, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            params![id, slug, enum_code(&kind), enum_code(&status.unwrap_or(NoteStatus::Open)), block_id, quote_exact, quote_prefix, quote_suffix, body, ts, ts],
+            "INSERT INTO notes (id, slug, kind, status, block_id, quote_exact, quote_prefix, quote_suffix, quote_raw, snippet_kind, snippet_language, block_index, anchor_section, anchor_article_updated_at, body, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            params![
+                id,
+                slug,
+                enum_code(&kind),
+                enum_code(&status.unwrap_or(NoteStatus::Open)),
+                block_id,
+                quote_exact,
+                quote_prefix,
+                quote_suffix,
+                metadata.quote_raw,
+                metadata.snippet_kind.map(|kind| enum_code(&kind)),
+                metadata.snippet_language,
+                metadata.block_index,
+                metadata.anchor_section,
+                metadata.anchor_article_updated_at,
+                body,
+                ts,
+                ts
+            ],
         )?;
         self.upsert_note_fts(&id)?;
         Ok(self.get_note(&id)?.expect("created note"))
@@ -243,6 +385,21 @@ impl StateStore {
             drop(stmt);
             Ok(rows)
         }
+    }
+
+    pub fn update_note_anchor(
+        &self,
+        id: &str,
+        block_id: Option<&str>,
+        block_index: Option<i64>,
+        anchor_section: Option<&str>,
+        anchor_article_updated_at: Option<&str>,
+    ) -> DomainResult<Option<Note>> {
+        lock_db(&self.db)?.execute(
+            "UPDATE notes SET block_id = ?, block_index = ?, anchor_section = ?, anchor_article_updated_at = ?, updated_at = ? WHERE id = ?",
+            params![block_id, block_index, anchor_section, anchor_article_updated_at, now_iso(), id],
+        )?;
+        self.get_note(id)
     }
 
     pub fn update_note(
@@ -514,6 +671,94 @@ impl StateStore {
                 Err(error)
             }
         }
+    }
+
+
+    pub fn list_publish_targets(&self, slug: &str) -> DomainResult<Vec<PublishTargetRecord>> {
+        let conn = lock_db(&self.db)?;
+        let mut stmt = conn.prepare("SELECT * FROM article_publish_targets WHERE slug = ? ORDER BY target ASC")?;
+        let rows = stmt.query_map([slug], publish_target_row)?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn get_publish_target(&self, slug: &str, target: &str) -> DomainResult<Option<PublishTargetRecord>> {
+        let conn = lock_db(&self.db)?;
+        Ok(conn
+            .query_row(
+                "SELECT * FROM article_publish_targets WHERE slug = ? AND target = ?",
+                params![slug, target],
+                publish_target_row,
+            )
+            .optional()?)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn upsert_publish_target(
+        &self,
+        slug: &str,
+        target: &str,
+        remote_id: &str,
+        remote_url: Option<&str>,
+        repo_id: Option<&str>,
+        parent_doc_id: Option<&str>,
+        last_job_id: Option<&str>,
+        last_payload_hash: Option<&str>,
+        last_verified_at: Option<&str>,
+    ) -> DomainResult<PublishTargetRecord> {
+        let conn = lock_db(&self.db)?;
+        let now = now_iso();
+        conn.execute(
+            "INSERT INTO article_publish_targets (slug, target, remote_id, remote_url, repo_id, parent_doc_id, last_job_id, last_payload_hash, last_verified_at, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(slug, target) DO UPDATE SET remote_id = excluded.remote_id, remote_url = excluded.remote_url,
+               repo_id = excluded.repo_id, parent_doc_id = excluded.parent_doc_id, last_job_id = excluded.last_job_id,
+               last_payload_hash = excluded.last_payload_hash, last_verified_at = excluded.last_verified_at, updated_at = excluded.updated_at",
+            params![slug, target, remote_id, remote_url, repo_id, parent_doc_id, last_job_id, last_payload_hash, last_verified_at, now, now],
+        )?;
+        drop(conn);
+        self.get_publish_target(slug, target)?.ok_or_else(|| DomainError::Internal("发布目标写入后读取失败".to_string()))
+    }
+
+    pub fn get_publish_settings(&self) -> DomainResult<HashMap<String, String>> {
+        let conn = lock_db(&self.db)?;
+        let mut stmt = conn.prepare("SELECT key, value_json FROM publish_settings ORDER BY key ASC")?;
+        let rows = stmt.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?;
+        let mut out = HashMap::new();
+        for row in rows {
+            let (key, value_json) = row?;
+            if let Ok(serde_json::Value::String(value)) = serde_json::from_str::<serde_json::Value>(&value_json) {
+                out.insert(key, value);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn set_publish_settings(&self, settings: &serde_json::Value) -> DomainResult<HashMap<String, String>> {
+        let normalized = normalize_publish_settings(settings)?;
+        let conn = lock_db(&self.db)?;
+        let now = now_iso();
+        conn.execute_batch("BEGIN IMMEDIATE")?;
+        let result = (|| -> DomainResult<()> {
+            conn.execute("DELETE FROM publish_settings", [])?;
+            for (key, value) in &normalized {
+                conn.execute(
+                    "INSERT INTO publish_settings (key, value_json, updated_at) VALUES (?, ?, ?)",
+                    params![key, serde_json::to_string(value)?, now],
+                )?;
+            }
+            Ok(())
+        })();
+        match result {
+            Ok(()) => {
+                conn.execute_batch("COMMIT")?;
+            }
+            Err(error) => {
+                let _ = conn.execute_batch("ROLLBACK");
+                return Err(error);
+            }
+        }
+        drop(conn);
+        self.get_publish_settings()
     }
 
     pub fn fts_lookup(&self, query: &str) -> DomainResult<Vec<(String, String)>> {

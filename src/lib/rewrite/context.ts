@@ -1,5 +1,5 @@
 import type { Article } from "../content/load";
-import { extractBlocks } from "../content/blocks";
+import { extractBlocks, normalizeBlockText } from "../content/blocks";
 import type { Note, NoteReply } from "../store/types";
 
 function take(text: string, budget: number): string {
@@ -11,18 +11,14 @@ function take(text: string, budget: number): string {
 
 function resolveAnchor(article: Article, note: Note) {
   const blocks = extractBlocks(article.markdown);
-  const exactCandidates = note.quoteExact ? blocks.filter((b) => b.text.includes(note.quoteExact!)) : [];
-  return (
-    blocks.find((b) => b.id === note.blockId && (!note.quoteExact || b.text.includes(note.quoteExact))) ??
-    blocks.find((b) => b.id === note.blockId) ??
-    exactCandidates.find((b) => {
-      const index = b.text.indexOf(note.quoteExact!);
-      return (!note.quotePrefix || b.text.slice(Math.max(0, index - 32), index).endsWith(note.quotePrefix.slice(-32))) &&
-        (!note.quoteSuffix || b.text.slice(index + note.quoteExact!.length, index + note.quoteExact!.length + 32).startsWith(note.quoteSuffix.slice(0, 32)));
-    }) ??
-    exactCandidates[0] ??
-    null
-  );
+  const quote = note.quoteExact ?? (note.quoteRaw ? normalizeBlockText(note.quoteRaw) : null);
+  if (!quote) return blocks.find((b) => b.id === note.blockId) ?? null;
+  const exactCandidates = blocks.filter((b) => b.text.includes(quote));
+  return exactCandidates.find((b) => {
+    const index = b.text.indexOf(quote);
+    return (!note.quotePrefix || b.text.slice(Math.max(0, index - 32), index).endsWith(note.quotePrefix.slice(-32))) &&
+      (!note.quoteSuffix || b.text.slice(index + quote.length, index + quote.length + 32).startsWith(note.quoteSuffix.slice(0, 32)));
+  }) ?? exactCandidates.find((b) => b.id === note.blockId) ?? exactCandidates[0] ?? null;
 }
 
 export const defaultRewriteGuidance =
@@ -69,7 +65,7 @@ export function buildRewriteContext(input: {
       const section = anchored?.section ?? "未分节";
       const lines = [
         `- 类型：${note.kind === "question" ? "问题" : "笔记"}；状态：${note.status}`,
-        note.quoteExact ? `  引用摘录：${note.quoteExact}` : "",
+        (note.quoteRaw ?? note.quoteExact) ? `  引用摘录：${note.quoteRaw ?? note.quoteExact}` : "",
         `  用户${note.kind === "question" ? "问题" : "笔记"}：${note.body}`,
       ].filter(Boolean);
       for (const reply of repliesByNote.get(note.id) ?? []) {

@@ -1,8 +1,8 @@
-use super::{answer_question, generate_article, rewrite_article, JobContext};
+use super::{answer_question, generate_article, publish_baidu_ku, rewrite_article, JobContext};
 use crate::domain::{Job, JobStatus, NoteStatus, TopicStatus};
 use crate::harness::{
     adapter_by_id,
-    profiles::{resolve_profile, ProfileKind},
+    profiles::{resolve_profile, BackendConfig, HarnessDefaults, HarnessProfile, HarnessTools, ProfileKind, ReadUrlTool, WebSearchTool},
     HarnessError, HarnessRunner,
 };
 use crate::store::{queue::QueueStore, state::StateStore};
@@ -51,6 +51,29 @@ pub fn sync_job_side_effects(state: &StateStore, job: &Job, status: JobStatus) {
     }
 }
 
+
+fn system_profile() -> HarnessProfile {
+    HarnessProfile {
+        id: "system".to_string(),
+        adapter: "system".to_string(),
+        backend: BackendConfig::OpenAiCompatible {
+            id: "system".to_string(),
+            base_url: "http://127.0.0.1".to_string(),
+            api_key_env: "KNOWLEDGE_SEA_UNUSED".to_string(),
+        },
+        model: "system".to_string(),
+        timeout_sec: 1800,
+        thinking: false,
+        context_budget_chars: 1,
+        tools: HarnessTools {
+            web_search: WebSearchTool { enabled: false, provider: "none".to_string() },
+            read_url: ReadUrlTool { enabled: false },
+            mcp_servers: vec![],
+        },
+        defaults: HarnessDefaults { language: "zh".to_string(), output_format: "system".to_string() },
+    }
+}
+
 fn validate_payload(job: &Job) -> Result<Value, HarnessError> {
     let payload: Value = serde_json::from_str(&job.payload_json)
         .map_err(|e| HarnessError::permanent(format!("任务 payload 不是有效 JSON：{e}")))?;
@@ -63,6 +86,9 @@ fn validate_payload(job: &Job) -> Result<Value, HarnessError> {
         }
         "rewrite_article" => {
             rewrite_article::validate_payload(&payload)?;
+        }
+        "publish_baidu_ku" => {
+            publish_baidu_ku::validate_payload(&payload)?;
         }
         other => return Err(HarnessError::permanent(format!("未知任务类型：{other}"))),
     };
@@ -79,6 +105,9 @@ async fn execute_payload(ctx: &JobContext, payload: &Value) -> Result<Value, Har
         }
         "rewrite_article" => {
             rewrite_article::execute(ctx, &rewrite_article::validate_payload(payload)?).await
+        }
+        "publish_baidu_ku" => {
+            publish_baidu_ku::execute(ctx, &publish_baidu_ku::validate_payload(payload)?).await
         }
         other => Err(HarnessError::permanent(format!("未知任务类型：{other}"))),
     }
@@ -134,22 +163,27 @@ pub async fn run_job(
         Ok(payload) => payload,
         Err(error) => return permanent_failure(&queue, &state, &job, owner, &error.message),
     };
-    let profile = match resolve_profile(
-        &root,
-        Some(&job.profile_id),
-        ProfileKind::for_job_type(&job.job_type),
-    ) {
-        Ok(profile) if profile.adapter == adapter.id() => profile,
-        Ok(profile) => {
-            return permanent_failure(
-                &queue,
-                &state,
-                &job,
-                owner,
-                &format!("未知 Harness adapter：{}", profile.adapter),
-            )
+    let system_job = job.profile_id == "system" || job.job_type == "publish_baidu_ku";
+    let profile = if system_job {
+        system_profile()
+    } else {
+        match resolve_profile(
+            &root,
+            Some(&job.profile_id),
+            ProfileKind::for_job_type(&job.job_type),
+        ) {
+            Ok(profile) if profile.adapter == adapter.id() => profile,
+            Ok(profile) => {
+                return permanent_failure(
+                    &queue,
+                    &state,
+                    &job,
+                    owner,
+                    &format!("未知 Harness adapter：{}", profile.adapter),
+                )
+            }
+            Err(error) => return permanent_failure(&queue, &state, &job, owner, &error.to_string()),
         }
-        Err(error) => return permanent_failure(&queue, &state, &job, owner, &error.to_string()),
     };
     let cancellation = CancellationToken::new();
     let queue_cancelled = Arc::new(AtomicBool::new(false));

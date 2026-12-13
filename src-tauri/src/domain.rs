@@ -176,6 +176,17 @@ pub enum NoteKind {
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum SnippetKind {
+    Paragraph,
+    Heading,
+    Code,
+    Quote,
+    ListItem,
+    Table,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum NoteStatus {
     Open,
@@ -222,6 +233,12 @@ pub struct Note {
     pub quote_exact: Option<String>,
     pub quote_prefix: Option<String>,
     pub quote_suffix: Option<String>,
+    pub quote_raw: Option<String>,
+    pub snippet_kind: Option<SnippetKind>,
+    pub snippet_language: Option<String>,
+    pub block_index: Option<i64>,
+    pub anchor_section: Option<String>,
+    pub anchor_article_updated_at: Option<String>,
     pub body: String,
     pub created_at: String,
     pub updated_at: String,
@@ -286,6 +303,22 @@ impl Job {
     pub fn lease_until(&self) -> Option<&str> {
         self.lease_expires_at.as_deref()
     }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PublishTargetRecord {
+    pub slug: String,
+    pub target: String,
+    pub remote_id: String,
+    pub remote_url: Option<String>,
+    pub repo_id: Option<String>,
+    pub parent_doc_id: Option<String>,
+    pub last_job_id: Option<String>,
+    pub last_payload_hash: Option<String>,
+    pub last_verified_at: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]

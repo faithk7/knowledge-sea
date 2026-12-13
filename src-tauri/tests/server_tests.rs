@@ -62,6 +62,14 @@ fn prepare_root() -> TempDir {
         root.path().join("config/profiles.yml"),
     )
     .expect("copy profiles");
+    fs::create_dir_all(root.path().join("scripts/publish")).expect("publish script dir");
+    for script in ["md_to_ku.py", "ku_publish_verify.py", "ku_bridge.py"] {
+        fs::copy(
+            repo.join("scripts/publish").join(script),
+            root.path().join("scripts/publish").join(script),
+        )
+        .expect("copy publish script");
+    }
     root
 }
 
@@ -444,7 +452,7 @@ async fn star_notes_replies_ask_promote_and_rewrite_round_trip() {
     assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
     assert_eq!(
         body_json(invalid).await["error"],
-        "blockId 在当前文章中不存在"
+        "blockId 在当前文章中不存在，且缺少可迁移的引用文本"
     );
 
     let block_id = extract_blocks("正文")[0].id.clone();
@@ -511,6 +519,23 @@ async fn star_notes_replies_ask_promote_and_rewrite_round_trip() {
         .unwrap();
     assert_eq!(ask_again.status(), StatusCode::OK);
     assert_eq!(body_json(ask_again).await["deduplicated"], true);
+
+    let commentary = mutation(
+        &client,
+        Method::POST,
+        format!("{base}/api/notes/{note_id}/commentary/"),
+    )
+    .json(&json!({}))
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(commentary.status(), StatusCode::ACCEPTED);
+    let commentary_body = body_json(commentary).await;
+    let commentary_payload: Value = serde_json::from_str(
+        commentary_body["job"]["payloadJson"].as_str().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(commentary_payload["mode"], "code_commentary");
 
     let promote_url = format!("{base}/api/notes/{note_id}/promote/");
     let promote = mutation(&client, Method::POST, promote_url.clone())
@@ -601,6 +626,96 @@ async fn star_notes_replies_ask_promote_and_rewrite_round_trip() {
     .unwrap();
     assert_eq!(deleted_again.status(), StatusCode::NOT_FOUND);
 
+    server.handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn reanchor_accepts_only_a_unique_current_match_without_mutating_quote() {
+    let server = spawn_test_server().await;
+    let client = reqwest::Client::new();
+    let base = server.url.clone();
+    let created = mutation(
+        &client,
+        Method::POST,
+        format!("{base}/api/articles/existing/notes/"),
+    )
+    .json(&json!({
+        "kind": "note",
+        "body": "旧版本划线",
+        "blockId": "stale-block",
+        "quoteExact": "目标片段",
+        "quoteRaw": "目标片段",
+        "snippetKind": "paragraph"
+    }))
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(created.status(), StatusCode::CREATED);
+    let created = body_json(created).await;
+    let note_id = created["note"]["id"].as_str().unwrap();
+    assert_eq!(created["note"]["quoteRaw"], "目标片段");
+    assert_eq!(created["note"]["anchorArticleUpdatedAt"], "2026-09-15T00:00:00.000Z");
+
+    let missing = mutation(
+        &client,
+        Method::POST,
+        format!("{base}/api/notes/{note_id}/reanchor/"),
+    )
+    .json(&json!({}))
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(missing.status(), StatusCode::CONFLICT);
+
+    write_file(
+        server.root.path(),
+        "content/articles/existing/index.md",
+        &common::article_markdown(
+            "existing",
+            "已有文章",
+            "## 新章节\n\nbefore 目标片段 after",
+            "2026-09-15",
+            Some("2026-09-20"),
+        ),
+    );
+    let unique = mutation(
+        &client,
+        Method::POST,
+        format!("{base}/api/notes/{note_id}/reanchor/"),
+    )
+    .json(&json!({}))
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(unique.status(), StatusCode::OK);
+    let unique_body = body_json(unique).await;
+    assert_ne!(unique_body["note"]["blockId"], "stale-block");
+    assert_eq!(unique_body["note"]["anchorSection"], "新章节");
+    assert_eq!(unique_body["note"]["anchorArticleUpdatedAt"], "2026-09-20T00:00:00.000Z");
+    assert_eq!(unique_body["note"]["quoteExact"], "目标片段");
+    assert_eq!(unique_body["note"]["quoteRaw"], "目标片段");
+
+    write_file(
+        server.root.path(),
+        "content/articles/existing/index.md",
+        &common::article_markdown(
+            "existing",
+            "已有文章",
+            "目标片段\n\n目标片段",
+            "2026-09-15",
+            Some("2026-09-21"),
+        ),
+    );
+    let ambiguous = mutation(
+        &client,
+        Method::POST,
+        format!("{base}/api/notes/{note_id}/reanchor/"),
+    )
+    .json(&json!({}))
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(ambiguous.status(), StatusCode::CONFLICT);
     server.handle.shutdown().await;
 }
 
@@ -1202,4 +1317,109 @@ async fn api_404_spa_media_and_static_assets_are_served_safely() {
     assert!(asset.text().await.unwrap().contains("app"));
 
     server.handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn export_publish_settings_targets_preflight_and_enqueue_contract() {
+    let server = spawn_test_server().await;
+    let client = reqwest::Client::new();
+
+    let forbidden = client
+        .put(format!("{}/api/publish-settings/", server.url))
+        .json(&json!({"settings":{"uuapUsername":"alice"}}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
+
+    let secret = mutation(&client, Method::PUT, format!("{}/api/publish-settings/", server.url))
+        .json(&json!({"settings":{"token":"do-not-store"}}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(secret.status(), StatusCode::BAD_REQUEST);
+
+    let saved = mutation(&client, Method::PUT, format!("{}/api/publish-settings/", server.url))
+        .json(&json!({"settings":{"uuapUsername":"alice","baidu_ku":{"default_repo_id":"repo1","ku_bin_path":"/missing/ku"}}}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(saved.status(), StatusCode::OK);
+    let settings = body_json(saved).await;
+    assert_eq!(settings["settings"]["uuapUsername"], "alice");
+    assert_eq!(settings["settings"]["kuRepoId"], "repo1");
+    assert_eq!(settings["settings"]["kuBinPath"], "/missing/ku");
+
+    let target = mutation(&client, Method::PUT, format!("{}/api/articles/existing/publish-targets/baidu-ku/", server.url))
+        .json(&json!({"remoteId":"doc1","remoteUrl":"https://ku/doc1","repoId":"repo1","lastPayloadHash":"hash"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(target.status(), StatusCode::OK);
+    let targets = client
+        .get(format!("{}/api/articles/existing/publish-targets/", server.url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(targets.status(), StatusCode::OK);
+    assert_eq!(body_json(targets).await["targets"][0]["remoteId"], "doc1");
+
+    let png = base64_decode_test_png();
+    fs::create_dir_all(server.root.path().join("content/articles/existing/assets")).unwrap();
+    fs::write(server.root.path().join("content/articles/existing/assets/tiny.png"), png).unwrap();
+    write_file(
+        server.root.path(),
+        "content/articles/existing/index.md",
+        "---\nslug: existing\ntitle: 已有文章\nsummary: 摘要\ntopics: [agents]\ntags: [setup]\nlanguage: zh\nstatus: published\naccess: free\npublished_at: 2026-09-15\n---\n\n![图](assets/tiny.png)\n\n```mermaid\ngraph TD; A-->B\n```\n",
+    );
+    let export = mutation(&client, Method::POST, format!("{}/api/articles/existing/export/wechat-mp/prepare/", server.url))
+        .json(&json!({"slug":"existing"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(export.status(), StatusCode::OK);
+    let export = body_json(export).await;
+    assert!(export["document"]["assets"]["assets/tiny.png"].as_str().unwrap().starts_with("data:image/png;base64,"));
+    assert_eq!(export["mermaidBlocks"].as_array().unwrap().len(), 1);
+
+    let traversal = mutation(&client, Method::POST, format!("{}/api/articles/existing/export/wechat-mp/prepare/", server.url))
+        .json(&json!({"slug":"existing"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(traversal.status(), StatusCode::OK, "valid asset baseline");
+
+    let preflight = mutation(&client, Method::POST, format!("{}/api/articles/existing/publish/baidu-ku/preflight/", server.url))
+        .json(&json!({"mode":"update","docId":"doc1","username":"alice","kuBinPath":server.root.path().join("missing-ku")}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(preflight.status(), StatusCode::OK);
+    let preflight = body_json(preflight).await;
+    assert_eq!(preflight["ok"], true);
+    assert_eq!(preflight["capabilities"]["python3"], true);
+    assert_eq!(preflight["capabilities"]["kuCli"], false);
+    assert_eq!(preflight["canPublish"], false);
+    assert!(preflight["warnings"].as_array().unwrap().iter().any(|v| v.as_str().unwrap().contains("未找到 ku CLI")));
+
+    let publish = mutation(&client, Method::POST, format!("{}/api/articles/existing/publish/baidu-ku/", server.url))
+        .json(&json!({"mode":"update","docId":"doc1","username":"alice","kuBinPath":server.root.path().join("missing-ku")}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(publish.status(), StatusCode::ACCEPTED);
+    let publish = body_json(publish).await;
+    assert_eq!(publish["job"]["type"], "publish_baidu_ku");
+    assert_eq!(publish["job"]["profileId"], "system");
+}
+
+fn base64_decode_test_png() -> Vec<u8> {
+    // 1x1 transparent PNG, expanded manually to avoid a test dependency.
+    vec![
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+        0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
+        0x89, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x62, 0xfc, 0xcf, 0xc0, 0x50,
+        0x0f, 0x00, 0x04, 0x85, 0x01, 0x80, 0x84, 0xa9, 0x8c, 0x21, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45,
+        0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+    ]
 }

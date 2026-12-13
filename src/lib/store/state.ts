@@ -2,11 +2,70 @@ import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { Article } from "../content/load";
 import { getDb } from "../db";
-import type { Note, NoteReply, NoteStatus, Topic, TopicStatus } from "./types";
+import type { Note, NoteReply, NoteStatus, PublishTargetRecord, Topic, TopicStatus } from "./types";
 
 type Row = Record<string, unknown>;
 
 const now = () => new Date().toISOString();
+
+const SECRET_KEY = /(token|secret|password|passwd|cookie|ak|sk|access.?key)/i;
+const PUBLISH_SETTING_KEYS: Record<string, string> = {
+  uuapUsername: "uuapUsername",
+  kuRepoId: "kuRepoId",
+  kuParentDocId: "kuParentDocId",
+  kuBinPath: "kuBinPath",
+  "baidu_ku.username": "uuapUsername",
+  "baidu_ku.ku_bin_path": "kuBinPath",
+  "baidu_ku.default_repo_id": "kuRepoId",
+  "baidu_ku.default_parent_doc_id": "kuParentDocId",
+};
+
+function scanSecretKeys(value: unknown, path = ""): void {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return;
+  for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
+    const keyPath = path ? `${path}.${key}` : key;
+    if (SECRET_KEY.test(key)) throw new Error(`发布设置不允许保存敏感字段：${keyPath}`);
+    scanSecretKeys(child, keyPath);
+  }
+}
+
+export function normalizePublishSettings(input: Record<string, unknown>): Record<string, string> {
+  scanSecretKeys(input);
+  const out: Record<string, string> = {};
+  const put = (sourceKey: string, value: unknown) => {
+    const key = PUBLISH_SETTING_KEYS[sourceKey];
+    if (!key || value == null || value === "") return;
+    if (typeof value !== "string" && typeof value !== "number" && typeof value !== "boolean") {
+      throw new Error(`发布设置字段 ${sourceKey} 必须是字符串`);
+    }
+    out[key] = String(value).trim();
+  };
+  for (const [key, value] of Object.entries(input)) {
+    if (key === "baidu_ku" && value && typeof value === "object" && !Array.isArray(value)) {
+      for (const [nested, nestedValue] of Object.entries(value as Record<string, unknown>)) put(`baidu_ku.${nested}`, nestedValue);
+    } else {
+      put(key, value);
+    }
+  }
+  return out;
+}
+
+function publishTargetRow(row: Row): PublishTargetRecord {
+  return {
+    slug: String(row.slug),
+    target: String(row.target),
+    remoteId: String(row.remote_id),
+    remoteUrl: row.remote_url == null ? null : String(row.remote_url),
+    repoId: row.repo_id == null ? null : String(row.repo_id),
+    parentDocId: row.parent_doc_id == null ? null : String(row.parent_doc_id),
+    lastJobId: row.last_job_id == null ? null : String(row.last_job_id),
+    lastPayloadHash: row.last_payload_hash == null ? null : String(row.last_payload_hash),
+    lastVerifiedAt: row.last_verified_at == null ? null : String(row.last_verified_at),
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+  };
+}
+
 const jsonArray = (value: unknown): string[] => {
   if (typeof value !== "string" || !value) return [];
   try {
@@ -27,6 +86,12 @@ function noteRow(row: Row): Note {
     quoteExact: row.quote_exact == null ? null : String(row.quote_exact),
     quotePrefix: row.quote_prefix == null ? null : String(row.quote_prefix),
     quoteSuffix: row.quote_suffix == null ? null : String(row.quote_suffix),
+    quoteRaw: row.quote_raw == null ? null : String(row.quote_raw),
+    snippetKind: row.snippet_kind == null ? null : (String(row.snippet_kind) as Note["snippetKind"] & string),
+    snippetLanguage: row.snippet_language == null ? null : String(row.snippet_language),
+    blockIndex: row.block_index == null ? null : Number(row.block_index),
+    anchorSection: row.anchor_section == null ? null : String(row.anchor_section),
+    anchorArticleUpdatedAt: row.anchor_article_updated_at == null ? null : String(row.anchor_article_updated_at),
     body: String(row.body),
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
@@ -120,14 +185,20 @@ export class StateStore {
     quoteExact?: string | null;
     quotePrefix?: string | null;
     quoteSuffix?: string | null;
+    quoteRaw?: string | null;
+    snippetKind?: Note["snippetKind"];
+    snippetLanguage?: string | null;
+    blockIndex?: number | null;
+    anchorSection?: string | null;
+    anchorArticleUpdatedAt?: string | null;
     status?: NoteStatus;
   }): Note {
     const id = randomUUID();
     const ts = now();
     this.db
       .prepare(
-        `INSERT INTO notes (id, slug, kind, status, block_id, quote_exact, quote_prefix, quote_suffix, body, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO notes (id, slug, kind, status, block_id, quote_exact, quote_prefix, quote_suffix, quote_raw, snippet_kind, snippet_language, block_index, anchor_section, anchor_article_updated_at, body, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -138,6 +209,12 @@ export class StateStore {
         input.quoteExact ?? null,
         input.quotePrefix ?? null,
         input.quoteSuffix ?? null,
+        input.quoteRaw ?? null,
+        input.snippetKind ?? null,
+        input.snippetLanguage ?? null,
+        input.blockIndex ?? null,
+        input.anchorSection ?? null,
+        input.anchorArticleUpdatedAt ?? null,
         input.body,
         ts,
         ts,
@@ -156,6 +233,22 @@ export class StateStore {
       ? this.db.prepare("SELECT * FROM notes WHERE slug = ? ORDER BY created_at ASC").all(slug)
       : this.db.prepare("SELECT * FROM notes ORDER BY created_at ASC").all();
     return rows.map((r) => noteRow(r as Row));
+  }
+
+  updateNoteAnchor(id: string, patch: { blockId?: string | null; blockIndex?: number | null; anchorSection?: string | null; anchorArticleUpdatedAt?: string | null }): Note | null {
+    const current = this.getNote(id);
+    if (!current) return null;
+    this.db
+      .prepare("UPDATE notes SET block_id = ?, block_index = ?, anchor_section = ?, anchor_article_updated_at = ?, updated_at = ? WHERE id = ?")
+      .run(
+        patch.blockId === undefined ? current.blockId : patch.blockId,
+        patch.blockIndex === undefined ? current.blockIndex : patch.blockIndex,
+        patch.anchorSection === undefined ? current.anchorSection : patch.anchorSection,
+        patch.anchorArticleUpdatedAt === undefined ? current.anchorArticleUpdatedAt : patch.anchorArticleUpdatedAt,
+        now(),
+        id,
+      );
+    return this.getNote(id);
   }
 
   updateNote(id: string, patch: { body?: string; status?: NoteStatus }): Note | null {
@@ -278,6 +371,82 @@ export class StateStore {
 
   deleteTopic(id: string): boolean {
     return Number(this.db.prepare("DELETE FROM topics WHERE id = ?").run(id).changes) > 0;
+  }
+
+
+  listPublishTargets(slug: string): PublishTargetRecord[] {
+    return this.db
+      .prepare("SELECT * FROM article_publish_targets WHERE slug = ? ORDER BY target ASC")
+      .all(slug)
+      .map((row) => publishTargetRow(row as Row));
+  }
+
+  getPublishTarget(slug: string, target: string): PublishTargetRecord | null {
+    const row = this.db.prepare("SELECT * FROM article_publish_targets WHERE slug = ? AND target = ?").get(slug, target) as Row | undefined;
+    return row ? publishTargetRow(row) : null;
+  }
+
+  upsertPublishTarget(input: {
+    slug: string;
+    target: string;
+    remoteId: string;
+    remoteUrl?: string | null;
+    repoId?: string | null;
+    parentDocId?: string | null;
+    lastJobId?: string | null;
+    lastPayloadHash?: string | null;
+    lastVerifiedAt?: string | null;
+  }): PublishTargetRecord {
+    const existing = this.getPublishTarget(input.slug, input.target);
+    const ts = now();
+    this.db.prepare(
+      `INSERT INTO article_publish_targets (slug, target, remote_id, remote_url, repo_id, parent_doc_id, last_job_id, last_payload_hash, last_verified_at, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(slug, target) DO UPDATE SET remote_id = excluded.remote_id, remote_url = excluded.remote_url,
+         repo_id = excluded.repo_id, parent_doc_id = excluded.parent_doc_id, last_job_id = excluded.last_job_id,
+         last_payload_hash = excluded.last_payload_hash, last_verified_at = excluded.last_verified_at, updated_at = excluded.updated_at`,
+    ).run(
+      input.slug,
+      input.target,
+      input.remoteId,
+      input.remoteUrl ?? null,
+      input.repoId ?? null,
+      input.parentDocId ?? null,
+      input.lastJobId ?? null,
+      input.lastPayloadHash ?? null,
+      input.lastVerifiedAt ?? null,
+      existing?.createdAt ?? ts,
+      ts,
+    );
+    return this.getPublishTarget(input.slug, input.target)!;
+  }
+
+  getPublishSettings(): Record<string, string> {
+    const out: Record<string, string> = {};
+    for (const row of this.db.prepare("SELECT key, value_json FROM publish_settings ORDER BY key ASC").all() as Row[]) {
+      try {
+        const parsed = JSON.parse(String(row.value_json)) as unknown;
+        if (typeof parsed === "string") out[String(row.key)] = parsed;
+      } catch {}
+    }
+    return out;
+  }
+
+  setPublishSettings(settings: Record<string, unknown>): Record<string, string> {
+    const normalized = normalizePublishSettings(settings);
+    const ts = now();
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      this.db.prepare("DELETE FROM publish_settings").run();
+      for (const [key, value] of Object.entries(normalized)) {
+        this.db.prepare("INSERT INTO publish_settings (key, value_json, updated_at) VALUES (?, ?, ?)").run(key, JSON.stringify(value), ts);
+      }
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+    return this.getPublishSettings();
   }
 
   private articleFingerprint(articles: Article[]): string {

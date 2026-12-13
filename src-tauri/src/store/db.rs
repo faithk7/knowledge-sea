@@ -11,6 +11,10 @@ const MIGRATION_0002: &str =
     include_str!("../../../src/lib/db/migrations/0002_delete_job_history.sql");
 
 const MIGRATION_0003: &str = include_str!("../../../src/lib/db/migrations/0003_article_drafts.sql");
+const MIGRATION_0004: &str =
+    include_str!("../../../src/lib/db/migrations/0004_note_anchor_metadata.sql");
+const MIGRATION_0005: &str =
+    include_str!("../../../src/lib/db/migrations/0005_publish_targets.sql");
 
 pub fn now_iso() -> String {
     chrono::Utc::now()
@@ -29,6 +33,8 @@ pub fn migrate(conn: &Connection) -> DomainResult<()> {
         (1, MIGRATION_0001),
         (2, MIGRATION_0002),
         (3, MIGRATION_0003),
+        (4, MIGRATION_0004),
+        (5, MIGRATION_0005),
     ] {
         if conn
             .prepare("SELECT 1 FROM schema_migrations WHERE version = ?")?

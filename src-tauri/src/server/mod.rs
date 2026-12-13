@@ -1,5 +1,6 @@
 pub mod api;
 pub mod articles;
+pub mod export;
 pub mod jobs;
 pub mod media;
 pub mod notes;
@@ -105,7 +106,7 @@ pub fn validate_text(value: &str, max_chars: usize, field: &str) -> Result<Strin
 async fn mutation_guard(request: Request, next: Next) -> Response {
     let mutation = matches!(
         request.method(),
-        &Method::POST | &Method::PATCH | &Method::DELETE
+        &Method::POST | &Method::PUT | &Method::PATCH | &Method::DELETE
     );
     if mutation
         && request.uri().path().starts_with("/api/")
@@ -158,6 +159,16 @@ pub fn router(state: AppState) -> Router {
         patch(notes::patch_note).delete(notes::delete_note),
     );
     router = pair(router, "/api/notes/{id}/ask", post(notes::ask_note));
+    router = pair(
+        router,
+        "/api/notes/{id}/commentary",
+        post(notes::commentary_note),
+    );
+    router = pair(
+        router,
+        "/api/notes/{id}/reanchor",
+        post(notes::reanchor_note),
+    );
     router = pair(router, "/api/notes/{id}/replies", post(notes::create_reply));
     router = pair(router, "/api/notes/{id}/promote", post(notes::promote_note));
     router = pair(
@@ -169,6 +180,37 @@ pub fn router(state: AppState) -> Router {
         router,
         "/api/topics/{id}/enqueue",
         post(topics::enqueue_topic),
+    );
+    router = pair(router, "/api/export-targets", get(export::export_targets));
+    router = pair(
+        router,
+        "/api/articles/{slug}/export/wechat-mp/prepare",
+        post(export::prepare_wechat),
+    );
+    router = pair(
+        router,
+        "/api/articles/{slug}/publish/baidu-ku/preflight",
+        post(export::preflight_baidu_ku),
+    );
+    router = pair(
+        router,
+        "/api/articles/{slug}/publish/baidu-ku",
+        post(export::enqueue_baidu_ku),
+    );
+    router = pair(
+        router,
+        "/api/articles/{slug}/publish-targets",
+        get(export::list_publish_targets),
+    );
+    router = pair(
+        router,
+        "/api/articles/{slug}/publish-targets/{target}",
+        axum::routing::put(export::put_publish_target),
+    );
+    router = pair(
+        router,
+        "/api/publish-settings",
+        get(export::get_publish_settings).put(export::put_publish_settings),
     );
     router = pair(router, "/api/jobs", get(jobs::list_jobs));
     router = pair(

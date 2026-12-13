@@ -55,6 +55,12 @@ function noteFixture(overrides: Partial<Note>): Note {
     quoteExact: "关键短语",
     quotePrefix: null,
     quoteSuffix: null,
+    quoteRaw: null,
+    snippetKind: null,
+    snippetLanguage: null,
+    blockIndex: null,
+    anchorSection: null,
+    anchorArticleUpdatedAt: null,
     body: "划线：关键短语",
     createdAt: "2026-01-01T00:00:00.000Z",
     updatedAt: "2026-01-01T00:00:00.000Z",
@@ -561,7 +567,6 @@ describe("simplified drawer interactions", () => {
     });
     const popover = container.querySelector<HTMLElement>("#quick-rewrite-popover")!;
     expect(popover.textContent).toContain("已选 1 / 1 条笔记");
-    expect(popover.textContent).toContain("改写完成后清除已纳入笔记");
     expect(popover.textContent).toContain("默认保留核心事实与结构");
     expect(popover.textContent).toContain("参考来源");
     expect(popover.textContent).toContain("建议精修");
@@ -734,6 +739,12 @@ describe("inline note editing and rewrite controls", () => {
     quoteExact: "高亮原文",
     quotePrefix: null,
     quoteSuffix: null,
+    quoteRaw: null,
+    snippetKind: null,
+    snippetLanguage: null,
+    blockIndex: null,
+    anchorSection: null,
+    anchorArticleUpdatedAt: null,
     body: "划线：高亮原文",
     createdAt: "2026-01-01T00:00:00.000Z",
     updatedAt: "2026-01-01T00:00:00.000Z",
@@ -864,7 +875,6 @@ describe("inline note editing and rewrite controls", () => {
     expect(panel.querySelector("#rewrite-instruction")?.getAttribute("aria-describedby")).toBe("rewrite-submit-hint");
     expect(panel.textContent).toContain("已纳入 1 / 1 条");
     expect(panel.textContent).toContain("结合仓库源码核对 (DeepWiki)");
-    expect(panel.textContent).toContain("改写后清除已纳入笔记");
     expect(panel.textContent).toContain("改写后标为已解决");
     const submit = [...panel.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "提交改写任务")!;
     const optionInput = (label: string) => [...panel.querySelectorAll<HTMLLabelElement>("label.check")]
@@ -874,14 +884,6 @@ describe("inline note editing and rewrite controls", () => {
       await flush();
     });
     expect(optionInput("改写后标为已解决").checked).toBe(true);
-    await act(async () => {
-      optionInput("改写后清除已纳入笔记").click();
-      await flush();
-    });
-    expect(optionInput("改写后清除已纳入笔记").checked).toBe(true);
-    expect(optionInput("改写后标为已解决").disabled).toBe(true);
-    expect(optionInput("改写后标为已解决").checked).toBe(false);
-
     await act(async () => {
       [...panel.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "清空")?.click();
       await flush();
@@ -902,7 +904,7 @@ describe("inline note editing and rewrite controls", () => {
     const rewritePost = fetchMock.mock.calls.find(([url, init]) => String(url).includes("/api/articles/article/rewrite/") && init?.method === "POST");
     expect(rewritePost).toBeDefined();
     expect(rewritePost?.[1]?.signal).toBeInstanceOf(AbortSignal);
-    expect(JSON.parse(String(rewritePost?.[1]?.body))).toMatchObject({ instruction: "图解化密集段落", noteIds: [], useDeepWiki: true, markNotesResolved: false, clearNotes: true });
+    expect(JSON.parse(String(rewritePost?.[1]?.body))).toMatchObject({ instruction: "图解化密集段落", noteIds: [], useDeepWiki: true, markNotesResolved: true, clearNotes: false });
     expect(panel.textContent).toContain("正在改写本文…");
     expect(panel.querySelector('a[href="/queue/"]')).not.toBeNull();
   });

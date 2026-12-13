@@ -2439,3 +2439,51 @@ html:has(.quick-create[open]) { overflow: hidden; }
   .filter-label { padding-top: 0; }
   .collapsible-explore-hint { display: none; }
 }
+
+.notes-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .65rem;
+  flex-wrap: wrap;
+}
+.note-filter-pills { display: flex; gap: .3rem; flex-wrap: wrap; }
+.note-filter-pills button {
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--muted);
+  border-radius: 999px;
+  padding: .22rem .55rem;
+  font-size: .76rem;
+}
+.note-filter-pills button.active {
+  color: var(--accent-strong);
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+.note-sort-label { display: inline-flex; align-items: center; gap: .35rem; color: var(--muted); font-size: .76rem; }
+.note-sort-label select { font-size: .76rem; padding: .16rem .3rem; }
+.status-badge.detached { color: var(--info-fg); background: var(--info-bg); }
+.note-code-preview {
+  position: relative;
+  margin: .45rem 0;
+  padding: .65rem .75rem;
+  overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: .45rem;
+  background: var(--code);
+  font-size: .8rem;
+}
+.note-code-preview code { white-space: pre; }
+.language-pill {
+  position: absolute;
+  top: .3rem;
+  right: .35rem;
+  color: var(--muted);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: .04rem .35rem;
+  font-size: .66rem;
+  background: var(--surface);
+}
+.anchor-history { display: block; margin-top: -.2rem; }

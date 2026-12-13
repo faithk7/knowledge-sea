@@ -172,6 +172,12 @@ describe("question context packing", () => {
     };
     const note: Note = {
       id: "n", slug: "a", kind: "question", status: "open", blockId: null, quoteExact: "锚定内容", quotePrefix: null, quoteSuffix: null,
+      quoteRaw: null,
+      snippetKind: null,
+      snippetLanguage: null,
+      blockIndex: null,
+      anchorSection: null,
+      anchorArticleUpdatedAt: null,
       body: longQuestion, createdAt: "", updatedAt: "",
     };
     const context = buildQuestionContext({ article, note, replies: [], budgetChars: 1800 });
@@ -192,7 +198,9 @@ describe("rewrite context packing", () => {
   });
   const rewriteNote = (id: string, body: string, quoteExact: string | null = null): Note => ({
     id, slug: "rewrite-me", kind: id.startsWith("q") ? "question" : "note", status: "open", blockId: null,
-    quoteExact, quotePrefix: null, quoteSuffix: null, body, createdAt: "", updatedAt: "",
+    quoteExact, quotePrefix: null, quoteSuffix: null,
+    quoteRaw: null, snippetKind: null, snippetLanguage: null, blockIndex: null, anchorSection: null, anchorArticleUpdatedAt: null,
+    body, createdAt: "", updatedAt: "",
   });
 
   it("keeps the complete instruction and groups notes with replies by anchored section", () => {

@@ -24,7 +24,7 @@
       "icons/128x128@2x.png",
       "icons/icon.icns"
     ],
-    "resources": ["../dist-desktop"],
+    "resources": ["../dist-desktop", "../scripts/publish"],
     "macOS": {
       "minimumSystemVersion": "12.0"
     }

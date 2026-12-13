@@ -28,6 +28,8 @@ let maxActiveMockJobs = 0;
 let mockGenerateSlug: ((jobId: string) => string) | null = null;
 let mockGenerateTags: string[] | null = null;
 let mockFailJobIds = new Set<string>();
+let lastAnswerSystemPrompt = "";
+let lastAnswerUserPrompt = "";
 
 class MockAdapter implements HarnessAdapter {
   readonly id = "deepseek-harness";
@@ -43,6 +45,8 @@ class MockAdapter implements HarnessAdapter {
       }
       if (mockFailJobIds.has(req.jobId)) throw new Error("模拟兄弟任务失败");
       if (req.jobType === "answer_question") {
+        lastAnswerSystemPrompt = req.systemPrompt;
+        lastAnswerUserPrompt = req.userPrompt;
         return { outputText: "这是基于上下文的回答。\n\n参考来源：文章正文", citations: [{ label: "文章正文", source: "article" }] };
       }
       if (req.jobType === "rewrite_article") {
@@ -172,6 +176,8 @@ afterEach(() => {
   mockGenerateSlug = null;
   mockGenerateTags = null;
   mockFailJobIds = new Set<string>();
+  lastAnswerSystemPrompt = "";
+  lastAnswerUserPrompt = "";
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   delete process.env.KNOWLEDGE_SEA_SKIP_GITHUB_TOPICS;
@@ -324,6 +330,29 @@ describe("worker handlers", () => {
     expect(replies).toHaveLength(1);
     expect(replies[0]?.author).toBe("assistant");
     expect(replies[0]?.body).toContain("上下文");
+  });
+
+  it("uses concise Chinese commentary mode and keeps detached quote context", async () => {
+    const { state, queue } = stores();
+    const note = state.createNote({
+      slug: "existing",
+      kind: "note",
+      body: "解释这段代码",
+      blockId: "stale-block",
+      quoteExact: "const answer = 42;",
+      quoteRaw: "const answer = 42;\nconsole.log(answer);",
+      snippetKind: "code",
+      snippetLanguage: "ts",
+    });
+    const { job } = queue.enqueueJob({ type: "answer_question", payload: { noteId: note.id, mode: "code_commentary" }, profileId: "repo-qa-default" });
+    const claimed = queue.claimNext("test-worker")!;
+    await expect(runJob(claimed, queue, state)).resolves.toBe(true);
+    expect(queue.getJob(job.id)?.status).toBe("done");
+    expect(lastAnswerSystemPrompt).toContain("代码注释助手");
+    expect(lastAnswerUserPrompt).toContain("const answer = 42;\nconsole.log(answer);");
+    expect(lastAnswerUserPrompt).toContain("当前正文未找到精确匹配");
+    expect(lastAnswerUserPrompt).toContain("片段类型：code");
+    expect(state.getNote(note.id)?.status).toBe("answered");
   });
 
   it("queues a GitHub URL with a default brief, publishes the article and updates topic/search state", async () => {
@@ -849,10 +878,10 @@ published_at: 2026-09-15
     expect(vi.mocked(fetch)).toHaveBeenCalledTimes(1);
   });
 
-  it("clears included notes after a successful rewrite when clearNotes is true", async () => {
+  it("preserves included notes after a successful rewrite even when clearNotes is true", async () => {
     const { state, queue } = stores();
     vi.spyOn(database, "getDb").mockReturnValue(state.db);
-    const note = state.createNote({ slug: "existing", kind: "note", body: "这条笔记处理后删除", quoteExact: "已有正文" });
+    const note = state.createNote({ slug: "existing", kind: "note", body: "这条笔记处理后保留", quoteExact: "已有正文" });
     const response = await submitRewrite("existing", { instruction: "融入笔记结论", noteIds: [note.id], markNotesResolved: true, clearNotes: true });
     expect(response.status).toBe(202);
     const data = await response.json();
@@ -860,8 +889,8 @@ published_at: 2026-09-15
     await expect(runJob(claimed, queue, state)).resolves.toBe(true);
     const done = queue.getJob(data.job.id)!;
     expect(done.status).toBe("done");
-    expect(JSON.parse(done.resultJson!)).toMatchObject({ slug: "existing", resolvedCount: 0, clearedCount: 1 });
-    expect(state.getNote(note.id)).toBeNull();
+    expect(JSON.parse(done.resultJson!)).toMatchObject({ slug: "existing", resolvedCount: 1, clearedCount: 0 });
+    expect(state.getNote(note.id)?.status).toBe("resolved");
     expect(existsSync(join(root, "content", "articles", "existing", "index.md"))).toBe(true);
   });
 

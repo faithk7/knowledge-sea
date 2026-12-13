@@ -56,7 +56,7 @@ export async function ArticlePageImpl({ params, starredSlugs }: ArticleParams & 
           <ArticleToc headings={article.headings} language={article.language} />
         )}
         <div className="article-reading">
-          <ArticleWorkbench slug={article.slug} html={article.html} />
+          <ArticleWorkbench slug={article.slug} html={article.html} articleTitle={article.title} />
         </div>
       </article>
 

@@ -129,6 +129,12 @@ pub fn rewrite_system_prompt_with_root(taxonomy: &Taxonomy, root: Option<&Path>)
     )
 }
 
+pub const CODE_COMMENTARY_SYSTEM_PROMPT: &str = "你是 Knowledge Sea 的代码注释助手。始终使用简洁简体中文回答。输出格式固定为：\n1. 先用与原代码相同语言的 fenced code block 原样输出用户选中的代码，严格保留原有逻辑、换行与缩进；只在关键思路、非显然逻辑或边界条件处添加简洁中文行内注释，不要给显而易见语句逐行加注释，不要修改代码行为。\n2. 代码块后用简短中文回应用户笔记，概括核心 takeaway。直接、克制，不写客套话和冗长背景。若引用片段来自旧版本正文，只基于片段本身解释，不假设它仍在当前正文中。";
+
+pub fn code_commentary_system_prompt() -> &'static str {
+    CODE_COMMENTARY_SYSTEM_PROMPT
+}
+
 pub const ANSWER_SYSTEM_PROMPT: &str = "你是 Knowledge Sea 的文章问答助手。基于给定文章、锚定片段、线程历史与仓库上下文回答。回答要直接、标明不确定处，并在末尾列出“参考来源”要点。不要虚构引用。";
 
 pub fn answer_system_prompt() -> &'static str {

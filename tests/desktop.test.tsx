@@ -99,6 +99,12 @@ function noteFixture(): Note {
     quoteExact: null,
     quotePrefix: null,
     quoteSuffix: null,
+    quoteRaw: null,
+    snippetKind: null,
+    snippetLanguage: null,
+    blockIndex: null,
+    anchorSection: null,
+    anchorArticleUpdatedAt: null,
     body: "笔记正文",
     createdAt: "2026-01-01T00:00:00.000Z",
     updatedAt: "2026-01-01T00:00:00.000Z",
@@ -752,5 +758,38 @@ describe("WKWebView-safe inline mutations", () => {
     await click(Array.from(container.querySelectorAll("button")).find((button) => button.textContent === "提交重试"));
     expect(posted).toEqual([{ action: "retry", profileId: "new-profile", prompt: "新提示词" }]);
     expect(container.querySelector("#retry-editor-job-1")).toBeNull();
+  });
+});
+
+describe("export publish entry point", () => {
+  it("shows and opens the export/publish drawer when local service is enabled", async () => {
+    vi.stubEnv("NEXT_PUBLIC_LOCAL_SERVICE", "1");
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/export/wechat-mp/prepare/")) {
+        return json({ document: { slug: "article", title: "桌面文章", markdown: "正文", assets: {} }, mermaidBlocks: [] });
+      }
+      if (url.endsWith("/publish-targets/")) return json({ targets: [] });
+      if (url === "/api/publish-settings/") return json({ settings: {} });
+      if (url === "/api/articles/article/notes/") return json({ notes: [], replies: [] });
+      if (url === "/api/jobs/") return json({ jobs: [] });
+      return json({});
+    }));
+    const container = await render(<ArticleWorkbench slug="article" html='<p data-block-id="b">正文</p>' articleTitle="桌面文章" />);
+    const trigger = container.querySelector('button[aria-label="导出或发布本文"]');
+    expect(trigger?.textContent).toContain("导出 / 发布");
+    await click(trigger);
+    expect(container.querySelector('[role="dialog"][aria-label="导出或发布文章：桌面文章"]')).not.toBeNull();
+    expect(container.textContent).toContain("微信公众号");
+    expect(container.textContent).toContain("如流知识库 (Ku)");
+  });
+
+  it("hides export/publish controls when local service is disabled", async () => {
+    vi.stubEnv("NEXT_PUBLIC_LOCAL_SERVICE", "0");
+    vi.stubGlobal("fetch", vi.fn(async () => json({})));
+    const container = await render(<ArticleWorkbench slug="article" html='<p data-block-id="b">正文</p>' articleTitle="桌面文章" />);
+    expect(container.querySelector('button[aria-label="导出或发布本文"]')).toBeNull();
+    expect(container.textContent).not.toContain("导出 / 发布");
+    expect(container.querySelector('[aria-label^="导出或发布文章："]')).toBeNull();
   });
 });

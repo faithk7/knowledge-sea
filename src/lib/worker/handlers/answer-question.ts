@@ -1,14 +1,14 @@
 import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
-import { answerSystemPrompt } from "../../harness/prompts";
+import { answerSystemPrompt, codeCommentarySystemPrompt } from "../../harness/prompts";
 import { getHarnessAdapter } from "../../harness/registry";
 import { buildQuestionContext } from "../../qa/context";
 import { ArticleStore } from "../../store/articles";
 import { loadForJob, withContentPublishLock } from "../../store/publish";
 import type { JobHandler } from "../types";
 
-const payloadSchema = z.object({ noteId: z.string().min(1) });
+const payloadSchema = z.object({ noteId: z.string().min(1), mode: z.enum(["answer", "code_commentary"]).default("answer") });
 
 export const answerQuestionHandler: JobHandler<z.infer<typeof payloadSchema>, { replyId: string }> = {
   type: "answer_question",
@@ -31,7 +31,7 @@ export const answerQuestionHandler: JobHandler<z.infer<typeof payloadSchema>, { 
         jobId: ctx.job.id,
         jobType: ctx.job.type,
         profile: ctx.profile,
-        systemPrompt: answerSystemPrompt,
+        systemPrompt: ctx.payload.mode === "code_commentary" ? codeCommentarySystemPrompt : answerSystemPrompt,
         userPrompt: context,
         repos: article.source?.repos ?? [],
         workingDir: staging,

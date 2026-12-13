@@ -10,6 +10,16 @@ use std::fs;
 #[serde(rename_all = "camelCase")]
 pub struct AnswerQuestionPayload {
     pub note_id: String,
+    #[serde(default)]
+    pub mode: AnswerQuestionMode,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AnswerQuestionMode {
+    #[default]
+    Answer,
+    CodeCommentary,
 }
 
 pub fn validate_payload(value: &serde_json::Value) -> Result<AnswerQuestionPayload, HarnessError> {
@@ -47,7 +57,11 @@ pub async fn execute(
         job_id: ctx.job.id.clone(),
         job_type: ctx.job.job_type.clone(),
         profile: ctx.profile.clone(),
-        system_prompt: prompts::answer_system_prompt().to_string(),
+        system_prompt: if payload.mode == AnswerQuestionMode::CodeCommentary {
+            prompts::code_commentary_system_prompt().to_string()
+        } else {
+            prompts::answer_system_prompt().to_string()
+        },
         user_prompt: context,
         article_title: None,
         repos: article

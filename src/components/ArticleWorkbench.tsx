@@ -4,183 +4,20 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import type { Job, Note, NoteReply } from "../lib/store/types";
 import { renderArticleDiagrams } from "./article-diagrams";
+import { QUEUE_UPDATED_EVENT } from "../app/queue/QueueView";
 import { highlightCodeBlocks } from "./code-highlight";
+import { NotesPanel } from "./NotesPanel";
+import { ExportPublishDrawer } from "./ExportPublishDrawer";
+import {
+  captureSelectionAnchor,
+  deriveNoteAnchor,
+  highlightNoteInBlock,
+  quoteRangeInBlock,
+  textWithoutControls,
+  unwrapNoteHighlights,
+  type NoteAnchor,
+} from "./article-anchors";
 
-
-function textWithoutControls(element: Element): string {
-  const clone = element.cloneNode(true) as Element;
-  clone.querySelectorAll("button").forEach((button) => button.remove());
-  return (clone.textContent ?? "").replace(/\s+/g, " ").trim();
-}
-
-function normalizeQuoteText(text: string): string {
-  return text.replace(/\s+/g, " ").trim();
-}
-
-type TextPoint = { node: Text; offset: number };
-type TextNodeIndex = { node: Text; offsets: number[]; start: number };
-type IndexedBlockText = { text: string; positions: TextPoint[]; nodes: TextNodeIndex[]; byNode: Map<Text, TextNodeIndex> };
-type TextSlice = { node: Text; start: number; end: number };
-
-function indexBlockText(element: Element): IndexedBlockText {
-  const positions: TextPoint[] = [];
-  const nodes: TextNodeIndex[] = [];
-  let text = "";
-  let lastWasSpace = true;
-  const walker = element.ownerDocument.createTreeWalker(element, NodeFilter.SHOW_TEXT, {
-    acceptNode(node) {
-      const textNode = node as Text;
-      if (!textNode.data) return NodeFilter.FILTER_REJECT;
-      const parent = textNode.parentElement;
-      if (!parent || parent.closest("button, script, style, .block-anchor-action")) return NodeFilter.FILTER_REJECT;
-      return NodeFilter.FILTER_ACCEPT;
-    },
-  });
-  for (let current = walker.nextNode(); current; current = walker.nextNode()) {
-    const node = current as Text;
-    const offsets = [text.length];
-    for (let offset = 0; offset < node.data.length; offset += 1) {
-      const char = node.data.charAt(offset);
-      if (/\s/.test(char)) {
-        if (!lastWasSpace) {
-          text += " ";
-          positions.push({ node, offset });
-          lastWasSpace = true;
-        }
-      } else {
-        text += char;
-        positions.push({ node, offset });
-        lastWasSpace = false;
-      }
-      offsets.push(text.length);
-    }
-    nodes.push({ node, offsets, start: offsets[0] ?? 0 });
-  }
-  if (text.endsWith(" ")) {
-    text = text.slice(0, -1);
-    positions.pop();
-  }
-  return { text, positions, nodes, byNode: new Map(nodes.map((entry) => [entry.node, entry])) };
-}
-
-function indexedBoundary(indexed: IndexedBlockText, container: Node, offset: number): number {
-  const limit = indexed.text.length;
-  const clamp = (value: number) => Math.min(value, limit);
-  if (container instanceof Text) {
-    const entry = indexed.byNode.get(container);
-    if (entry) return clamp(entry.offsets[Math.max(0, Math.min(offset, entry.offsets.length - 1))] ?? limit);
-  }
-  if (!(container instanceof Element)) return 0;
-  if (offset < container.childNodes.length) {
-    const reference = container.childNodes[offset];
-    if (reference) {
-      for (const entry of indexed.nodes) {
-        if (reference === entry.node || reference.contains(entry.node) || (reference.compareDocumentPosition(entry.node) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0) {
-          return clamp(entry.start);
-        }
-      }
-    }
-    return limit;
-  }
-  for (const entry of indexed.nodes) {
-    if (container.contains(entry.node)) continue;
-    if ((container.compareDocumentPosition(entry.node) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0) return clamp(entry.start);
-  }
-  return limit;
-}
-
-function quoteIndexInText(text: string, exact: string, prefix: string | null, suffix: string | null): number {
-  const quote = normalizeQuoteText(exact);
-  if (!quote) return -1;
-  const indices: number[] = [];
-  for (let from = 0; from <= text.length - quote.length;) {
-    const index = text.indexOf(quote, from);
-    if (index < 0) break;
-    indices.push(index);
-    from = index + 1;
-  }
-  if (indices.length === 0) return -1;
-  const contextPrefix = (prefix ?? "").replace(/\s+/g, " ");
-  const contextSuffix = (suffix ?? "").replace(/\s+/g, " ");
-  const contextual = indices.find((index) => (
-    (!contextPrefix || text.slice(Math.max(0, index - 32), index).endsWith(contextPrefix.slice(-32))) &&
-    (!contextSuffix || text.slice(index + quote.length, index + quote.length + 32).startsWith(contextSuffix.slice(0, 32)))
-  ));
-  if (contextual !== undefined) return contextual;
-  return contextPrefix || contextSuffix ? -1 : indices[0] ?? -1;
-}
-
-function quoteRangeInBlock(block: Element, note: Note): { indexed: IndexedBlockText; index: number; quote: string } {
-  const indexed = indexBlockText(block);
-  const quote = normalizeQuoteText(note.quoteExact ?? "");
-  return { indexed, index: quoteIndexInText(indexed.text, quote, note.quotePrefix, note.quoteSuffix), quote };
-}
-
-function slicesForQuote(indexed: IndexedBlockText, start: number, end: number): TextSlice[] {
-  const slices: TextSlice[] = [];
-  for (let position = start; position < end; position += 1) {
-    const point = indexed.positions[position];
-    if (!point) continue;
-    const previous = slices[slices.length - 1];
-    if (previous?.node === point.node && /^\s*$/.test(point.node.data.slice(previous.end, point.offset))) {
-      previous.end = point.offset + 1;
-    } else {
-      slices.push({ node: point.node, start: point.offset, end: point.offset + 1 });
-    }
-  }
-  return slices;
-}
-
-function unwrapNoteHighlights(root: HTMLElement) {
-  for (const mark of root.querySelectorAll("mark.note-highlight")) {
-    const parent = mark.parentNode;
-    if (!parent) continue;
-    while (mark.firstChild) parent.insertBefore(mark.firstChild, mark);
-    parent.removeChild(mark);
-  }
-  root.normalize();
-}
-
-function highlightNoteInBlock(block: Element, note: Note, open: (trigger: HTMLElement) => void): boolean {
-  const { indexed, index, quote } = quoteRangeInBlock(block, note);
-  if (!quote || index < 0) return false;
-  const slices = slicesForQuote(indexed, index, index + quote.length);
-  const marks: Array<HTMLElement | undefined> = [];
-  for (let sliceIndex = slices.length - 1; sliceIndex >= 0; sliceIndex -= 1) {
-    const slice = slices[sliceIndex];
-    if (!slice) continue;
-    if (!slice.node.parentNode) continue;
-    if (slice.end < slice.node.data.length) slice.node.splitText(slice.end);
-    const target = slice.start > 0 ? slice.node.splitText(slice.start) : slice.node;
-    const mark = block.ownerDocument.createElement("mark");
-    target.parentNode?.replaceChild(mark, target);
-    mark.appendChild(target);
-    marks[sliceIndex] = mark;
-  }
-  const created = marks.filter((mark): mark is HTMLElement => Boolean(mark));
-  const excerpt = noteExcerpt(note);
-  for (const [markIndex, mark] of created.entries()) {
-    mark.className = `note-highlight ${note.kind}`;
-    mark.dataset.noteId = note.id;
-    mark.dataset.noteKind = note.kind;
-    mark.setAttribute("role", "button");
-    mark.tabIndex = markIndex === 0 ? 0 : -1;
-    mark.title = note.body.replace(/\s+/g, " ").trim().slice(0, 120);
-    mark.setAttribute("aria-label", `打开${note.kind === "question" ? "问题" : "笔记"}：${excerpt}`);
-    const activate = (event: Event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      const trigger = event.currentTarget;
-      open(trigger instanceof HTMLElement ? trigger : mark);
-    };
-    mark.addEventListener("click", activate);
-    mark.addEventListener("keydown", (event) => {
-      const key = (event as KeyboardEvent).key;
-      if (key === "Enter" || key === " ") activate(event);
-    });
-  }
-  return created.length > 0;
-}
 
 function noteExcerpt(note: Note): string {
   return note.body.replace(/\s+/g, " ").trim().slice(0, 40) || note.id;
@@ -211,22 +48,15 @@ function noteDisplayBody(note: Note): string {
   return commentary || (note.quoteExact ? "" : note.body);
 }
 
-function nearestSelectionBlock(node: Node | null): Element | null {
-  const element = node instanceof Element ? node : node?.parentElement;
-  if (!element) return null;
-  const block = element.closest("[data-block-id]");
-  if (block) return block;
-  const cell = element.closest("td, th");
-  if (cell) return cell.closest("table");
-  return element.closest("pre, table");
-}
-
-
 type SelectionState = {
   blockId?: string;
   quoteExact?: string;
   quotePrefix?: string;
   quoteSuffix?: string;
+  quoteRaw?: string;
+  snippetKind?: Note["snippetKind"];
+  snippetLanguage?: string;
+  blockIndex?: number;
   text?: string;
 };
 
@@ -322,7 +152,7 @@ function noteStatusLabel(status: Note["status"]): string | null {
   return null;
 }
 
-export function ArticleWorkbench({ slug, html }: { slug: string; html: string }) {
+export function ArticleWorkbench({ slug, html, articleTitle }: { slug: string; html: string; articleTitle?: string }) {
   const local = process.env.NEXT_PUBLIC_LOCAL_SERVICE === "1";
   const workbenchRef = useRef<HTMLDivElement>(null);
   const proseRef = useRef<HTMLDivElement>(null);
@@ -339,10 +169,12 @@ export function ArticleWorkbench({ slug, html }: { slug: string; html: string })
   const closeTimerRef = useRef<number | null>(null);
   const restoreFocusRef = useRef(false);
   const [open, setOpen] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
   const [focusTarget, setFocusTarget] = useState<"composer" | "panel" | null>(null);
   const [notes, setNotes] = useState<Note[]>([]);
   const [replies, setReplies] = useState<NoteReply[]>([]);
   const [locatedIds, setLocatedIds] = useState<Set<string>>(() => new Set());
+  const [noteAnchors, setNoteAnchors] = useState<Record<string, NoteAnchor>>({});
   const [selection, setSelection] = useState<SelectionState | null>(null);
   const [bubble, setBubble] = useState<BubbleState | null>(null);
   const [bubbleLayout, setBubbleLayout] = useState<BubbleLayout | null>(null);
@@ -381,7 +213,6 @@ export function ArticleWorkbench({ slug, html }: { slug: string; html: string })
   const [articleRepos, setArticleRepos] = useState<string[]>([]);
   const [useDeepWiki, setUseDeepWiki] = useState(true);
   const [markNotesResolved, setMarkNotesResolved] = useState(false);
-  const [clearNotes, setClearNotes] = useState(false);
   const [rewriteBusy, setRewriteBusy] = useState(false);
   const [rewriteJob, setRewriteJob] = useState<Job | null>(null);
   const [editError, setEditError] = useState("");
@@ -429,11 +260,6 @@ export function ArticleWorkbench({ slug, html }: { slug: string; html: string })
     setUseDeepWiki(articleRepos.length > 0);
   }, [articleRepos.length]);
 
-  const updateClearNotes = (checked: boolean) => {
-    setClearNotes(checked);
-    if (checked) setMarkNotesResolved(false);
-  };
-
   const loadActiveRewrite = useCallback(async () => {
     const response = await fetch(`/api/articles/${encodeURIComponent(slug)}/rewrite/`);
     if (!response.ok) return;
@@ -443,7 +269,10 @@ export function ArticleWorkbench({ slug, html }: { slug: string; html: string })
 
   useEffect(() => {
     if (!local) return;
-    void loadActiveRewrite();
+    const refresh = () => void loadActiveRewrite();
+    refresh();
+    window.addEventListener(QUEUE_UPDATED_EVENT, refresh);
+    return () => window.removeEventListener(QUEUE_UPDATED_EVENT, refresh);
   }, [loadActiveRewrite, local]);
 
   const rewriteJobActive = rewriteJob?.status === "queued" || rewriteJob?.status === "running";
@@ -605,8 +434,8 @@ export function ArticleWorkbench({ slug, html }: { slug: string; html: string })
       const sel = window.getSelection();
       if (!root || !sel || sel.isCollapsed || !sel.anchorNode || !sel.focusNode) return;
       if (!root.contains(sel.anchorNode) || !root.contains(sel.focusNode)) return;
-      const text = sel.toString().replace(/\s+/g, " ").trim();
-      if (!text) return;
+      const anchor = captureSelectionAnchor(root, sel);
+      if (!anchor?.text) return;
       let rect: RectSnapshot | null = null;
       if (sel.rangeCount > 0) {
         const range = sel.getRangeAt(0);
@@ -616,30 +445,7 @@ export function ArticleWorkbench({ slug, html }: { slug: string; html: string })
         if (source) rect = rectSnapshot(source);
       }
       if (!rect) return;
-      const block = nearestSelectionBlock(sel.anchorNode) ?? nearestSelectionBlock(sel.focusNode);
-      let exact = text.slice(0, 500);
-      let quotePrefix: string | undefined;
-      let quoteSuffix: string | undefined;
-      if (block && sel.rangeCount > 0) {
-        const range = sel.getRangeAt(0);
-        const indexed = indexBlockText(block);
-        let start = indexedBoundary(indexed, range.startContainer, range.startOffset);
-        let end = indexedBoundary(indexed, range.endContainer, range.endOffset);
-        while (start < end && indexed.text[start] === " ") start += 1;
-        while (end > start && indexed.text[end - 1] === " ") end -= 1;
-        if (end > start) {
-          exact = indexed.text.slice(start, end).slice(0, 500);
-          quotePrefix = indexed.text.slice(Math.max(0, start - 32), start);
-          quoteSuffix = indexed.text.slice(start + exact.length, start + exact.length + 32);
-        }
-      }
-      openBubble({
-        blockId: block?.getAttribute("data-block-id") ?? undefined,
-        quoteExact: exact,
-        quotePrefix,
-        quoteSuffix,
-        text,
-      }, rect, "selection", null);
+      openBubble(anchor, rect, "selection", null);
     };
     const onMouseUp = (event: MouseEvent) => {
       if (event.target instanceof Node && bubbleRef.current?.contains(event.target)) return;
@@ -771,7 +577,7 @@ export function ArticleWorkbench({ slug, html }: { slug: string; html: string })
 
   const parseFreeformQuoteAndText = (rawBody: string, explicitQuote: string): { quote?: string; text: string } => {
     const trimmedQuote = explicitQuote.replace(/\s+/g, " ").trim();
-    if (trimmedQuote) return { quote: trimmedQuote.slice(0, 500), text: rawBody.trim() };
+    if (trimmedQuote) return { quote: trimmedQuote.slice(0, 2000), text: rawBody.trim() };
     const lines = rawBody.split(/\r?\n/);
     const quoted: string[] = [];
     let index = 0;
@@ -783,7 +589,7 @@ export function ArticleWorkbench({ slug, html }: { slug: string; html: string })
     while (index < lines.length && !(lines[index] ?? "").trim()) index += 1;
     const rest = lines.slice(index).join("\n").trim();
     if (quoted.length > 0 && rest) {
-      return { quote: quoted.join(" ").slice(0, 500), text: rest };
+      return { quote: quoted.join(" ").slice(0, 2000), text: rest };
     }
     return { text: rawBody.trim() };
   };
@@ -849,6 +655,19 @@ export function ArticleWorkbench({ slug, html }: { slug: string; html: string })
         closeBubble(false);
       }
     } catch (e) { setBubbleError(errorMessage(e, "划线保存失败")); }
+    finally { setBusy(false); }
+  };
+
+  const quickCodeCommentary = async () => {
+    if (!bubble || busy || bubble.anchor.snippetKind !== "code") return;
+    setBusy(true); setBubbleError(""); setStatus("");
+    try {
+      const noteBody = inlineBody.trim() || "请为这段代码补充必要的中文注释并解释核心思路";
+      const note = await postNote("note", noteBody, bubble.anchor);
+      includeInRewrite(note.id);
+      await commentary(note);
+      closeBubble(false);
+    } catch (e) { setBubbleError(errorMessage(e, "提交 AI 中文注释失败")); }
     finally { setBusy(false); }
   };
 
@@ -923,16 +742,36 @@ export function ArticleWorkbench({ slug, html }: { slug: string; html: string })
     finally { setPendingNoteId((current) => current === note.id ? null : current); }
   };
 
+  const commentary = async (note: Note) => {
+    if (pendingNoteId === note.id) return;
+    setPendingNoteId(note.id); setError(""); setStatus("");
+    try {
+      const response = await mutationFetch(`/api/notes/${encodeURIComponent(note.id)}/commentary/`, { method: "POST", headers: { "x-knowledge-sea-mutation": "1" } });
+      if (!response.ok) throw new Error((await response.json()).error ?? "提交注释任务失败");
+      await load();
+      setStatus("已加入 AI 中文注释队列");
+    } catch (e) { setError(errorMessage(e, "提交注释任务失败")); }
+    finally { setPendingNoteId((current) => current === note.id ? null : current); }
+  };
+
+  const reanchorNote = async (note: Note) => {
+    if (noteMutationId === note.id) return;
+    setNoteMutationId(note.id); setError(""); setStatus("");
+    try {
+      const response = await mutationFetch(`/api/notes/${encodeURIComponent(note.id)}/reanchor/`, { method: "POST", headers: { "x-knowledge-sea-mutation": "1" } });
+      const data = await response.json().catch(() => null) as { error?: string } | null;
+      if (!response.ok) throw new Error(data?.error ?? "重新锚定失败");
+      await load();
+      setStatus("已重新锚定到当前正文");
+    } catch (e) { setError(errorMessage(e, "重新锚定失败")); }
+    finally { setNoteMutationId((current) => current === note.id ? null : current); }
+  };
+
   const locateBlock = (note: Note): Element | null => {
     const root = proseRef.current;
     if (!root) return null;
-    const byId = note.blockId ? root.querySelector(`[data-block-id="${CSS.escape(note.blockId)}"]`) : null;
-    if (byId && (!note.quoteExact || quoteRangeInBlock(byId, note).index >= 0)) return byId;
-    if (note.quoteExact) {
-      const match = [...root.querySelectorAll("[data-block-id], table")].find((block) => quoteRangeInBlock(block, note).index >= 0);
-      if (match) return match;
-    }
-    return byId;
+    const anchor = deriveNoteAnchor(note, root);
+    return anchor.state === "anchored" ? anchor.block : null;
   };
 
   useEffect(() => {
@@ -967,9 +806,12 @@ export function ArticleWorkbench({ slug, html }: { slug: string; html: string })
     unwrapNoteHighlights(root);
     root.querySelectorAll(".note-marker").forEach((x) => x.remove());
     const found = new Set<string>();
+    const derived: Record<string, NoteAnchor> = {};
     for (const note of notes) {
-      const block = locateBlock(note);
-      if (!block) continue;
+      const anchor = deriveNoteAnchor(note, root);
+      derived[note.id] = anchor;
+      if (anchor.state !== "anchored" || !anchor.block) continue;
+      const block = anchor.block;
       found.add(note.id);
       const highlighted = note.quoteExact ? highlightNoteInBlock(block, note, (trigger) => openDrawer(trigger, "panel", { noteId: trigger.dataset.noteId ?? note.id })) : false;
       if (!highlighted && note.kind === "question") {
@@ -984,6 +826,7 @@ export function ArticleWorkbench({ slug, html }: { slug: string; html: string })
       }
     }
     setLocatedIds(found);
+    setNoteAnchors(derived);
     return () => {
       unwrapNoteHighlights(root);
       root.querySelectorAll(".note-marker").forEach((x) => x.remove());
@@ -1110,8 +953,8 @@ export function ArticleWorkbench({ slug, html }: { slug: string; html: string })
           noteIds,
           includeReplies: true,
           useDeepWiki,
-          markNotesResolved: clearNotes ? false : markNotesResolved,
-          clearNotes,
+          markNotesResolved,
+          clearNotes: false,
         }),
       });
       const data = await response.json().catch(() => null) as { job?: Job; deduplicated?: boolean; error?: string } | null;
@@ -1230,6 +1073,12 @@ export function ArticleWorkbench({ slug, html }: { slug: string; html: string })
                     <BubbleIcon><path d="M8.2 7.2a2.1 2.1 0 1 1 3 2.4c-.8.6-1.2 1-1.2 2" /><path d="M10 14.5h.01" /><path d="M10 17.5a7.5 7.5 0 1 0 0-15 7.5 7.5 0 0 0 0 15Z" /></BubbleIcon>
                     <span>AI 提问</span>
                   </button>
+                  {bubble.anchor.snippetKind === "code" && (
+                    <button type="button" className="bubble-action" disabled={busy} onMouseDown={preventSelectionLoss} onClick={() => void quickCodeCommentary()} aria-label="为所选代码生成 AI 中文注释">
+                      <BubbleIcon><path d="m7 7-3 3 3 3M13 7l3 3-3 3" /><path d="M10.8 5 9.2 15" /></BubbleIcon>
+                      <span>AI 中文注释</span>
+                    </button>
+                  )}
                   <button type="button" className="bubble-action" onMouseDown={preventSelectionLoss} onClick={openDrawerFromBubble} aria-label="打开全部笔记面板">
                     <BubbleIcon><path d="M5 5.5h10M5 10h10M5 14.5h6" /><path d="M15.5 14.5h.01" /></BubbleIcon>
                     <span>面板{notes.length > 0 ? ` ${notes.length}` : ""}</span>
@@ -1284,6 +1133,14 @@ export function ArticleWorkbench({ slug, html }: { slug: string; html: string })
             <span>{stickyRewriteLabel}</span>
             {markedNotes.length > 0 && <span className="rewrite-count-pill" aria-label={`已纳入 ${markedNotes.length} 条笔记`}>{markedNotes.length}</span>}
           </button>
+          <button
+            type="button"
+            className="sticky-rewrite-trigger"
+            aria-label="导出或发布本文"
+            onClick={() => setExportOpen(true)}
+          >
+            <span>导出 / 发布</span>
+          </button>
           {quickRewriteOpen && !open && (
             <div className="quick-rewrite-popover" id="quick-rewrite-popover" role="dialog" aria-label="快速改写">
               {rewriteJob?.status === "done" && (
@@ -1312,7 +1169,6 @@ export function ArticleWorkbench({ slug, html }: { slug: string; html: string })
                 placeholder="留空则按默认指引改写"
                 aria-describedby="quick-rewrite-guidance"
               />
-              <label className="check"><input type="checkbox" checked={clearNotes} onChange={(e) => updateClearNotes(e.target.checked)} />改写完成后清除已纳入笔记</label>
               {rewriteError && <p className="error" role="alert">{rewriteError}</p>}
               <div className="actions quick-rewrite-actions">
                 <button type="button" disabled={rewriteBusy || rewriteJobActive} aria-busy={rewriteBusy || rewriteJobActive} onClick={() => void submitRewrite()}>{rewriteBusy ? "提交中…" : rewriteJobActive ? "改写进行中…" : rewriteJobTerminal ? "重新提交改写" : "提交改写"}</button>
@@ -1414,8 +1270,7 @@ export function ArticleWorkbench({ slug, html }: { slug: string; html: string })
                   aria-describedby="rewrite-submit-hint"
                 />
                 <div className="rewrite-options">
-                  <label className="check"><input type="checkbox" checked={clearNotes} onChange={(e) => updateClearNotes(e.target.checked)} />改写后清除已纳入笔记</label>
-                  <label className="check"><input type="checkbox" checked={clearNotes ? false : markNotesResolved} disabled={clearNotes} onChange={(e) => setMarkNotesResolved(e.target.checked)} />改写后标为已解决</label>
+                  <label className="check"><input type="checkbox" checked={markNotesResolved} onChange={(e) => setMarkNotesResolved(e.target.checked)} />改写后标为已解决</label>
                   {articleRepos.length > 0 && (
                     <label className="check"><input type="checkbox" checked={useDeepWiki} onChange={(e) => setUseDeepWiki(e.target.checked)} />结合仓库源码核对 (DeepWiki)</label>
                   )}
@@ -1501,12 +1356,14 @@ export function ArticleWorkbench({ slug, html }: { slug: string; html: string })
                 {error && !editingNoteId && <p className="error" role="alert">{error}</p>}
               </section>
 
-              <section className="note-list" aria-label="全部笔记">
-                {notes.length === 0 ? <p className="hint empty-notes">还没有笔记。可直接记自由笔记（支持引用 + 文本），或选中正文划线提问。</p> : notes.map((note) => {
+              <NotesPanel notes={notes} anchors={noteAnchors}>
+                {(visibleNotes) => visibleNotes.length === 0 ? <p className="hint empty-notes">还没有笔记。可直接记自由笔记（支持引用 + 文本），或选中正文划线提问。</p> : visibleNotes.map((note) => {
                   const displayBody = noteDisplayBody(note);
                   const editing = editingNoteId === note.id;
                   const mutationBusy = noteMutationId === note.id || editingBusyId === note.id;
                   const statusLabel = noteStatusLabel(note.status);
+                  const anchor = noteAnchors[note.id];
+                  const detached = anchor?.state === "detached";
                   const followupOpen = expandedFollowupId === note.id;
                   return (
                   <article
@@ -1521,10 +1378,16 @@ export function ArticleWorkbench({ slug, html }: { slug: string; html: string })
                       <div className="note-heading">
                         <strong>{note.kind === "question" ? "问题" : "笔记"}</strong>
                         {statusLabel && <span className={`status-badge ${note.status}`}>{statusLabel}</span>}
+                        {detached && <span className="status-badge detached">历史版本 / 未锚定</span>}
                       </div>
                       <label className="check rewrite-mark"><input type="checkbox" checked={Boolean(rewriteMarks[note.id])} onChange={(e) => setRewriteMarks((current) => ({ ...current, [note.id]: e.target.checked }))} />纳入改写</label>
                     </header>
-                    {note.quoteExact && <blockquote>{note.quoteExact}</blockquote>}
+                    {(note.quoteRaw ?? note.quoteExact) && (note.snippetKind === "code" ? (
+                      <pre className="note-code-preview" data-lang={note.snippetLanguage ?? undefined}><code>{note.quoteRaw ?? note.quoteExact}</code>{note.snippetLanguage && <span className="language-pill">{note.snippetLanguage}</span>}</pre>
+                    ) : <blockquote>{note.quoteRaw ?? note.quoteExact}</blockquote>)}
+                    {detached && (note.anchorSection || note.anchorArticleUpdatedAt) && (
+                      <small className="hint anchor-history">原位置：{note.anchorSection ?? "未知章节"}{note.anchorArticleUpdatedAt ? ` · ${note.anchorArticleUpdatedAt.slice(0, 10)}` : ""}</small>
+                    )}
                     {editing ? (
                       <div className="note-editor" aria-busy={editingBusyId === note.id}>
                         <label className="sr-only" htmlFor={`edit-note-${note.id}`}>编辑{note.kind === "question" ? "问题" : "笔记"}</label>
@@ -1570,6 +1433,8 @@ export function ArticleWorkbench({ slug, html }: { slug: string; html: string })
                     ))}
                     <div className="actions note-actions">
                       {locatedIds.has(note.id) && <button type="button" className="linklike" aria-label={`定位到笔记：${noteExcerpt(note)}`} onClick={() => scrollToNote(note)}>定位</button>}
+                      {anchor?.uniqueCandidate && (detached || (anchor.block && note.blockId !== anchor.block.getAttribute("data-block-id"))) && <button type="button" className="linklike" disabled={mutationBusy} onClick={() => void reanchorNote(note)}>重新锚定</button>}
+                      {(note.snippetKind === "code" || note.quoteRaw || note.quoteExact) && <button type="button" className="linklike" disabled={pendingNoteId === note.id} aria-busy={pendingNoteId === note.id} onClick={() => void commentary(note)}>AI 中文注释</button>}
                       <button type="button" className="linklike" ref={(element) => {
                         if (element) editButtonRefs.current.set(note.id, element);
                         else editButtonRefs.current.delete(note.id);
@@ -1664,10 +1529,21 @@ export function ArticleWorkbench({ slug, html }: { slug: string; html: string })
                   </article>
                   );
                 })}
-              </section>
+              </NotesPanel>
 
           </div>
         </aside>
+      )}
+      {local && (
+        <ExportPublishDrawer
+          open={exportOpen}
+          onClose={() => setExportOpen(false)}
+          slug={slug}
+          articleTitle={articleTitle ?? slug}
+          notes={notes}
+          replies={replies}
+          local={local}
+        />
       )}
     </div>
   );

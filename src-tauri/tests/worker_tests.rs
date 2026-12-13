@@ -534,7 +534,7 @@ async fn rewrite_article_preserves_identity_updates_time_backs_up_and_resolves_n
 }
 
 #[tokio::test]
-async fn rewrite_article_clear_notes_deletes_included_notes_after_publish() {
+async fn rewrite_article_preserves_included_notes_even_if_clear_notes_is_true() {
     let root = setup_workspace();
     common::write_file(
         root.path(),
@@ -546,7 +546,7 @@ async fn rewrite_article_clear_notes_deletes_included_notes_after_publish() {
         .create_note(
             "existing",
             NoteKind::Note,
-            "这条笔记处理后删除",
+            "这条笔记处理后保留",
             None,
             Some("已有正文"),
             None,
@@ -588,13 +588,78 @@ async fn rewrite_article_clear_notes_deletes_included_notes_after_publish() {
     let result: serde_json::Value =
         serde_json::from_str(done.result_json.as_deref().expect("result")).expect("json");
     assert_eq!(result["slug"], json!("existing"));
-    assert_eq!(result["resolvedCount"], json!(0));
-    assert_eq!(result["clearedCount"], json!(1));
-    assert!(state.get_note(&note.id).expect("get").is_none());
+    assert_eq!(result["resolvedCount"], json!(1));
+    assert_eq!(result["clearedCount"], json!(0));
+    assert_eq!(
+        state.get_note(&note.id).expect("get").expect("note").status,
+        knowledge_sea_lib::domain::NoteStatus::Resolved
+    );
     assert!(root
         .path()
         .join("content/articles/existing/index.md")
         .exists());
+}
+
+#[tokio::test]
+async fn answer_question_code_commentary_uses_commentary_prompt_and_detached_quote_context() {
+    let root = setup_workspace();
+    common::write_file(
+        root.path(),
+        "content/articles/existing/index.md",
+        &common::article_markdown("existing", "已有文章", "完全不同的正文", "2026-09-15", None),
+    );
+    let (_db, state, queue) = stores();
+    let metadata = knowledge_sea_lib::store::state::NoteAnchorMetadata {
+        quote_raw: Some("const answer = 42;\nconsole.log(answer);".into()),
+        snippet_kind: Some(knowledge_sea_lib::domain::SnippetKind::Code),
+        snippet_language: Some("ts".into()),
+        ..Default::default()
+    };
+    let note = state
+        .create_note_with_metadata(
+            "existing",
+            NoteKind::Note,
+            "解释这段代码",
+            Some("stale-block"),
+            Some("const answer = 42;"),
+            None,
+            None,
+            None,
+            &metadata,
+        )
+        .expect("note");
+    let payload = json!({"noteId": note.id, "mode": "code_commentary"});
+    let (job, _) = queue
+        .enqueue_job("answer_question", &payload, "repo-qa-default", None, None, Some(1), None)
+        .expect("enqueue");
+    let claimed = queue
+        .claim_next_job("test-worker", Some(60_000))
+        .expect("claim")
+        .expect("job");
+    let adapter = Arc::new(FakeAdapter::new(Duration::ZERO, |req| {
+        assert!(req.system_prompt.contains("代码注释助手"));
+        assert!(req.user_prompt.contains("const answer = 42;\nconsole.log(answer);"));
+        assert!(req.user_prompt.contains("当前正文未找到精确匹配"));
+        assert!(req.user_prompt.contains("片段类型：code"));
+        HarnessResult {
+            output_text: "```ts\nconst answer = 42; // 固定答案\nconsole.log(answer);\n```\n核心：输出固定答案。".into(),
+            ..Default::default()
+        }
+    }));
+    assert!(run_job(
+        root.path().to_path_buf(),
+        claimed,
+        queue.clone(),
+        state.clone(),
+        adapter,
+        "test-worker",
+        CancellationToken::new()
+    ).await);
+    assert_eq!(queue.get_job(&job.id).expect("get").expect("job").status, JobStatus::Done);
+    assert_eq!(
+        state.get_note(&note.id).expect("get").expect("note").status,
+        knowledge_sea_lib::domain::NoteStatus::Answered
+    );
 }
 
 #[tokio::test]
@@ -1246,4 +1311,108 @@ fn rewrite_normalization_strips_malformed_fenced_and_duplicate_frontmatter() {
             normalized.markdown
         );
     }
+}
+
+fn copy_publish_scripts(root: &Path) {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).parent().expect("repo root");
+    std::fs::create_dir_all(root.join("scripts/publish")).expect("script dir");
+    for script in ["md_to_ku.py", "ku_publish_verify.py", "ku_bridge.py"] {
+        std::fs::copy(
+            repo.join("scripts/publish").join(script),
+            root.join("scripts/publish").join(script),
+        )
+        .expect("copy publish script");
+    }
+}
+
+fn write_fake_ku(root: &Path, diagram: bool) -> std::path::PathBuf {
+    let path = root.join("fake-ku");
+    let content = if diagram {
+        r#"{"result":{"content":[{"type":"title","children":[{"text":"已有文章"}]},{"type":"diagram","children":[]}]}}"#
+    } else {
+        r#"{"result":{"content":[{"type":"title","children":[{"text":"已有文章"}]}]}}"#
+    };
+    std::fs::write(
+        &path,
+        format!(
+            "#!/usr/bin/env bash\ncmd=\"$1\"; shift || true\ncase \"$cmd\" in\n  query-content) echo '{content}' ;;\n  edit-mdsl-content) echo '{{\"result\":{{\"publish\":{{\"status\":\"done\"}}}},\"publish\":{{\"status\":\"done\"}}}}' ;;\n  publish-doc) echo '{{\"result\":{{\"status\":\"done\"}}}}' ;;\n  create-doc) echo '{{\"returnCode\":200,\"result\":{{\"docGuid\":\"created-doc\",\"url\":\"https://ku.baidu-int.com/knowledge/created-doc\"}}}}' ;;\n  upload-attachment) echo '{{\"result\":{{\"attachId\":\"fake-attach\"}}}}' ;;\n  *) echo '{{\"result\":{{}}}}' ;;\nesac\n"
+        ),
+    )
+    .expect("write fake ku");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod fake ku");
+    }
+    path
+}
+
+#[tokio::test]
+async fn publish_baidu_ku_system_job_end_to_end_persists_target() {
+    std::env::set_var("KU_VERIFY_WAIT", "0");
+    std::env::set_var("KU_VERIFY_RETRIES", "1");
+    let root = setup_workspace();
+    copy_publish_scripts(root.path());
+    let ku = write_fake_ku(root.path(), false);
+    let (_db, state, queue) = stores();
+    let payload = json!({
+        "slug": "existing", "mode": "update", "docId": "doc1", "username": "alice",
+        "includeNotes": false, "kuBinPath": ku
+    });
+    let (job, _) = queue
+        .enqueue_job("publish_baidu_ku", &payload, "system", None, None, None, None)
+        .expect("enqueue");
+    let claimed = queue.claim_next_job("test-worker", Some(60_000)).expect("claim").expect("job");
+    let ok = run_job(
+        root.path().to_path_buf(),
+        claimed,
+        queue.clone(),
+        state.clone(),
+        Arc::new(FakeAdapter::simple(Duration::ZERO)),
+        "test-worker",
+        CancellationToken::new(),
+    )
+    .await;
+    let finished = queue.get_job(&job.id).expect("get").expect("job");
+    assert!(ok, "job error: {:?}; logs: {:?}", finished.error, queue.list_logs(&job.id));
+    assert_eq!(finished.status, JobStatus::Done);
+    let result: serde_json::Value = serde_json::from_str(finished.result_json.as_deref().expect("result")).expect("result json");
+    assert_eq!(result["docId"], "doc1");
+    assert_eq!(result["verified"], true);
+    assert!(result["payloadHash"].as_str().unwrap().len() == 64);
+    let target = state.get_publish_target("existing", "baidu-ku").expect("target").expect("target");
+    assert_eq!(target.remote_id, "doc1");
+    assert_eq!(target.last_job_id.as_deref(), Some(job.id.as_str()));
+    assert_eq!(target.last_payload_hash.as_deref(), result["payloadHash"].as_str());
+}
+
+#[tokio::test]
+async fn publish_baidu_ku_blocks_native_diagram_without_confirmation() {
+    std::env::set_var("KU_VERIFY_WAIT", "0");
+    std::env::set_var("KU_VERIFY_RETRIES", "1");
+    let root = setup_workspace();
+    copy_publish_scripts(root.path());
+    let ku = write_fake_ku(root.path(), true);
+    let (_db, state, queue) = stores();
+    let payload = json!({
+        "slug": "existing", "mode": "update", "docId": "doc1", "username": "alice",
+        "includeNotes": false, "kuBinPath": ku
+    });
+    let (job, _) = queue
+        .enqueue_job("publish_baidu_ku", &payload, "system", None, None, None, None)
+        .expect("enqueue");
+    let claimed = queue.claim_next_job("test-worker", Some(60_000)).expect("claim").expect("job");
+    assert!(!run_job(
+        root.path().to_path_buf(),
+        claimed,
+        queue.clone(),
+        state.clone(),
+        Arc::new(FakeAdapter::simple(Duration::ZERO)),
+        "test-worker",
+        CancellationToken::new(),
+    ).await);
+    let failed = queue.get_job(&job.id).expect("get").expect("job");
+    assert_eq!(failed.status, JobStatus::Failed);
+    assert!(failed.error.as_deref().unwrap_or("").contains("原生流程图"));
+    assert!(state.get_publish_target("existing", "baidu-ku").expect("target").is_none());
 }

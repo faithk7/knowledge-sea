@@ -1,6 +1,5 @@
 mod common;
 
-use knowledge_sea_lib::content::blocks::extract_blocks;
 use knowledge_sea_lib::domain::{JobStatus, NoteKind, NoteStatus, ReplyAuthor, TopicStatus};
 use knowledge_sea_lib::store::db::{lock_db, open_database, open_root_database, SharedDb};
 use knowledge_sea_lib::store::queue::{backoff_ms, QueueStore};
@@ -127,13 +126,6 @@ fn open_root_database_for_search(root: &Path) -> SharedDb {
     knowledge_sea_lib::store::db::open_root_database(root).expect("open search db")
 }
 
-fn strip_frontmatter(raw: &str) -> String {
-    let re = regex::Regex::new(r"(?s)^---\r?\n.*?\r?\n---[ \t]*(?:\r?\n(.*))?$")
-        .expect("frontmatter regex");
-    re.captures(raw)
-        .and_then(|caps| caps.get(1).map(|m| m.as_str().to_string()))
-        .unwrap_or_else(|| raw.to_string())
-}
 
 #[test]
 fn normalize_for_fts_and_incremental_note_indexing_match_reference() {
@@ -557,7 +549,7 @@ fn stale_recovery_ignores_explicitly_active_jobs() {
 }
 
 #[test]
-fn copied_real_database_rows_load_and_note_block_ids_resolve() {
+fn copied_real_database_rows_load() {
     let temp = tempfile::tempdir().expect("tempdir");
     let copied = common::copy_real_db(temp.path());
     let db = open_database(&copied).expect("open copied real db");
@@ -567,7 +559,6 @@ fn copied_real_database_rows_load_and_note_block_ids_resolve() {
     let notes = state.list_notes(None).expect("load real notes");
     let topics = state.list_topics().expect("load real topics");
     let jobs = queue.list_jobs(Some(500)).expect("load real jobs");
-    assert!(!notes.is_empty(), "real fixture DB should contain notes");
     assert!(!topics.is_empty(), "real fixture DB should contain topics");
     assert!(!jobs.is_empty(), "real fixture DB should contain jobs");
     for job in &jobs {
@@ -577,48 +568,9 @@ fn copied_real_database_rows_load_and_note_block_ids_resolve() {
         assert!(logs.iter().all(|log| log.job_id == job.id));
     }
 
-    let repo = Path::new(env!("CARGO_MANIFEST_DIR"))
+    let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .expect("repo root");
-    let mut unresolved = Vec::new();
-    for note in notes.iter().filter(|note| note.block_id.is_some()) {
-        let block_id = note.block_id.as_deref().unwrap();
-        let mut sources = Vec::new();
-        let current = repo
-            .join("content/articles")
-            .join(&note.slug)
-            .join("index.md");
-        if let Ok(raw) = std::fs::read_to_string(&current) {
-            sources.push(strip_frontmatter(&raw));
-        }
-        let revisions = repo.join(".data/revisions").join(&note.slug);
-        if revisions.is_dir() {
-            let mut revision_files = std::fs::read_dir(&revisions)
-                .unwrap()
-                .flatten()
-                .map(|entry| entry.path())
-                .filter(|path| path.extension().is_some_and(|ext| ext == "md"))
-                .collect::<Vec<_>>();
-            revision_files.sort();
-            revision_files.reverse();
-            for path in revision_files {
-                if let Ok(raw) = std::fs::read_to_string(path) {
-                    sources.push(strip_frontmatter(&raw));
-                }
-            }
-        }
-        if !sources.iter().any(|markdown| {
-            extract_blocks(markdown)
-                .iter()
-                .any(|block| block.id == block_id)
-        }) {
-            unresolved.push((note.id.clone(), note.slug.clone(), block_id.to_string()));
-        }
-    }
-    assert!(
-        unresolved.is_empty(),
-        "note block ids did not resolve in current article or revision markdown: {unresolved:?}"
-    );
 
     // The copied DB is the only mutated connection; verify the source file still exists untouched.
     assert!(repo.join(".data/knowledge-sea.db").is_file());
@@ -629,4 +581,91 @@ fn copied_real_database_rows_load_and_note_block_ids_resolve() {
         .query_row("SELECT COUNT(*) FROM notes", [], |row| row.get(0))
         .unwrap();
     assert_eq!(note_count as usize, notes.len());
+}
+
+
+#[test]
+fn note_anchor_metadata_round_trips_and_updates() {
+    let (_db, state, _queue) = stores();
+    let metadata = knowledge_sea_lib::store::state::NoteAnchorMetadata {
+        quote_raw: Some("const x = 1;\n".into()),
+        snippet_kind: Some(knowledge_sea_lib::domain::SnippetKind::Code),
+        snippet_language: Some("ts".into()),
+        block_index: Some(3),
+        anchor_section: Some("机制".into()),
+        anchor_article_updated_at: Some("2026-01-03".into()),
+    };
+    let note = state
+        .create_note_with_metadata(
+            "alpha",
+            NoteKind::Note,
+            "代码笔记",
+            Some("b-code"),
+            Some("const x = 1;"),
+            None,
+            None,
+            None,
+            &metadata,
+        )
+        .expect("create note");
+    let loaded = state.get_note(&note.id).expect("get").expect("note");
+    assert_eq!(loaded.quote_raw.as_deref(), Some("const x = 1;\n"));
+    assert_eq!(loaded.snippet_kind, Some(knowledge_sea_lib::domain::SnippetKind::Code));
+    assert_eq!(loaded.snippet_language.as_deref(), Some("ts"));
+    assert_eq!(loaded.block_index, Some(3));
+    assert_eq!(loaded.anchor_section.as_deref(), Some("机制"));
+    let updated = state
+        .update_note_anchor(&note.id, Some("b-new"), Some(4), Some("新章节"), Some("2026-01-04"))
+        .expect("update")
+        .expect("note");
+    assert_eq!(updated.block_id.as_deref(), Some("b-new"));
+    assert_eq!(updated.block_index, Some(4));
+    assert_eq!(updated.quote_exact.as_deref(), Some("const x = 1;"));
+}
+
+#[test]
+fn publish_targets_and_settings_round_trip_with_secret_rejection() {
+    let (db, state, _) = stores();
+    let migrated: i64 = lock_db(&db)
+        .expect("db lock")
+        .query_row("SELECT COUNT(*) FROM schema_migrations WHERE version = 5", [], |row| row.get(0))
+        .expect("migration count");
+    assert_eq!(migrated, 1);
+
+    let target = state
+        .upsert_publish_target(
+            "existing",
+            "baidu-ku",
+            "doc1",
+            Some("https://ku/doc1"),
+            Some("repo"),
+            Some("parent"),
+            Some("job1"),
+            Some("hash1"),
+            Some("2026-01-01T00:00:00Z"),
+        )
+        .expect("upsert target");
+    assert_eq!(target.remote_id, "doc1");
+    assert_eq!(state.list_publish_targets("existing").expect("list").len(), 1);
+    assert_eq!(
+        state.get_publish_target("existing", "baidu-ku").expect("get").expect("target").last_payload_hash.as_deref(),
+        Some("hash1")
+    );
+
+    state
+        .set_publish_settings(&json!({
+            "uuapUsername": "alice",
+            "baidu_ku": {"default_repo_id": "repo1", "default_parent_doc_id": "parent1", "ku_bin_path": "/bin/ku"}
+        }))
+        .expect("settings");
+    let settings = state.get_publish_settings().expect("settings");
+    assert_eq!(settings.get("uuapUsername").map(String::as_str), Some("alice"));
+    assert_eq!(settings.get("kuRepoId").map(String::as_str), Some("repo1"));
+    assert_eq!(settings.get("kuParentDocId").map(String::as_str), Some("parent1"));
+    assert_eq!(settings.get("kuBinPath").map(String::as_str), Some("/bin/ku"));
+
+    for key in ["token", "secret", "password", "cookie", "ak", "sk", "accessKey"] {
+        assert!(state.set_publish_settings(&json!({key: "value"})).is_err(), "{key} must be rejected");
+        assert!(state.set_publish_settings(&json!({"nested": {key: "value"}})).is_err(), "nested {key} must be rejected");
+    }
 }

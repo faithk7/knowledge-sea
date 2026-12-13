@@ -127,11 +127,7 @@ export const rewriteArticleHandler: JobHandler<z.infer<typeof payloadSchema>, { 
       const published = await publishStagedArticle(staging, process.cwd(), { overwriteSlug: article.slug, revisionId: ctx.job.id });
       const articles = await new ArticleStore().listArticles();
       ctx.state.syncSearchIndex(articles);
-      if (payload.clearNotes) {
-        for (const note of notes) {
-          if (ctx.state.deleteNote(note.id)) clearedCount += 1;
-        }
-      } else if (payload.markNotesResolved) {
+      if (payload.markNotesResolved) {
         for (const note of notes) {
           if (ctx.state.updateNote(note.id, { status: "resolved" })) resolvedCount += 1;
         }

@@ -1,0 +1,193 @@
+import { DatabaseSync } from "node:sqlite";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { migrate } from "../src/lib/db";
+import { composeNotesMarkdown } from "../src/lib/export/notes-markdown";
+import { prepareWechatDocument, runKuPreflight } from "../src/lib/export/server";
+import { QueueStore } from "../src/lib/store/queue";
+import { StateStore } from "../src/lib/store/state";
+import { runJob } from "../src/lib/worker/runner";
+
+function stores() {
+  const db = new DatabaseSync(":memory:");
+  migrate(db);
+  return { db, state: new StateStore(db), queue: new QueueStore(db) };
+}
+
+const originalRoot = resolve(process.cwd());
+let root = "";
+
+function file(path: string, content: string) {
+  const full = join(root, path);
+  mkdirSync(join(full, ".."), { recursive: true });
+  writeFileSync(full, content);
+}
+
+function setupWorkspace(markdown = "## 机制\n\n正文\n") {
+  file("content/taxonomy.yml", "topics:\n  - {id: agents, label: Agent}\ntags:\n  - {id: setup, label: 安装}\n");
+  file("content/articles/existing/index.md", `---
+slug: existing
+title: 已有文章
+summary: 摘要
+topics: [agents]
+tags: [setup]
+language: zh
+status: published
+access: free
+published_at: 2026-09-15
+---
+
+${markdown}`);
+  if (!existsSync(join(root, "scripts"))) symlinkSync(join(originalRoot, "scripts"), join(root, "scripts"), "dir");
+}
+
+function fakeKu() {
+  const path = join(root, "fake-ku");
+  writeFileSync(path, `#!/usr/bin/env bash
+cmd="$1"; shift || true
+KU_FAKE_STATE="$(cd "$(dirname "$0")" && pwd)/fake-ku-edited"
+if [ "$KU_FAKE_AUTHFAIL" = "1" ]; then echo '401 unauthorized token=super-secret'; exit 1; fi
+case "$cmd" in
+  query-content)
+    if [ "$KU_FAKE_DIAGRAM" = "1" ]; then
+      echo '{"result":{"content":[{"type":"title","children":[{"text":"已有文章"}]},{"type":"diagram","children":[]}]}}'
+    elif [ -f "$KU_FAKE_STATE" ]; then
+      echo '{"result":{"content":[{"type":"title","children":[{"text":"已有文章"}]},{"type":"block-code","language":"ts","children":[{"text":"const x = 1;"}]},{"type":"paragraph","children":[{"text":"\u00a0"}]}]}}'
+    else
+      echo '{"result":{"content":[{"type":"title","children":[{"text":"已有文章"}]}]}}'
+    fi
+    ;;
+  edit-mdsl-content) touch "$KU_FAKE_STATE"; echo '{"result":{"publish":{"status":"done"}},"publish":{"status":"done"}}' ;;
+  publish-doc) echo '{"result":{"status":"done"}}' ;;
+  create-doc) echo '{"returnCode":200,"result":{"docGuid":"created-doc","url":"https://ku.baidu-int.com/knowledge/created-doc"}}' ;;
+  upload-attachment) echo '{"result":{"attachId":"fake-attach"}}' ;;
+  *) echo '{"result":{}}' ;;
+esac
+`);
+  chmodSync(path, 0o755);
+  return path;
+}
+
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), "ks-export-publish-"));
+  setupWorkspace();
+  process.env.KU_VERIFY_WAIT = "0";
+  process.env.KU_VERIFY_RETRIES = "1";
+  process.chdir(root);
+});
+
+afterEach(() => {
+  process.chdir(originalRoot);
+  delete process.env.KU_VERIFY_WAIT;
+  delete process.env.KU_VERIFY_RETRIES;
+  delete process.env.KU_FAKE_AUTHFAIL;
+  delete process.env.KU_FAKE_DIAGRAM;
+  rmSync(root, { recursive: true, force: true });
+});
+
+describe("publish settings and targets", () => {
+  it("applies migration 0005 and round-trips targets and normalized settings", () => {
+    const { db, state } = stores();
+    expect(db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='article_publish_targets'").get()).toBeTruthy();
+    expect(db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='publish_settings'").get()).toBeTruthy();
+
+    const target = state.upsertPublishTarget({ slug: "existing", target: "baidu-ku", remoteId: "doc1", remoteUrl: "https://ku/doc1", repoId: "repo", parentDocId: "parent", lastJobId: "job", lastPayloadHash: "hash", lastVerifiedAt: "2026-01-01T00:00:00Z" });
+    expect(target.remoteId).toBe("doc1");
+    expect(state.getPublishTarget("existing", "baidu-ku")?.lastPayloadHash).toBe("hash");
+    expect(state.listPublishTargets("existing")).toHaveLength(1);
+
+    state.setPublishSettings({ uuapUsername: "alice", "baidu_ku.default_repo_id": "repo1", baidu_ku: { default_parent_doc_id: "parent1", ku_bin_path: "/bin/ku" } });
+    expect(state.getPublishSettings()).toEqual({ uuapUsername: "alice", kuRepoId: "repo1", kuParentDocId: "parent1", kuBinPath: "/bin/ku" });
+  });
+
+  it.each(["token", "secret", "password", "cookie", "ak", "sk", "accessKey"])("rejects secret-like publish setting key %s", (key) => {
+    const { state } = stores();
+    expect(() => state.setPublishSettings({ [key]: "value" })).toThrow(/敏感字段/);
+    expect(() => state.setPublishSettings({ nested: { [key]: "value" } })).toThrow(/敏感字段/);
+    expect(state.getPublishSettings()).toEqual({});
+  });
+});
+
+describe("export markdown", () => {
+  it("keeps quoted code snippets as fenced code blocks", () => {
+    const output = composeNotesMarkdown("正文", [{ id: "n1", body: "看这段实现", quoteExact: "const answer = 42;", quoteRaw: "const answer = 42;\nconsole.log(answer);", snippetLanguage: "ts" }]);
+    expect(output).toContain("```ts\nconst answer = 42;\nconsole.log(answer);\n```");
+    expect(output).not.toContain("> const answer = 42;");
+  });
+
+  it("resolves article assets as data URIs and rejects path traversal", async () => {
+    mkdirSync(join(root, "content/articles/existing/assets"), { recursive: true });
+    writeFileSync(join(root, "content/articles/existing/assets/tiny.png"), Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64"));
+    setupWorkspace("![图](assets/tiny.png)\n\n正文\n");
+    const prepared = await prepareWechatDocument("existing", root);
+    expect(prepared.document.assets?.["assets/tiny.png"]).toMatch(/^data:image\/png;base64,/);
+    expect(prepared.document.markdown).toContain("![图](assets/tiny.png)");
+
+    file("content/secret.png", "secret");
+    setupWorkspace("![图](assets/../../secret.png)\n");
+    await expect(prepareWechatDocument("existing", root)).rejects.toThrow(/assets\//);
+  });
+});
+
+describe("Ku preflight and publish worker", () => {
+  const payload = (kuBinPath: string) => ({
+    slug: "existing",
+    mode: "update" as const,
+    docId: "doc1",
+    username: "alice",
+    kuBinPath,
+    notes: [{ id: "n1", kind: "note", body: "补充", quoteRaw: "const x = 1;", quoteExact: "const x = 1;", snippetLanguage: "ts", replies: [] }],
+  });
+
+  it("returns structured offline preflight when ku CLI is absent", async () => {
+    const { state } = stores();
+    const result = await runKuPreflight(root, state, payload(join(root, "missing-ku")));
+    expect(result.ok).toBe(true);
+    expect(result.capabilities.python3).toBe(true);
+    expect(result.capabilities.kuCli).toBe(false);
+    expect(result.canPublish).toBe(false);
+    expect(result.warnings?.join("\n")).toContain("未找到 ku CLI");
+    expect(result.meta).toBeTruthy();
+  });
+
+  it("runs a system publish job end-to-end and persists the target without leaking secrets", async () => {
+    const { state, queue } = stores();
+    const ku = fakeKu();
+    const { job } = queue.enqueueJob({ type: "publish_baidu_ku", payload: payload(ku), profileId: "system" });
+    const claimed = queue.claimNext("worker")!;
+    await expect(runJob(claimed, queue, state)).resolves.toBe(true);
+    const done = queue.getJob(job.id)!;
+    expect(done.status).toBe("done");
+    const result = JSON.parse(done.resultJson!);
+    expect(result).toMatchObject({ docId: "doc1", verified: true });
+    expect(result.payloadHash).toMatch(/^[a-f0-9]{64}$/);
+    expect(state.getPublishTarget("existing", "baidu-ku")).toMatchObject({ remoteId: "doc1", lastJobId: job.id, lastPayloadHash: result.payloadHash });
+    expect(queue.listLogs(job.id).map((log) => log.message).join("\n")).not.toMatch(/super-secret|token=/i);
+  }, 20000);
+
+  it("hard-blocks native diagram overwrite without confirmation", async () => {
+    process.env.KU_FAKE_DIAGRAM = "1";
+    const { state, queue } = stores();
+    const ku = fakeKu();
+    const { job } = queue.enqueueJob({ type: "publish_baidu_ku", payload: payload(ku), profileId: "system" });
+    await expect(runJob(queue.claimNext("worker")!, queue, state)).resolves.toBe(false);
+    const failed = queue.getJob(job.id)!;
+    expect(failed.status).toBe("failed");
+    expect(failed.error).toContain("原生流程图");
+    expect(state.getPublishTarget("existing", "baidu-ku")).toBeNull();
+  });
+
+  it("fails permanently on ku authentication errors", async () => {
+    process.env.KU_FAKE_AUTHFAIL = "1";
+    const { state, queue } = stores();
+    const ku = fakeKu();
+    const { job } = queue.enqueueJob({ type: "publish_baidu_ku", payload: payload(ku), profileId: "system" });
+    await expect(runJob(queue.claimNext("worker")!, queue, state)).resolves.toBe(false);
+    const failed = queue.getJob(job.id)!;
+    expect(failed.status).toBe("failed");
+    expect(failed.error).toContain("ugate-auth");
+    expect(queue.listLogs(job.id).map((log) => log.message).join("\n")).not.toContain("super-secret");
+  });
+});

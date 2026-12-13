@@ -11,6 +11,21 @@ import { StateStore } from "../store/state";
 import type { Job } from "../store/types";
 import { handlers } from "./handlers";
 
+
+function systemProfile() {
+  return {
+    id: "system",
+    adapter: "system",
+    backend: { id: "system", type: "openai-compatible" as const, baseUrl: "http://127.0.0.1", apiKeyEnv: "KNOWLEDGE_SEA_UNUSED" },
+    model: "system",
+    timeoutSec: 1800,
+    thinking: false,
+    contextBudgetChars: 1,
+    tools: { webSearch: { enabled: false, provider: "none" }, readUrl: { enabled: false }, mcpServers: [] },
+    defaults: { language: "zh" as const, outputFormat: "system" },
+  };
+}
+
 function fileStamp(path: string): string {
   const stat = statSync(path, { throwIfNoEntry: false });
   return `${path}:${stat?.mtimeMs}:${stat?.size}`;
@@ -75,7 +90,7 @@ export async function runJob(job: Job, queue = new QueueStore(), state = new Sta
   try {
     parsed = handler.payloadSchema.safeParse(JSON.parse(job.payloadJson));
     if (!parsed.success) throw new Error(`任务 payload 无效：${parsed.error.message}`);
-    profile = getProfile(job.profileId);
+    profile = job.profileId === "system" || job.type === "publish_baidu_ku" ? systemProfile() : getProfile(job.profileId);
   } catch (error) {
     queue.finishFailed(job.id, job.leaseOwner ?? "", (error as Error).message);
     return false;

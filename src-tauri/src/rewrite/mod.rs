@@ -81,7 +81,7 @@ pub fn build_rewrite_context(
                     .and_then(|v| v.as_str().map(str::to_string))
                     .unwrap_or_default()
             )];
-            if let Some(quote) = &note.quote_exact {
+            if let Some(quote) = note.quote_raw.as_ref().or(note.quote_exact.as_ref()) {
                 lines.push(format!("  引用摘录：{quote}"));
             }
             lines.push(format!(

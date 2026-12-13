@@ -279,7 +279,6 @@ pub async fn execute(
     let overwrite = article.slug.clone();
     let job_id = ctx.job.id.clone();
     let mark_resolved = payload.mark_notes_resolved;
-    let clear_notes = payload.clear_notes;
     let published_and_count = with_content_publish_lock(|| {
         register_new_taxonomy_tags(&root, &new_terms)?;
         let published = publish_staged_article(
@@ -293,14 +292,8 @@ pub async fn execute(
         let content = load_content(&root);
         state.sync_search_index(&content.articles)?;
         let mut resolved_count = 0usize;
-        let mut cleared_count = 0usize;
-        if clear_notes {
-            for note in &notes {
-                if state.delete_note(&note.id)? {
-                    cleared_count += 1;
-                }
-            }
-        } else if mark_resolved {
+        let cleared_count = 0usize;
+        if mark_resolved {
             for note in &notes {
                 if state
                     .update_note(&note.id, None, Some(NoteStatus::Resolved))?
