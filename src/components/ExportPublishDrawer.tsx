@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { composeNotesMarkdown } from "../lib/export/notes-markdown";
-import type { ExportNote, KuPreflightResult, PublishSettings, PublishTargetRecord, WeChatExportResult, WeChatPrepareResult } from "../lib/export/types";
+import type { DetectedKuEnvironment, ExportNote, KuPreflightResult, PublishSettings, PublishTargetRecord, WeChatExportResult, WeChatPrepareResult } from "../lib/export/types";
 import { copyWeChatHtml, downloadWeChatHtml, exportWeChatMp, getWeChatMermaidBlocks, rasterizeMermaidDiagrams } from "../lib/export/wechat-mp";
 import type { Job, JobLog, Note, NoteReply } from "../lib/store/types";
 
@@ -112,8 +112,26 @@ function normalizePrepareResult(data: unknown): WeChatPrepareResult {
 
 function extractDocId(input: string): string {
   const trimmed = input.trim();
-  const match = /\/knowledge\/([^/?#]+)/.exec(trimmed) ?? /(?:docId|docGuid)=([^&#]+)/.exec(trimmed);
-  return decodeURIComponent(match?.[1] ?? trimmed);
+  const queryMatch = /(?:docId|docGuid)=([^&#]+)/.exec(trimmed);
+  if (queryMatch?.[1]) return decodeURIComponent(queryMatch[1]);
+  const pathMatch = /\/knowledge\/([^?#]+)/.exec(trimmed);
+  if (pathMatch?.[1]) {
+    const segments = pathMatch[1].split("/").filter(Boolean);
+    // Ku URL format: /knowledge/{space}/{group}/{repoId}/{docId} (4 segments) or /knowledge/{docId}
+    if (segments.length >= 4) return decodeURIComponent(segments[3]!);
+    if (segments.length === 1) return decodeURIComponent(segments[0]!);
+  }
+  return trimmed;
+}
+
+function extractRepoId(input: string): string {
+  const trimmed = input.trim();
+  const pathMatch = /\/knowledge\/([^?#]+)/.exec(trimmed);
+  if (pathMatch?.[1]) {
+    const segments = pathMatch[1].split("/").filter(Boolean);
+    if (segments.length >= 3) return decodeURIComponent(segments[2]!);
+  }
+  return trimmed;
 }
 
 function parseJobResult(job: Job | null): Record<string, unknown> | null {
@@ -168,6 +186,7 @@ export function ExportPublishDrawer({ open, onClose, slug, articleTitle, notes, 
   const [repoId, setRepoId] = useState("");
   const [parentDocId, setParentDocId] = useState("");
   const [username, setUsername] = useState("");
+  const [detectedKu, setDetectedKu] = useState<DetectedKuEnvironment | null>(null);
   const [savedTarget, setSavedTarget] = useState<PublishTargetRecord | null>(null);
   const [preflight, setPreflight] = useState<KuPreflightResult | null>(null);
   const [preflightBusy, setPreflightBusy] = useState(false);
@@ -273,13 +292,22 @@ export function ExportPublishDrawer({ open, onClose, slug, articleTitle, notes, 
         }
       })
       .catch(() => {});
-    void apiJson<{ settings?: PublishSettings }>("/api/publish-settings/")
+    void apiJson<{ settings?: PublishSettings; detected?: DetectedKuEnvironment }>("/api/publish-settings/")
       .then((data) => {
         if (cancelled) return;
         const settings = data.settings ?? data as PublishSettings;
-        if (typeof settings.uuapUsername === "string") setUsername(settings.uuapUsername);
-        if (typeof settings.kuRepoId === "string") setRepoId((current) => current || settings.kuRepoId as string);
-        if (typeof settings.kuParentDocId === "string") setParentDocId((current) => current || settings.kuParentDocId as string);
+        const detected = data.detected ?? null;
+        setDetectedKu(detected);
+        const resolvedUser = (typeof settings.uuapUsername === "string" && settings.uuapUsername.trim())
+          ? settings.uuapUsername.trim()
+          : (typeof detected?.uuapUsername === "string" ? detected.uuapUsername.trim() : "");
+        if (resolvedUser) setUsername((current) => current || resolvedUser);
+        if (typeof settings.kuRepoId === "string" && settings.kuRepoId.trim()) {
+          setRepoId((current) => current || settings.kuRepoId as string);
+        }
+        if (typeof settings.kuParentDocId === "string" && settings.kuParentDocId.trim()) {
+          setParentDocId((current) => current || settings.kuParentDocId as string);
+        }
       })
       .catch(() => {});
     return () => { cancelled = true; };
@@ -324,12 +352,15 @@ export function ExportPublishDrawer({ open, onClose, slug, articleTitle, notes, 
     setCopyMessage(copied === "html" ? "已复制富文本 HTML" : copied === "text" ? "浏览器不支持富文本复制，已复制纯文本" : "复制失败，请使用下载 HTML");
   };
 
+  const effectiveUsername = username.trim() || detectedKu?.uuapUsername?.trim() || "";
+
   const saveSettings = async () => {
     const settings: PublishSettings = {
-      uuapUsername: username.trim(),
-      ...(repoId.trim() ? { kuRepoId: repoId.trim() } : {}),
-      ...(parentDocId.trim() ? { kuParentDocId: parentDocId.trim() } : {}),
+      ...(effectiveUsername ? { uuapUsername: effectiveUsername } : {}),
+      ...(repoId.trim() ? { kuRepoId: extractRepoId(repoId) } : {}),
+      ...(parentDocId.trim() ? { kuParentDocId: extractDocId(parentDocId) } : {}),
     };
+    if (Object.keys(settings).length === 0) return;
     await apiJson("/api/publish-settings/", {
       method: "PUT",
       headers: mutationHeaders(),
@@ -341,9 +372,9 @@ export function ExportPublishDrawer({ open, onClose, slug, articleTitle, notes, 
     mode: kuMode,
     docId: kuMode === "update" ? extractDocId(docInput) : undefined,
     title: kuMode === "create" ? kuTitle.trim() : undefined,
-    repoId: repoId.trim() || undefined,
-    parentDocId: parentDocId.trim() || undefined,
-    username: username.trim(),
+    repoId: repoId.trim() ? extractRepoId(repoId) : undefined,
+    parentDocId: parentDocId.trim() ? extractDocId(parentDocId) : undefined,
+    username: effectiveUsername || undefined,
     notes: selectedNotes,
   });
 
@@ -354,7 +385,6 @@ export function ExportPublishDrawer({ open, onClose, slug, articleTitle, notes, 
     setPublishMessage("");
     setConfirmDiagramOverwrite(false);
     try {
-      if (!username.trim()) throw new Error("请填写 UUAP username");
       if (kuMode === "update" && !extractDocId(docInput)) throw new Error("请填写 Ku 文档 URL 或 docId");
       if (kuMode === "create" && !kuTitle.trim()) throw new Error("请填写新文档标题");
       await saveSettings().catch(() => {});
@@ -545,6 +575,14 @@ export function ExportPublishDrawer({ open, onClose, slug, articleTitle, notes, 
                     创建新文档
                   </label>
                 </div>
+                {detectedKu?.uuapUsername && (
+                  <p className="hint" style={{ margin: ".45rem 0 0" }}>
+                    已自动复用本机 <code>ku-doc-manage</code> 配置：
+                    {detectedKu.nickname ? `${detectedKu.nickname} (${detectedKu.uuapUsername})` : detectedKu.uuapUsername}
+                    {detectedKu.kuRepoId ? ` · 个人知识库：${detectedKu.kuRepoName || detectedKu.kuRepoId} (${detectedKu.kuRepoId})` : ""}
+                    {detectedKu.defaultParentHint ? ` · 默认目录：${detectedKu.defaultParentHint}` : ""}
+                  </p>
+                )}
                 {savedTarget && <p className="hint">已保存映射：{savedTarget.remoteUrl || savedTarget.remoteId}{savedTarget.lastVerifiedAt ? ` · 最近验证 ${new Date(savedTarget.lastVerifiedAt).toLocaleString()}` : ""}</p>}
                 <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(230px, 1fr))", gap: ".75rem", marginTop: ".65rem" }}>
                   {kuMode === "update" ? (
@@ -556,14 +594,14 @@ export function ExportPublishDrawer({ open, onClose, slug, articleTitle, notes, 
                       <input style={inputStyle} value={kuTitle} onChange={(event) => setKuTitle(event.target.value)} />
                     </label>
                   )}
-                  <label>UUAP username
-                    <input style={inputStyle} value={username} onChange={(event) => setUsername(event.target.value)} autoComplete="username" />
+                  <label>UUAP username（可选，自动识别）
+                    <input style={inputStyle} value={username} onChange={(event) => setUsername(event.target.value)} placeholder={detectedKu?.uuapUsername ? `默认：${detectedKu.uuapUsername}` : "自动读取本机环境"} autoComplete="username" />
                   </label>
-                  <label>repoId（可选）
-                    <input style={inputStyle} value={repoId} onChange={(event) => setRepoId(event.target.value)} />
+                  <label>repoId（可选，默认个人知识库）
+                    <input style={inputStyle} value={repoId} onChange={(event) => setRepoId(event.target.value)} placeholder={detectedKu?.kuRepoId ? `默认：${detectedKu.kuRepoName || ""} (${detectedKu.kuRepoId})` : "留空使用个人知识库"} />
                   </label>
-                  <label>parentDocId（可选）
-                    <input style={inputStyle} value={parentDocId} onChange={(event) => setParentDocId(event.target.value)} />
+                  <label>parentDocId（可选，默认智能体创作空间）
+                    <input style={inputStyle} value={parentDocId} onChange={(event) => setParentDocId(event.target.value)} placeholder="留空默认写入「智能体创作空间」" />
                   </label>
                 </div>
                 <div style={{ display: "flex", gap: ".6rem", marginTop: ".8rem" }}>

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import { kuPublishSystemPrompt } from "../../harness/prompts";
 import { getHarnessAdapter } from "../../harness/registry";
-import { publishMarkdown, publishTargetFromResult, resolveKuBin, runKuPreflight } from "../../export/server";
+import { publishMarkdown, publishTargetFromResult, queryKuUserInfo, resolveKuBin, resolveUuapUsername, runKuPreflight } from "../../export/server";
 import type { JobHandler } from "../types";
 
 const payloadSchema = z.object({
@@ -14,7 +14,7 @@ const payloadSchema = z.object({
   title: z.string().min(1).optional(),
   repoId: z.string().min(1).optional(),
   parentDocId: z.string().min(1).optional(),
-  username: z.string().min(1),
+  username: z.string().optional(),
   notes: z.array(z.any()).optional(),
   noteIds: z.array(z.string()).optional(),
   includeNotes: z.boolean().optional(),
@@ -135,12 +135,17 @@ export const publishBaiduKuHandler: JobHandler<z.infer<typeof payloadSchema>, Js
     if (payload.mode === "update" && !payload.docId) throw permanent("更新发布缺少 docId");
     if (payload.mode === "create" && !payload.title) throw permanent("创建发布缺少标题");
     const settings = ctx.state.getPublishSettings();
-    payload.username = payload.username || settings.uuapUsername || "";
+    payload.username = resolveUuapUsername(settings, payload.username) ?? "";
     payload.repoId ||= settings.kuRepoId;
     payload.parentDocId ||= settings.kuParentDocId;
     payload.kuBinPath = resolveKuBin(settings, payload.kuBinPath);
-    if (!payload.username) throw permanent("缺少 uuapUsername，请先填写发布设置");
+    if (!payload.username) throw permanent("未检测到本机 UUAP 账号，请填写 UUAP username");
     if (!existsSync(payload.kuBinPath)) throw permanent(`未找到 ku CLI：${payload.kuBinPath}`);
+    if (payload.mode === "create" && !payload.repoId) {
+      const info = await queryKuUserInfo(payload.kuBinPath, payload.username);
+      const personalRepo = (info?.userPersonalRepo as Record<string, unknown> | undefined)?.repositoryGuid;
+      if (typeof personalRepo === "string" && personalRepo.trim()) payload.repoId = personalRepo.trim();
+    }
 
     // Defense-in-depth native <diagram> guard before invoking DSH.
     const preflight = await runKuPreflight(process.cwd(), ctx.state, payload);

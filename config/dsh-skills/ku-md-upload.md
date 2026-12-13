@@ -42,11 +42,12 @@ description: 按如流知识库（Ku）排版与发布规范（1180px HTML 表�
    - 本地图片严禁编造 `attachId`；通过 `md_to_ku.py --upload-images`（及可选 `--reuse-existing-images`）上传或复用。
    - 报告的本地非图片链接（`.md` / `.html`）如无法在 Ku 打开，改为纯文本引用或替换为已有 Ku URL。
 
-## 3. 标准执行步骤
+## 3. 标准执行步骤（结合 `ku-doc-manage` 路径约定）
 
-1. **若 `mode == "create"`**：执行
-   `bash <KU_BIN> create-doc --create-mode=empty --title "<TITLE>" [--repo-id "<REPO_ID>"] [--parent-doc-id "<PARENT_DOC_ID>"]`
-   从返回 JSON 提取 `docGuid`（或 `docId`）和 `url`。
+1. **若 `mode == "create"`**：
+   - 若未提供 `repoId`，先执行 `bash <KU_BIN> query-user-info` 读取个人知识库 `result.userPersonalRepo.repositoryGuid` 作为 `repoId`。
+   - 若未提供 `parentDocId`，按 `ku-doc-manage` 规范默认写入个人知识库根目录（`00000000000000`）下的「智能体创作空间」：先执行 `bash <KU_BIN> query-repo --repo-id "<REPO_ID>" --parent-doc-id 00000000000000` 查找标题为 `智能体创作空间` 的文档；若不存在，先执行 `bash <KU_BIN> create-doc --create-mode=empty --repo-id "<REPO_ID>" --parent-doc-id 00000000000000 --title "智能体创作空间"` 创建工作区，再以其 `docGuid` 作为 `parentDocId`。
+   - 最后执行 `bash <KU_BIN> create-doc --create-mode=empty --title "<TITLE>" [--repo-id "<REPO_ID>"] [--parent-doc-id "<PARENT_DOC_ID>"]`，从返回 JSON 提取 `docGuid`（或 `docId`）和 `url`。
 2. **若 `mode == "update"`**：执行
    `bash <KU_BIN> query-content --doc-id "<DOC_ID>" --protocol json`
    检查是否存在 `type: "diagram"`；若存在且 `confirmDiagramOverwrite != true`，立即中止返回错误。

@@ -241,4 +241,42 @@ describe("Ku preflight and publish worker", () => {
     expect(failed.error).not.toContain("super-secret");
     expect(queue.listLogs(job.id).map((log) => log.message).join("\n")).not.toContain("super-secret");
   });
+
+  it("auto-resolves UUAP username from existing local env when omitted in payload", async () => {
+    const prevSandbox = process.env.SANDBOX_USERNAME;
+    process.env.SANDBOX_USERNAME = "detected-user";
+    try {
+      const { state, queue } = stores();
+      const ku = fakeKu();
+      let seenPrompt = "";
+      registerHarnessAdapter({
+        id: "deepseek-harness",
+        async run(req) {
+          seenPrompt = req.userPrompt;
+          return {
+            outputText: JSON.stringify({
+              ok: true,
+              docId: "created-doc",
+              docUrl: "https://ku.baidu-int.com/knowledge/created-doc",
+              verified: true,
+              verifiedCounts: { dup_h1: 0 },
+              fixesApplied: [],
+              warnings: [],
+            }),
+          };
+        },
+      });
+      const { job } = queue.enqueueJob({
+        type: "publish_baidu_ku",
+        payload: { slug: "existing", mode: "create", title: "自动环境测试", kuBinPath: ku },
+        profileId: "ku-publish-default",
+      });
+      await expect(runJob(queue.claimNext("worker")!, queue, state)).resolves.toBe(true);
+      expect(seenPrompt).toContain("\"username\": \"detected-user\"");
+      expect(queue.getJob(job.id)?.status).toBe("done");
+    } finally {
+      if (prevSandbox === undefined) delete process.env.SANDBOX_USERNAME;
+      else process.env.SANDBOX_USERNAME = prevSandbox;
+    }
+  });
 });

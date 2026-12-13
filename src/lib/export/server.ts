@@ -1,12 +1,12 @@
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { extname, join, resolve, sep } from "node:path";
 import { loadContent } from "../content/load";
 import { mermaidTitle } from "../content/mermaid";
-import type { ExportDocument, ExportNote, KuPreflightResult, PublishTargetRecord, WeChatMermaidBlock } from "./types";
+import type { DetectedKuEnvironment, ExportDocument, ExportNote, KuPreflightResult, PublishTargetRecord, WeChatMermaidBlock } from "./types";
 import { composeNotesMarkdown } from "./notes-markdown";
 import type { StateStore } from "../store/state";
 
@@ -17,7 +17,7 @@ export type KuPublishPayload = {
   title?: string;
   repoId?: string;
   parentDocId?: string;
-  username: string;
+  username?: string;
   notes?: ExportNote[];
   noteIds?: string[];
   includeNotes?: boolean;
@@ -85,26 +85,145 @@ export async function prepareWechatDocument(slug: string, root = process.cwd()):
   };
 }
 
+export function augmentedPath(): string {
+  const existing = process.env.PATH ?? "";
+  const parts: string[] = [];
+  for (const dir of ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]) {
+    if (!existing.split(":").includes(dir)) parts.push(dir);
+  }
+  if (existing) parts.push(existing);
+  return parts.join(":");
+}
+
+export function detectLocalUuapUsername(): string | undefined {
+  for (const key of ["SANDBOX_USERNAME", "BAIDU_CC_USERNAME"]) {
+    const value = process.env[key]?.trim();
+    if (value) return value;
+  }
+  const home = process.env.HOME ?? "";
+  if (!home) return undefined;
+  const re = /^\s*(?:export\s+)?(?:SANDBOX_USERNAME|BAIDU_CC_USERNAME)\s*=\s*["']?([A-Za-z0-9._-]+)["']?/;
+  for (const name of [".zshrc", ".zprofile", ".zshenv", ".bash_profile", ".bashrc"]) {
+    const file = join(home, name);
+    if (!existsSync(file)) continue;
+    try {
+      let found: string | undefined;
+      for (const line of readFileSync(file, "utf8").split(/\r?\n/)) {
+        const match = re.exec(line);
+        if (match?.[1]) found = match[1];
+      }
+      if (found) return found;
+    } catch {}
+  }
+  // Fallback: inspect only ugate token cache filenames (never read file contents).
+  const uuapDir = join(home, ".config", "uuap");
+  if (existsSync(uuapDir)) {
+    try {
+      let latest: { mtimeMs: number; user: string } | null = null;
+      for (const name of readdirSync(uuapDir)) {
+        if (!name.startsWith(".eac_ugate_token_")) continue;
+        const user = name.slice(".eac_ugate_token_".length).trim();
+        if (!user) continue;
+        const mtimeMs = statSync(join(uuapDir, name)).mtimeMs;
+        if (!latest || mtimeMs > latest.mtimeMs) latest = { mtimeMs, user };
+      }
+      if (latest) return latest.user;
+    } catch {}
+  }
+  return undefined;
+}
+
+export function resolveUuapUsername(settings: Record<string, string> = {}, explicit?: string): string | undefined {
+  const fromExplicit = explicit?.trim();
+  if (fromExplicit) return fromExplicit;
+  const fromSettings = settings.uuapUsername?.trim();
+  if (fromSettings) return fromSettings;
+  return detectLocalUuapUsername();
+}
+
+function hasUgateCache(username?: string): boolean {
+  const home = process.env.HOME ?? "";
+  if (!home) return false;
+  if (username && existsSync(join(home, ".config", "uuap", `.eac_ugate_token_${username}`))) return true;
+  const uuapDir = join(home, ".config", "uuap");
+  if (existsSync(uuapDir)) {
+    try {
+      if (readdirSync(uuapDir).some((name) => name.startsWith(".eac_ugate_token_"))) return true;
+    } catch {}
+  }
+  return existsSync(join(home, ".ugate"));
+}
+
+function kuEnv(username?: string): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env, PATH: augmentedPath() };
+  if (username?.trim() && !env.SANDBOX_USERNAME) env.SANDBOX_USERNAME = username.trim();
+  return env;
+}
+
 function commandExists(command: string, args: string[] = ["--version"]): Promise<boolean> {
   return new Promise<boolean>((resolvePromise) => {
-    const child = spawn(command, args, { stdio: "ignore" });
+    const child = spawn(command, args, { stdio: "ignore", env: kuEnv() });
     child.on("error", () => resolvePromise(false));
     child.on("close", (code) => resolvePromise(code === 0));
   });
 }
 
 export function resolveKuBin(settings: Record<string, string> = {}, explicit?: string): string {
-  return explicit || process.env.KU_BIN_PATH || process.env.KU_BIN || settings.kuBinPath || join(process.env.HOME ?? "", ".agents/skills/ku-doc-manage/bin/ku");
+  if (explicit?.trim()) return explicit.trim();
+  if (process.env.KU_BIN_PATH?.trim()) return process.env.KU_BIN_PATH.trim();
+  if (process.env.KU_BIN?.trim()) return process.env.KU_BIN.trim();
+  if (settings.kuBinPath?.trim()) return settings.kuBinPath.trim();
+  const home = process.env.HOME ?? "";
+  for (const rel of [
+    ".agents/skills/ku-doc-manage/bin/ku",
+    ".gemini/skills/ku-doc-manage/bin/ku",
+    ".skillshub/ku-doc-manage/bin/ku",
+  ]) {
+    const candidate = join(home, rel);
+    if (existsSync(candidate)) return candidate;
+  }
+  return join(home, ".agents/skills/ku-doc-manage/bin/ku");
 }
 
-export async function kuCapabilities(settings: Record<string, string> = {}, explicitKuBin?: string) {
+export async function kuCapabilities(settings: Record<string, string> = {}, explicitKuBin?: string, explicitUsername?: string) {
   const kuBin = resolveKuBin(settings, explicitKuBin);
   const kuCli = Boolean(kuBin && existsSync(kuBin));
+  const resolvedUser = resolveUuapUsername(settings, explicitUsername);
   return {
     python3: await commandExists("python3"),
     kuCli,
     kuBin,
-    authEnv: Boolean(process.env.SANDBOX_USERNAME || process.env.BAIDU_CC_USERNAME || existsSync(join(process.env.HOME ?? "", ".ugate"))),
+    resolvedUser,
+    authEnv: Boolean(resolvedUser || hasUgateCache(resolvedUser)),
+  };
+}
+
+export async function queryKuUserInfo(kuBin: string, username?: string): Promise<Record<string, unknown> | null> {
+  if (!kuBin || !existsSync(kuBin)) return null;
+  const args = [kuBin, "query-user-info"];
+  if (username?.trim()) args.push("--username", username.trim());
+  const queried = await runJson("bash", args, kuEnv(username), 5000);
+  if (!queried.ok) return null;
+  const parsed = jsonObject(queried.stdout) as { result?: Record<string, unknown> } | null;
+  return parsed?.result ?? null;
+}
+
+export async function detectKuEnvironment(settings: Record<string, string> = {}): Promise<DetectedKuEnvironment> {
+  const kuBin = resolveKuBin(settings);
+  const kuCli = Boolean(kuBin && existsSync(kuBin));
+  const username = resolveUuapUsername(settings);
+  const info = kuCli && username ? await queryKuUserInfo(kuBin, username) : null;
+  const detectedUser = typeof info?.username === "string" ? info.username : username ?? null;
+  const repo = info?.userPersonalRepo as Record<string, unknown> | undefined;
+  return {
+    uuapUsername: detectedUser,
+    nickname: typeof info?.nickname === "string" ? info.nickname : null,
+    kuRepoId: typeof repo?.repositoryGuid === "string" ? repo.repositoryGuid : null,
+    kuRepoName: typeof repo?.name === "string" ? repo.name : null,
+    kuRepoUrl: typeof repo?.url === "string" ? repo.url : null,
+    kuBinPath: kuCli ? kuBin : null,
+    defaultParentHint: "智能体创作空间",
+    authReady: Boolean(info || hasUgateCache(detectedUser ?? undefined)),
   };
 }
 
@@ -121,15 +240,33 @@ function countDiagrams(value: unknown): number {
   return (obj.type === "diagram" ? 1 : 0) + Object.values(obj).reduce<number>((sum, item) => sum + countDiagrams(item), 0);
 }
 
-async function runJson(command: string, args: string[]): Promise<{ ok: boolean; stdout: string; stderr: string; code: number }> {
+async function runJson(command: string, args: string[], env?: NodeJS.ProcessEnv, timeoutMs?: number): Promise<{ ok: boolean; stdout: string; stderr: string; code: number }> {
   return new Promise((resolvePromise) => {
-    const child = spawn(command, args, { stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(command, args, { stdio: ["ignore", "pipe", "pipe"], env: env ?? kuEnv() });
     let stdout = "";
     let stderr = "";
+    let settled = false;
+    const timer = timeoutMs ? setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        child.kill("SIGTERM");
+        resolvePromise({ ok: false, stdout, stderr: "timeout", code: 124 });
+      }
+    }, timeoutMs) : undefined;
     child.stdout.on("data", (chunk) => { stdout += chunk; });
     child.stderr.on("data", (chunk) => { stderr += chunk; });
-    child.on("error", (error) => resolvePromise({ ok: false, stdout, stderr: String(error), code: 1 }));
-    child.on("close", (code) => resolvePromise({ ok: code === 0, stdout, stderr, code: code ?? 1 }));
+    child.on("error", (error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolvePromise({ ok: false, stdout, stderr: String(error), code: 1 });
+    });
+    child.on("close", (code) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolvePromise({ ok: code === 0, stdout, stderr, code: code ?? 1 });
+    });
   });
 }
 
@@ -178,11 +315,11 @@ function readMeta(path: string): Record<string, unknown> {
 
 export async function runKuPreflight(root: string, state: StateStore | null, payload: KuPublishPayload): Promise<KuPreflightResult> {
   const settings = state?.getPublishSettings() ?? {};
-  const capabilities = await kuCapabilities(settings, payload.kuBinPath);
+  const capabilities = await kuCapabilities(settings, payload.kuBinPath, payload.username);
   const warnings: string[] = [];
   let diagramCount = 0;
   if (payload.mode === "update" && payload.docId && capabilities.kuCli) {
-    const queried = await runJson("bash", [capabilities.kuBin, "query-content", "--doc-id", payload.docId, "--protocol", "json"]);
+    const queried = await runJson("bash", [capabilities.kuBin, "query-content", "--doc-id", payload.docId, "--protocol", "json"], kuEnv(capabilities.resolvedUser));
     if (queried.ok) {
       diagramCount = countDiagrams(jsonObject(queried.stdout));
     } else {

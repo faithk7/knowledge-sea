@@ -136,6 +136,17 @@ export type PublishSettings = {
   [key: string]: unknown;
 };
 
+export type DetectedKuEnvironment = {
+  uuapUsername?: string | null;
+  nickname?: string | null;
+  kuRepoId?: string | null;
+  kuRepoName?: string | null;
+  kuRepoUrl?: string | null;
+  kuBinPath?: string | null;
+  defaultParentHint?: string | null;
+  authReady?: boolean;
+};
+
 export type ExportTargetCapabilities = {
   label: string;
   description: string;

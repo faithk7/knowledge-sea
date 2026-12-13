@@ -1,9 +1,12 @@
 use super::{io_err, prepare_staging, staging_dir, JobContext};
 use crate::harness::{prompts, HarnessError, HarnessRequest};
+use crate::server::export::{
+    augmented_path, ku_bash_command, query_ku_user_info, resolve_ku_bin, resolve_uuap_username,
+};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -52,30 +55,6 @@ fn settings_default(
             *current = Some(value.clone());
         }
     }
-}
-
-fn resolve_ku_bin(
-    settings: &std::collections::HashMap<String, String>,
-    explicit: Option<&str>,
-) -> PathBuf {
-    if let Some(path) = explicit.filter(|path| !path.trim().is_empty()) {
-        return PathBuf::from(path);
-    }
-    if let Ok(path) = std::env::var("KU_BIN_PATH") {
-        if !path.trim().is_empty() {
-            return PathBuf::from(path);
-        }
-    }
-    if let Ok(path) = std::env::var("KU_BIN") {
-        if !path.trim().is_empty() {
-            return PathBuf::from(path);
-        }
-    }
-    if let Some(path) = settings.get("kuBinPath").filter(|path| !path.trim().is_empty()) {
-        return PathBuf::from(path);
-    }
-    PathBuf::from(std::env::var("HOME").unwrap_or_default())
-        .join(".agents/skills/ku-doc-manage/bin/ku")
 }
 
 fn quote_text(note: &Value) -> Option<String> {
@@ -244,20 +223,14 @@ fn parse_dsh_json(output: &str) -> Option<Value> {
 async fn remote_diagram_count(
     ku_bin: &Path,
     doc_id: &str,
+    username: Option<&str>,
     ctx: &JobContext,
 ) -> Result<usize, HarnessError> {
     if ctx.cancellation.is_cancelled() {
         return Err(HarnessError::cancelled());
     }
-    let output = tokio::process::Command::new("bash")
-        .args([
-            ku_bin.to_string_lossy().as_ref(),
-            "query-content",
-            "--doc-id",
-            doc_id,
-            "--protocol",
-            "json",
-        ])
+    let output = ku_bash_command(ku_bin, username)
+        .args(["query-content", "--doc-id", doc_id, "--protocol", "json"])
         .output()
         .await
         .map_err(|e| io_err("检查远端 Ku 文档流程图失败", e))?;
@@ -331,13 +304,13 @@ fn build_publish_prompt(
 pub async fn execute(ctx: &JobContext, payload: &PublishPayload) -> Result<Value, HarnessError> {
     let mut payload = payload.clone();
     let settings = ctx.state.get_publish_settings().map_err(HarnessError::from)?;
-    settings_default(&settings, "uuapUsername", &mut payload.username);
+    payload.username = resolve_uuap_username(&settings, payload.username.as_deref());
     settings_default(&settings, "kuRepoId", &mut payload.repo_id);
     settings_default(&settings, "kuParentDocId", &mut payload.parent_doc_id);
     let ku_bin = resolve_ku_bin(&settings, payload.ku_bin_path.as_deref());
     if payload.username.as_deref().unwrap_or("").trim().is_empty() {
         return Err(HarnessError::permanent(
-            "缺少 uuapUsername，请先填写发布设置",
+            "未检测到本机 UUAP 账号，请填写 UUAP username",
         ));
     }
     if !ku_bin.is_file() {
@@ -346,6 +319,19 @@ pub async fn execute(ctx: &JobContext, payload: &PublishPayload) -> Result<Value
             ku_bin.display()
         )));
     }
+    if payload.mode == "create" && payload.repo_id.as_deref().unwrap_or("").trim().is_empty() {
+        if let Some(info) = query_ku_user_info(&ku_bin, payload.username.as_deref()).await {
+            if let Some(repo_id) = info
+                .get("userPersonalRepo")
+                .and_then(|v| v.get("repositoryGuid"))
+                .and_then(Value::as_str)
+                .filter(|v| !v.trim().is_empty())
+            {
+                payload.repo_id = Some(repo_id.to_string());
+            }
+        }
+    }
+    let _ = augmented_path();
 
     let content = ctx.load_for_job()?;
     let article = content
@@ -400,7 +386,7 @@ pub async fn execute(ctx: &JobContext, payload: &PublishPayload) -> Result<Value
     // Defense-in-depth native <diagram> guard before invoking DSH.
     if payload.mode == "update" {
         if let Some(doc_id) = payload.doc_id.as_deref() {
-            let diagrams = remote_diagram_count(&ku_bin, doc_id, ctx).await?;
+            let diagrams = remote_diagram_count(&ku_bin, doc_id, payload.username.as_deref(), ctx).await?;
             if diagrams > 0 && payload.confirm_diagram_overwrite != Some(true) {
                 return Err(HarnessError::permanent(format!(
                     "目标文档包含 {diagrams} 个原生流程图，覆盖发布将替换它们；请勾选确认覆盖流程图后重试"

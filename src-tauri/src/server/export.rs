@@ -122,11 +122,149 @@ pub async fn prepare_wechat(
     })))
 }
 
-async fn command_ok(program: &str, args: &[&str]) -> bool {
-    tokio::process::Command::new(program).args(args).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().await.is_ok_and(|s| s.success())
+pub fn augmented_path() -> String {
+    let existing = std::env::var("PATH").unwrap_or_default();
+    let mut parts: Vec<String> = Vec::new();
+    for dir in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"] {
+        if !existing.split(':').any(|item| item == dir) {
+            parts.push(dir.to_string());
+        }
+    }
+    if !existing.is_empty() {
+        parts.push(existing);
+    }
+    parts.join(":")
 }
 
-fn resolve_ku_bin(settings: &std::collections::HashMap<String, String>, explicit: Option<&str>) -> PathBuf {
+pub fn resolve_python3() -> String {
+    for candidate in ["/opt/homebrew/bin/python3", "/usr/local/bin/python3", "/usr/bin/python3"] {
+        if FsPath::new(candidate).is_file() {
+            return candidate.to_string();
+        }
+    }
+    "python3".to_string()
+}
+
+pub fn detect_local_uuap_username() -> Option<String> {
+    for key in ["SANDBOX_USERNAME", "BAIDU_CC_USERNAME"] {
+        if let Ok(value) = std::env::var(key) {
+            let trimmed = value.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    let home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
+    if !home.as_os_str().is_empty() {
+        let re = regex::Regex::new(
+            r#"^\s*(?:export\s+)?(?:SANDBOX_USERNAME|BAIDU_CC_USERNAME)\s*=\s*["']?([A-Za-z0-9._-]+)["']?"#,
+        )
+        .expect("shell username regex");
+        for name in [".zshrc", ".zprofile", ".zshenv", ".bash_profile", ".bashrc"] {
+            let file = home.join(name);
+            if let Ok(text) = std::fs::read_to_string(&file) {
+                let mut found = None;
+                for line in text.lines() {
+                    if let Some(cap) = re.captures(line) {
+                        if let Some(m) = cap.get(1) {
+                            found = Some(m.as_str().to_string());
+                        }
+                    }
+                }
+                if found.is_some() {
+                    return found;
+                }
+            }
+        }
+        // Fallback: inspect only ugate token cache filenames (never read file contents).
+        let uuap_dir = home.join(".config/uuap");
+        if let Ok(entries) = std::fs::read_dir(&uuap_dir) {
+            let mut latest: Option<(std::time::SystemTime, String)> = None;
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().to_string();
+                if let Some(user) = name.strip_prefix(".eac_ugate_token_") {
+                    if !user.is_empty() {
+                        let mtime = entry
+                            .metadata()
+                            .and_then(|m| m.modified())
+                            .unwrap_or(std::time::UNIX_EPOCH);
+                        if latest.as_ref().is_none_or(|(prev, _)| mtime > *prev) {
+                            latest = Some((mtime, user.to_string()));
+                        }
+                    }
+                }
+            }
+            if let Some((_, user)) = latest {
+                return Some(user);
+            }
+        }
+    }
+    None
+}
+
+pub fn resolve_uuap_username(
+    settings: &std::collections::HashMap<String, String>,
+    explicit: Option<&str>,
+) -> Option<String> {
+    explicit
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            settings
+                .get("uuapUsername")
+                .map(|v| v.trim())
+                .filter(|v| !v.is_empty())
+                .map(str::to_string)
+        })
+        .or_else(detect_local_uuap_username)
+}
+
+fn has_ugate_cache(username: Option<&str>) -> bool {
+    let home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
+    if home.as_os_str().is_empty() {
+        return false;
+    }
+    if let Some(user) = username.filter(|v| !v.trim().is_empty()) {
+        if home.join(format!(".config/uuap/.eac_ugate_token_{user}")).is_file() {
+            return true;
+        }
+    }
+    if let Ok(entries) = std::fs::read_dir(home.join(".config/uuap")) {
+        if entries
+            .flatten()
+            .any(|e| e.file_name().to_string_lossy().starts_with(".eac_ugate_token_"))
+        {
+            return true;
+        }
+    }
+    home.join(".ugate").exists()
+}
+
+pub fn ku_bash_command(ku_bin: &FsPath, username: Option<&str>) -> tokio::process::Command {
+    let mut cmd = tokio::process::Command::new("bash");
+    cmd.arg(ku_bin);
+    cmd.env("PATH", augmented_path());
+    if let Some(user) = username.map(str::trim).filter(|v| !v.is_empty()) {
+        if std::env::var_os("SANDBOX_USERNAME").is_none() {
+            cmd.env("SANDBOX_USERNAME", user);
+        }
+    }
+    cmd
+}
+
+async fn command_ok(program: &str, args: &[&str]) -> bool {
+    tokio::process::Command::new(program)
+        .args(args)
+        .env("PATH", augmented_path())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .await
+        .is_ok_and(|s| s.success())
+}
+
+pub fn resolve_ku_bin(settings: &std::collections::HashMap<String, String>, explicit: Option<&str>) -> PathBuf {
     if let Some(path) = explicit.filter(|v| !v.trim().is_empty()) { return PathBuf::from(path); }
     for key in ["KU_BIN_PATH", "KU_BIN"] {
         if let Ok(path) = std::env::var(key) {
@@ -134,25 +272,104 @@ fn resolve_ku_bin(settings: &std::collections::HashMap<String, String>, explicit
         }
     }
     if let Some(path) = settings.get("kuBinPath").filter(|v| !v.trim().is_empty()) { return PathBuf::from(path); }
-    PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".agents/skills/ku-doc-manage/bin/ku")
+    let home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
+    for rel in [
+        ".agents/skills/ku-doc-manage/bin/ku",
+        ".gemini/skills/ku-doc-manage/bin/ku",
+        ".skillshub/ku-doc-manage/bin/ku",
+    ] {
+        let candidate = home.join(rel);
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+    home.join(".agents/skills/ku-doc-manage/bin/ku")
 }
 
-async fn capabilities(settings: &std::collections::HashMap<String, String>, explicit: Option<&str>) -> (bool, bool, bool, PathBuf) {
-    let python3 = command_ok("python3", &["--version"]).await;
+async fn capabilities(
+    settings: &std::collections::HashMap<String, String>,
+    explicit: Option<&str>,
+    username: Option<&str>,
+) -> (bool, bool, bool, PathBuf, Option<String>) {
+    let python3 = command_ok(&resolve_python3(), &["--version"]).await;
     let ku_bin = resolve_ku_bin(settings, explicit);
-    let auth = std::env::var_os("SANDBOX_USERNAME").is_some()
-        || std::env::var_os("BAIDU_CC_USERNAME").is_some()
-        || PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".ugate").exists();
-    (python3, ku_bin.is_file(), auth, ku_bin)
+    let resolved_user = resolve_uuap_username(settings, username);
+    let auth = resolved_user.is_some() || has_ugate_cache(resolved_user.as_deref());
+    (python3, ku_bin.is_file(), auth, ku_bin, resolved_user)
+}
+
+pub async fn query_ku_user_info(ku_bin: &FsPath, username: Option<&str>) -> Option<Value> {
+    if !ku_bin.is_file() {
+        return None;
+    }
+    let mut cmd = ku_bash_command(ku_bin, username);
+    cmd.arg("query-user-info");
+    if let Some(user) = username.map(str::trim).filter(|v| !v.is_empty()) {
+        cmd.args(["--username", user]);
+    }
+    let output = tokio::time::timeout(std::time::Duration::from_secs(5), cmd.output())
+        .await
+        .ok()?
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let start = stdout.find('{')?;
+    let parsed: Value = serde_json::from_str(&stdout[start..]).ok()?;
+    parsed.get("result").cloned()
+}
+
+pub async fn detect_ku_environment(
+    settings: &std::collections::HashMap<String, String>,
+) -> Value {
+    let ku_bin = resolve_ku_bin(settings, None);
+    let ku_cli = ku_bin.is_file();
+    let username = resolve_uuap_username(settings, None);
+    let info = if ku_cli && username.is_some() {
+        query_ku_user_info(&ku_bin, username.as_deref()).await
+    } else {
+        None
+    };
+    let detected_user = info
+        .as_ref()
+        .and_then(|v| v.get("username").and_then(Value::as_str))
+        .map(str::to_string)
+        .or(username);
+    let nickname = info
+        .as_ref()
+        .and_then(|v| v.get("nickname").and_then(Value::as_str))
+        .map(str::to_string);
+    let repo = info.as_ref().and_then(|v| v.get("userPersonalRepo"));
+    let repo_id = repo
+        .and_then(|v| v.get("repositoryGuid").and_then(Value::as_str))
+        .map(str::to_string);
+    let repo_name = repo
+        .and_then(|v| v.get("name").and_then(Value::as_str))
+        .map(str::to_string);
+    let repo_url = repo
+        .and_then(|v| v.get("url").and_then(Value::as_str))
+        .map(str::to_string);
+    let auth_ready = info.is_some() || has_ugate_cache(detected_user.as_deref());
+    json!({
+        "uuapUsername": detected_user,
+        "nickname": nickname,
+        "kuRepoId": repo_id,
+        "kuRepoName": repo_name,
+        "kuRepoUrl": repo_url,
+        "kuBinPath": if ku_cli { Some(ku_bin.to_string_lossy().to_string()) } else { None },
+        "defaultParentHint": "智能体创作空间",
+        "authReady": auth_ready,
+    })
 }
 
 pub async fn export_targets(State(state): State<AppState>) -> Result<Response, ApiError> {
     let settings = state.state.get_publish_settings()?;
-    let (python3, ku_cli, auth_env, _) = capabilities(&settings, None).await;
+    let (python3, ku_cli, auth_env, _, _) = capabilities(&settings, None, None).await;
     Ok(json_response(StatusCode::OK, json!({
         "targets": [
             {"id":"wechat-mp","label":"微信公众号","description":"生成带内联样式的 HTML，可复制到微信公众号编辑器或下载存档。","modes":["copy-html","download-html"],"supportsNotes":true,"requiresBrowser":true,"writesRemote":false,"usesCredentials":false},
-            {"id":"baidu-ku","label":"如流知识库 (Ku)","description":"通过 vendored Ku MDSL 脚本与 ku CLI 覆盖发布并回读验证。","modes":["publish"],"supportsNotes":true,"requiresBrowser":false,"writesRemote":true,"usesCredentials":true}
+            {"id":"baidu-ku","label":"如流知识库 (Ku)","description":"通过 DSH 按 ku-md-upload 规范自动修复格式隐患、发布并完成回读验证。","modes":["publish"],"supportsNotes":true,"requiresBrowser":false,"writesRemote":true,"usesCredentials":true}
         ],
         "capabilities": {"python3": python3, "kuCli": ku_cli, "authEnv": auth_env}
     })))
@@ -289,14 +506,16 @@ pub async fn preflight_baidu_ku(
     let input: PublishInput = parse_json(&body)?;
     validate_publish(&input)?;
     let settings = state.state.get_publish_settings()?;
-    let (python3, ku_cli, auth_env, ku_bin) = capabilities(&settings, input.ku_bin_path.as_deref()).await;
+    let (python3, ku_cli, auth_env, ku_bin, resolved_user) =
+        capabilities(&settings, input.ku_bin_path.as_deref(), input.username.as_deref()).await;
     let mut warnings = Vec::<String>::new();
     let mut diagram_count = 0usize;
     if input.mode == "update" && ku_cli {
         if let Some(doc_id) = input.doc_id.as_deref() {
-            let output = tokio::process::Command::new("bash")
-                .arg(&ku_bin).args(["query-content", "--doc-id", doc_id, "--protocol", "json"])
-                .output().await;
+            let output = ku_bash_command(&ku_bin, resolved_user.as_deref())
+                .args(["query-content", "--doc-id", doc_id, "--protocol", "json"])
+                .output()
+                .await;
             match output {
                 Ok(output) if output.status.success() => {
                     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -323,7 +542,8 @@ pub async fn preflight_baidu_ku(
         let meta_file = staging.join("meta.json");
         std::fs::write(&input_file, markdown).map_err(ApiError::internal)?;
         let converted = if python3 {
-            tokio::process::Command::new("python3")
+            tokio::process::Command::new(resolve_python3())
+                .env("PATH", augmented_path())
                 .arg(crate::workspace::resolve_publish_scripts_dir(&state.workspace_root).join("md_to_ku.py"))
                 .args(["--input"]).arg(&input_file)
                 .args(["--doc-id", input.doc_id.as_deref().unwrap_or("draft")])
@@ -364,11 +584,12 @@ pub async fn enqueue_baidu_ku(
     Path(slug): Path<String>,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    let input: PublishInput = parse_json(&body)?;
+    let mut input: PublishInput = parse_json(&body)?;
     validate_publish(&input)?;
-    if input.username.as_deref().unwrap_or("").trim().is_empty() {
-        return Err(ApiError::bad("请填写 UUAP username"));
-    }
+    let settings = state.state.get_publish_settings()?;
+    let resolved_user = resolve_uuap_username(&settings, input.username.as_deref())
+        .ok_or_else(|| ApiError::bad("未检测到本机 UUAP 账号，请填写 UUAP username"))?;
+    input.username = Some(resolved_user);
     let content = super::api::load_content(&state)?;
     if !content.articles.iter().any(|item| item.slug == slug) {
         return Err(ApiError::not_found("文章不存在或未发布"));
@@ -419,7 +640,9 @@ pub async fn put_publish_target(
 }
 
 pub async fn get_publish_settings(State(state): State<AppState>) -> Result<Response, ApiError> {
-    Ok(json_response(StatusCode::OK, json!({"settings": state.state.get_publish_settings()?})))
+    let settings = state.state.get_publish_settings()?;
+    let detected = detect_ku_environment(&settings).await;
+    Ok(json_response(StatusCode::OK, json!({"settings": settings, "detected": detected})))
 }
 
 pub async fn put_publish_settings(State(state): State<AppState>, body: Bytes) -> Result<Response, ApiError> {

@@ -717,6 +717,12 @@ async fn run_dsh_backend(
             .as_ref()
             .map_or(("", ""), |d| last_section(&d.markdown, 6));
         let mut command = direct_command(&resolved_binary, &args);
+        command.env("PATH", crate::server::export::augmented_path());
+        if req.job_type == "publish_baidu_ku" && std::env::var_os("SANDBOX_USERNAME").is_none() {
+            if let Some(user) = crate::server::export::detect_local_uuap_username() {
+                command.env("SANDBOX_USERNAME", user);
+            }
+        }
         let prompt = match &draft {
             None => combined.clone(),
             Some(d) if d.session_id.is_empty() => {

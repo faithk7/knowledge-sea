@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { detectKuEnvironment } from "../../../lib/export/server";
 import { assertMutation, jsonError, parseJson, ApiError } from "../../../lib/server/api";
 import { StateStore } from "../../../lib/store/state";
 
@@ -6,7 +7,9 @@ const schema = z.object({ settings: z.record(z.string(), z.unknown()) });
 
 export async function GET() {
   try {
-    return Response.json({ settings: new StateStore().getPublishSettings() });
+    const settings = new StateStore().getPublishSettings();
+    const detected = await detectKuEnvironment(settings);
+    return Response.json({ settings, detected });
   } catch (error) { return jsonError(error); }
 }
 

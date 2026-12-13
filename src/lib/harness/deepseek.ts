@@ -8,6 +8,7 @@ import remarkParse from "remark-parse";
 import { unified } from "unified";
 import type { ArticleDraft } from "../store/queue";
 import { stringify as stringifyYaml } from "yaml";
+import { augmentedPath, detectLocalUuapUsername } from "../export/server";
 import { callMcpTool, repoNameFromUrl } from "./mcp";
 import type { HarnessAdapter, HarnessBackend, HarnessCitation, HarnessRequest, HarnessResult } from "./types";
 
@@ -40,14 +41,14 @@ function textFromMessage(content: unknown): string {
 function spawnWithAbort(
   command: string,
   args: string[] | null,
-  options: { cwd?: string; signal: AbortSignal; stdinText: string; onStdoutLine?: (line: string) => void },
+  options: { cwd?: string; signal: AbortSignal; stdinText: string; onStdoutLine?: (line: string) => void; env?: NodeJS.ProcessEnv },
 ): Promise<{ stdout: string; stderr: string; code: number | null }> {
   options.signal.throwIfAborted();
   return new Promise((resolve, reject) => {
     const detached = process.platform !== "win32";
     const child = args
-      ? spawn(command, args, { cwd: options.cwd, detached, stdio: ["pipe", "pipe", "pipe"] })
-      : spawn(command, { cwd: options.cwd, shell: true, detached, stdio: ["pipe", "pipe", "pipe"] });
+      ? spawn(command, args, { cwd: options.cwd, env: options.env, detached, stdio: ["pipe", "pipe", "pipe"] })
+      : spawn(command, { cwd: options.cwd, env: options.env, shell: true, detached, stdio: ["pipe", "pipe", "pipe"] });
     let stdout = "";
     let stderr = "";
     let forceKill: NodeJS.Timeout | undefined;
@@ -398,6 +399,16 @@ async function runDshBackend(
         cwd: req.workingDir ?? process.cwd(),
         signal: req.signal,
         stdinText: prompt,
+        env: req.jobType === "publish_baidu_ku"
+          ? (() => {
+              const env: NodeJS.ProcessEnv = { ...process.env, PATH: augmentedPath() };
+              if (!env.SANDBOX_USERNAME) {
+                const detected = detectLocalUuapUsername();
+                if (detected) env.SANDBOX_USERNAME = detected;
+              }
+              return env;
+            })()
+          : undefined,
         onStdoutLine(line) {
           for (const [level, message] of parser.parseLine(line)) req.onLog(level, message);
         },
