@@ -573,6 +573,23 @@ fn article_prompt_contains_visualization_and_code_requirements() {
     assert!(ku_publish.contains("erDiagram"));
     assert!(ku_publish.contains("flowchart TD"));
     let rewrite = knowledge_sea_lib::harness::prompts::rewrite_system_prompt(&taxonomy);
+    for marker in [
+        "解释性注释一律使用简体中文",
+        "JSON 等不支持注释",
+        "UML 组件图",
+        "UML 类图",
+        "跨组件交互必须用 UML 时序图",
+        "每种主要用法",
+        "每个组件和每个子系统",
+        "设计理念",
+        "带预期结果的边界测试",
+    ] {
+        assert!(
+            article.contains(marker) && rewrite.contains(marker),
+            "{marker}"
+        );
+    }
+    assert!(rewrite.contains("局部改写只在涉及的范围内"));
     assert!(rewrite.contains("改写专用规则"));
     assert!(rewrite.contains("dynamic-research-workflow"));
     assert!(rewrite.contains("严格保留原文章的 slug"));

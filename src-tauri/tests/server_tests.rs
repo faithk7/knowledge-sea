@@ -762,6 +762,9 @@ async fn duplicate_github_repo_generation_is_rejected_but_terminal_jobs_can_be_r
     let prompt = first_body["topic"]["prompt"].as_str().unwrap();
     assert!(prompt.contains("## 系统全景"));
     assert!(prompt.contains("## 核心组件逐一拆解"));
+    assert!(prompt.contains("简体中文注释"));
+    assert!(prompt.contains("UML 时序图"));
+    assert!(prompt.contains("设计与实践"));
     assert!(prompt.contains("只列「### 相关高星 GitHub 仓库」和「### 相关深度文章与官方资料」两组"));
     assert!(!prompt.contains("### 目标仓库与核心源码"));
     let first_job_id = first_body["job"]["id"].as_str().unwrap().to_string();

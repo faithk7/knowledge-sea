@@ -380,6 +380,9 @@ describe("worker handlers", () => {
     expect(topic.prompt).toContain("Mermaid");
     expect(topic.prompt).toContain("## 系统全景");
     expect(topic.prompt).toContain("## 核心组件逐一拆解");
+    expect(topic.prompt).toContain("简体中文注释");
+    expect(topic.prompt).toContain("UML 时序图");
+    expect(topic.prompt).toContain("设计与实践");
     expect(topic.prompt).toContain("只列「### 相关高星 GitHub 仓库」和「### 相关深度文章与官方资料」两组");
     expect(topic.prompt).not.toContain("### 目标仓库与核心源码");
     const duplicate = await submitTopic({ repos: ["https://github.com/org/repo/tree/main"] });

@@ -245,10 +245,16 @@ describe("rewrite prompt", () => {
   it("reuses visualization and reproducible-code standards while requiring note and Q&A synthesis", () => {
     const prompt = rewriteSystemPrompt({ topics: [{ id: "agents", label: "Agent" }], tags: [] });
     expect(prompt).toContain("以可视化为主、避免大段纯文字堆砌");
-    for (const marker of ["==关键结论==", "::principle[", "::warning[", "::success[", "UML 类图", "mindmap", "timeline"]) {
+    const article = articleSystemPrompt({ topics: [], tags: [] });
+    for (const marker of [
+      "==关键结论==", "::principle[", "::warning[", "::success[", "mindmap", "timeline",
+      "解释性注释一律使用简体中文", "JSON 等不支持注释", "UML 组件图", "UML 类图", "跨组件交互必须用 UML 时序图",
+      "每种主要用法", "每个组件和每个子系统", "设计理念", "带预期结果的边界测试",
+    ]) {
       expect(prompt).toContain(marker);
-      expect(rewriteSystemPrompt({ topics: [], tags: [] })).toContain(marker);
+      expect(article).toContain(marker);
     }
+    expect(prompt).toContain("局部改写只在涉及的范围内");
     expect(prompt).toContain("为表中每个核心组件写一个小节");
     expect(prompt).toContain("该组件的 Mermaid 图和 1–2 段已核验的源码片段");
     expect(prompt).toContain("把复现思路融入每个组件和关键机制的讲解，不单列复刻章节");
@@ -634,6 +640,7 @@ process.stdin.on("end", () => {
       expect(body.params.arguments.question).toContain("呈现路由");
       expect(body.params.arguments.question).toContain("目录到运行组件的映射");
       expect(body.params.arguments.question).toContain("源码路径");
+      expect(body.params.arguments.question).toContain("接口与实现或组合关系");
       expect(body.params.arguments.question).toContain("时序图");
       expect(body.params.arguments.question).not.toContain("额外写作要求");
       return Response.json({ id: body.id, result: { content: [{ text: "Router.route → Renderer.draw\n源码：src/router.ts" }] } });
