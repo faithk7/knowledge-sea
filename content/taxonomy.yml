@@ -76,3 +76,5 @@ tags:
     label: Ai Search Engine
   - id: embeddings-similarity
     label: Embeddings Similarity
+  - id: chat
+    label: Chat
