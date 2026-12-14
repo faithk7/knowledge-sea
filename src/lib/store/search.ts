@@ -21,7 +21,10 @@ export async function searchServer(
       (!query.starred || starred.has(a.slug)),
   );
 
-  if (query.q) {
+  if (query.includeNotes && !query.q) {
+    const annotated = new Set(stateStore.listNotes().map(note => note.slug));
+    pool = pool.filter(article => annotated.has(article.slug));
+  } else if (query.q) {
     const needle = norm(query.q);
     const direct = new Set(
       pool

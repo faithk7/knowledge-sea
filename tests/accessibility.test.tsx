@@ -177,11 +177,11 @@ describe("accessibility markup", () => {
     expect(root.querySelector("button")).toBeNull();
   });
 
-  it("connects the search input to its shortcut and filter hint", () => {
+  it("connects the page search input to its filter hint and leaves slash to the header", () => {
     vi.stubEnv("NEXT_PUBLIC_LOCAL_SERVICE", "1");
     const html = renderToStaticMarkup(<SearchForm query={query} topics={[{ id: "agents", label: "Agents" }]} tags={[]} />);
     expect(html).toContain('<label for="q">');
-    expect(html).toContain('aria-keyshortcuts="/"');
+    expect(html).not.toContain('aria-keyshortcuts="/"');
     expect(html).toContain('aria-describedby="search-filter-hint"');
     expect(html).toContain('id="search-filter-hint"');
     expect(html).toContain('role="search"');
@@ -430,7 +430,7 @@ describe("inline note highlights", () => {
     await act(async () => {
       await flush();
     });
-    expect(container.querySelector(".sticky-rewrite-trigger")?.textContent).toContain("改写");
+    expect(container.querySelector(".rewrite-trigger")?.textContent).toContain("改写");
     expect(container.querySelector(".rewrite-count-pill")?.textContent).toBe("1");
   });
 });
@@ -505,42 +505,29 @@ describe("floating selection bubble", () => {
 });
 
 describe("simplified drawer interactions", () => {
-  it("keeps the rewrite region above an always-visible notes list without tabs", async () => {
+  it("switches the full-screen workspace without losing the selected notes", async () => {
     const note = noteFixture({ id: "n-tabs" });
     const { container } = await renderWorkbenchWithNotes([note], '<p data-block-id="b">这里有 关键短语 需要理解。</p>');
-    await act(async () => {
-      container.querySelector<HTMLButtonElement>(".drawer-toggle")?.click();
-      await nextFrame();
-    });
-
-    expect(container.querySelector('[role="tablist"]')).toBeNull();
+    const click = async (selector: string) => {
+      await act(async () => { container.querySelector<HTMLButtonElement>(selector)!.click(); await nextFrame(); });
+    };
+    await click(".drawer-toggle");
+    expect(container.querySelector("dialog[open]")).not.toBeNull();
     const rewritePanel = container.querySelector<HTMLElement>("#rewrite-panel")!;
     const notesPanel = container.querySelector<HTMLElement>("#notes-panel")!;
-    expect(rewritePanel.className).toContain("rewrite-top-region");
-    expect(notesPanel.className).toContain("notes-section");
-    expect(rewritePanel.hasAttribute("hidden")).toBe(false);
-    expect(notesPanel.hasAttribute("hidden")).toBe(false);
-    expect(rewritePanel.compareDocumentPosition(notesPanel) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(rewritePanel.textContent).toContain("改写本文");
+    expect(rewritePanel.hidden).toBe(true);
+    expect(notesPanel.hidden).toBe(false);
+    await click('[aria-controls="rewrite-panel"]');
+    expect(rewritePanel.hidden).toBe(false);
+    expect(notesPanel.hidden).toBe(true);
     expect(rewritePanel.textContent).toContain("已纳入 1 / 1 条");
-    expect(notesPanel.querySelector(`article.note[data-note-id="${note.id}"]`)).not.toBeNull();
-
-    const collapse = [...rewritePanel.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "收起")!;
-    expect(collapse.getAttribute("aria-expanded")).toBe("true");
-    await act(async () => {
-      collapse.click();
-      await flush();
-    });
-    expect(container.querySelector("#rewrite-panel-body")).toBeNull();
-    expect(container.querySelector<HTMLElement>("#notes-panel")?.querySelector(`article.note[data-note-id="${note.id}"]`)).not.toBeNull();
-    await act(async () => {
-      [...rewritePanel.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "展开")?.click();
-      await flush();
-    });
-    expect(container.querySelector("#rewrite-panel-body")).not.toBeNull();
+    await click(".rewrite-list input");
+    expect(rewritePanel.textContent).toContain("已纳入 0 / 1 条");
+    await click('[aria-controls="notes-panel"]');
+    expect(notesPanel.querySelector<HTMLInputElement>(".rewrite-mark input")?.checked).toBe(false);
   });
 
-  it("opens the sticky quick-rewrite popover and submits clearNotes false by default", async () => {
+  it("opens the rewrite workspace and submits clearNotes false by default", async () => {
     const note = noteFixture({ id: "n-sticky" });
     const { container, fetchMock } = await renderWorkbenchWithNotes([note], '<p data-block-id="b">这里有 关键短语 需要理解。</p>');
     fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -558,21 +545,20 @@ describe("simplified drawer interactions", () => {
       return { ok: true, json: async () => ({}) };
     });
 
-    const trigger = container.querySelector<HTMLButtonElement>(".sticky-rewrite-trigger")!;
+    const trigger = container.querySelector<HTMLButtonElement>(".rewrite-trigger")!;
     expect(trigger.textContent).toContain("改写");
     expect(trigger.querySelector(".rewrite-count-pill")?.textContent).toBe("1");
     await act(async () => {
       trigger.click();
       await flush();
     });
-    const popover = container.querySelector<HTMLElement>("#quick-rewrite-popover")!;
-    expect(popover.textContent).toContain("已选 1 / 1 条笔记");
+    const popover = container.querySelector<HTMLElement>("#rewrite-panel")!;
+    expect(popover.textContent).toContain("已纳入 1 / 1 条");
     expect(popover.textContent).toContain("默认保留核心事实与结构");
     expect(popover.textContent).toContain("参考来源");
-    expect(popover.textContent).toContain("建议精修");
     const presetLabels = [...popover.querySelectorAll<HTMLButtonElement>(".rewrite-presets .prompt-chip")].map((button) => button.textContent);
     expect(presetLabels).toEqual(["图解化密集段落", "补充核心源码片段", "融入笔记与问答结论", "完善参考来源与延伸阅读", "精简重构"]);
-    const instructionInput = popover.querySelector<HTMLTextAreaElement>("#quick-rewrite-instruction")!;
+    const instructionInput = popover.querySelector<HTMLTextAreaElement>("#rewrite-instruction")!;
     expect(instructionInput).not.toBeNull();
     await act(async () => {
       popover.querySelector<HTMLButtonElement>(".rewrite-presets .prompt-chip")?.click();
@@ -580,7 +566,7 @@ describe("simplified drawer interactions", () => {
     });
     expect(instructionInput.value).toBe("图解化密集段落");
 
-    const submit = [...popover.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "提交改写")!;
+    const submit = [...popover.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "提交改写任务")!;
     await act(async () => {
       submit.click();
       await flush();
@@ -593,10 +579,10 @@ describe("simplified drawer interactions", () => {
   it("submits a quick rewrite with default guidance and no notes", async () => {
     const { container, fetchMock } = await renderWorkbenchWithNotes([], "<p>正文</p>");
     await act(async () => {
-      container.querySelector<HTMLButtonElement>(".sticky-rewrite-trigger")?.click();
+      container.querySelector<HTMLButtonElement>(".rewrite-trigger")?.click();
       await flush();
     });
-    const submit = container.querySelector<HTMLButtonElement>(".quick-rewrite-actions button")!;
+    const submit = container.querySelector<HTMLButtonElement>(".rewrite-submit-row button")!;
     expect(submit.disabled).toBe(false);
     fetchMock.mockResolvedValueOnce({ ok: true, json: async () => ({ job: { id: "job-rewrite", status: "queued" } }) });
     await act(async () => {
@@ -857,6 +843,7 @@ describe("inline note editing and rewrite controls", () => {
   it("exposes resolve and rewrite marking controls plus an accessible rewrite panel", async () => {
     const { container, fetchMock } = await renderWorkbenchWithNote();
     const noteCard = container.querySelector("article.note")!;
+    await act(async () => { noteCard.querySelector<HTMLButtonElement>(".more-actions button")!.click(); await flush(); });
     const resolveButton = [...noteCard.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "标为已解决")!;
     expect(resolveButton.getAttribute("aria-label")).toContain("标记已解决");
     const mark = noteCard.querySelector<HTMLInputElement>(".rewrite-mark input")!;
@@ -870,6 +857,7 @@ describe("inline note editing and rewrite controls", () => {
     const resolvePatch = fetchMock.mock.calls.find(([url, init]) => String(url).includes("/api/notes/n1/") && init?.method === "PATCH" && String(init.body).includes("resolved"));
     expect(resolvePatch).toBeDefined();
 
+    await act(async () => { container.querySelector<HTMLButtonElement>('[aria-controls="rewrite-panel"]')!.click(); await flush(); });
     const panel = container.querySelector<HTMLElement>(".rewrite-top-region")!;
     expect(panel.querySelector('label[for="rewrite-instruction"]')).not.toBeNull();
     expect(panel.querySelector("#rewrite-instruction")?.getAttribute("aria-describedby")).toBe("rewrite-submit-hint");
@@ -920,6 +908,7 @@ describe("inline note editing and rewrite controls", () => {
       }
       return original(input, init);
     });
+    await act(async () => { container.querySelector<HTMLButtonElement>('[aria-controls="rewrite-panel"]')!.click(); await flush(); });
     const panel = container.querySelector<HTMLElement>(".rewrite-top-region")!;
     await act(async () => {
       [...panel.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "图解化密集段落")?.click();

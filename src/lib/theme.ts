@@ -7,6 +7,7 @@ export const THEME_CHANGE_EVENT = "knowledge-sea-theme-change";
 export function readThemePreference(storage?: Pick<Storage, "getItem">): ThemePreference {
   try {
     const value = (storage ?? globalThis.localStorage)?.getItem(THEME_STORAGE_KEY);
+    if (value == null) return "dark";
     return value === "light" || value === "dark" ? value : "system";
   } catch {
     return "system";

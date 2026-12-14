@@ -11,6 +11,8 @@ import { loadForJob } from "../src/lib/store/publish";
 import { POST as createTopic } from "../src/app/api/topics/route.local";
 import { POST as enqueueTopic } from "../src/app/api/topics/[id]/enqueue/route.local";
 import { POST as createRewrite } from "../src/app/api/articles/[slug]/rewrite/route.local";
+import { GET as listArticles } from "../src/app/api/articles/route.local";
+import { POST as starArticle } from "../src/app/api/articles/[slug]/star/route.local";
 import { POST as jobAction } from "../src/app/api/jobs/[id]/route.local";
 import * as database from "../src/lib/db";
 import { repoNameFromUrl } from "../src/lib/harness/mcp";
@@ -194,6 +196,19 @@ async function waitFor(condition: () => boolean, timeoutMs = 3000): Promise<void
 }
 
 describe("article sync", () => {
+  it("lists published bulk candidates with current stars and no article bodies", async () => {
+    const { state } = stores();
+    vi.spyOn(database, "getDb").mockReturnValue(state.db);
+    const setStar = (slug: string) => starArticle(new Request("http://localhost/", {
+      method: "POST", headers: { "x-knowledge-sea-mutation": "1" }, body: JSON.stringify({ starred: true }),
+    }), { params: Promise.resolve({ slug }) });
+    expect((await setStar("missing")).status).toBe(404);
+    expect((await setStar("existing")).status).toBe(200);
+    expect(await (await listArticles()).json()).toEqual({
+      articles: [{ slug: "existing", title: "已有文章", tags: ["setup"], starred: true }],
+    });
+  });
+
   function setupSync() {
     const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: "pipe" }).trim();
     git("init", "-b", "main");

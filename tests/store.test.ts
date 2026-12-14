@@ -2,6 +2,9 @@ import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import { migrate } from "../src/lib/db";
 import type { Article } from "../src/lib/content/load";
+import { ArticleStore } from "../src/lib/store/articles";
+import { searchServer } from "../src/lib/store/search";
+import { parseQuery } from "../src/lib/search";
 import { QueueStore } from "../src/lib/store/queue";
 import { StateStore, ftsMatchQuery, normalizeForFts } from "../src/lib/store/state";
 
@@ -17,6 +20,16 @@ const article = (slug: string, text: string): Article => ({
 });
 
 describe("StateStore", () => {
+  it("filters annotated articles without a keyword and includes note text in keyword search", async () => {
+    const { state } = stores();
+    const articles = new ArticleStore();
+    articles.listArticles = async () => [article("alpha", "普通正文"), article("beta", "海洋")];
+    state.createNote({ slug: "alpha", kind: "note", body: "海洋" });
+    const search = (q: string) => searchServer(parseQuery(new URLSearchParams(q)), articles, state);
+    expect((await search("notes=1")).items.map(a => a.slug)).toEqual(["alpha"]);
+    expect((await search("notes=1&q=海洋")).total).toBe(2);
+  });
+
   it("stores stars, notes, replies and topics", () => {
     const { state } = stores();
     state.setStarred("a", true);

@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
-import type { Job, JobLog } from "../../lib/store/types";
+import type { Job, JobLog, JobStatus } from "../../lib/store/types";
 
 function parseJobData(json: string | null): Record<string, unknown> | null {
   try { return JSON.parse(json ?? "null"); } catch { return null; }
@@ -11,6 +11,8 @@ function parseJobData(json: string | null): Record<string, unknown> | null {
 type JobAction = "cancel" | "retry" | "up" | "down";
 
 export const QUEUE_UPDATED_EVENT = "knowledge-sea:queue-updated";
+
+export const jobLabels = { running: "进行中", queued: "排队中", done: "已完成", failed: "失败", cancelled: "已取消" };
 
 const actionMessages: Record<JobAction, string> = {
   cancel: "任务已取消",
@@ -21,6 +23,8 @@ const actionMessages: Record<JobAction, string> = {
 
 export function QueueView({ articleTitles }: { articleTitles: Record<string, string> }) {
   const local = process.env.NEXT_PUBLIC_LOCAL_SERVICE === "1";
+  const [filter, setFilter] = useState<JobStatus | "all">("all");
+  const [loadError, setLoadError] = useState(false);
   const [jobs, setJobs] = useState<Job[]>([]);
   const [logs, setLogs] = useState<Record<string, JobLog[]>>({});
   const [expanded, setExpanded] = useState<string | null>(null);
@@ -34,7 +38,11 @@ export function QueueView({ articleTitles }: { articleTitles: Record<string, str
   const load = useCallback(async () => {
     try {
       const response = await fetch("/api/jobs/");
-      if (response.ok) setJobs((await response.json()).jobs);
+      if (!response.ok) throw new Error();
+      setJobs((await response.json()).jobs);
+      setLoadError(false);
+    } catch {
+      setLoadError(true);
     } finally {
       setLoaded(true);
     }
@@ -94,7 +102,10 @@ export function QueueView({ articleTitles }: { articleTitles: Record<string, str
     return () => document.removeEventListener("keydown", onKeyDown);
   }, [expanded, confirmDelete, cancelDelete]);
 
-  if (!local) return <p>任务队列只在本地工作台模式可用；静态导出版本为只读。</p>;
+  if (!local) return <div className="empty-state"><h1>队列不可用</h1><p>静态导出版本为只读。请在桌面应用中打开队列。</p><Link href="/">返回阅读</Link></div>;
+
+  const visibleJobs = filter === "all" ? jobs : jobs.filter(job => job.status === filter);
+  const create = () => window.dispatchEvent(new Event("knowledge-sea:create"));
 
   const runJobAction = async (job: Job, key: string, body: object, message: string) => {
     const pendingKey = `${job.id}:${key}`;
@@ -155,11 +166,32 @@ export function QueueView({ articleTitles }: { articleTitles: Record<string, str
 
   return (
     <>
+      <div className="page-head">
+        <div><h1>任务队列</h1><p className="page-sub">研究、改写与发布任务的统一调度记录</p></div>
+        <button type="button" aria-haspopup="dialog" onClick={create}>＋ 新建研究任务 <kbd>⌘N</kbd></button>
+      </div>
       <h2 className="sr-only">任务列表</h2>
+      <div className="queue-tabs" role="group" aria-label="按任务状态筛选">
+        {(["all", "running", "queued", "done", "failed", "cancelled"] as const).map(value => (
+          <button type="button" key={value} className="filter-pill" aria-pressed={filter === value}
+            onClick={() => { setFilter(value); setConfirmDelete(null); setExpanded(null); }}>
+            {value === "all" ? "全部" : jobLabels[value]}
+            <span>{value === "all" ? jobs.length : jobs.filter(job => job.status === value).length}</span>
+          </button>
+        ))}
+      </div>
+      {loadError && <p className="error" role="alert">任务列表加载失败，正在重试…</p>}
       <p className="sr-only" role="status" aria-live="polite" aria-atomic="true">{status}</p>
       {error && <p className="error" role="alert">{error}</p>}
-      {!loaded ? <p className="hint" role="status" aria-live="polite">加载中…</p> : jobs.length === 0 ? <p className="hint">暂无任务。</p> : (
-        <div className="list">{jobs.map((job) => {
+      {!loaded ? <p className="hint" role="status" aria-live="polite">加载中…</p> : visibleJobs.length === 0 ? !loadError && (
+        <div className="empty-state">
+          <h2>{jobs.length ? "没有符合条件的任务" : "队列为空"}</h2>
+          <p>提交研究任务后，可在这里查看进度、日志与结果。</p>
+          {jobs.length ? <button type="button" onClick={() => setFilter("all")}>查看全部任务</button> :
+            <button type="button" onClick={create}>新建研究任务</button>}
+        </div>
+      ) : (
+        <div className="list job-list">{visibleJobs.map((job) => {
           const result = job.status === "done" ? parseJobData(job.resultJson) : null;
           const payloadData = parseJobData(job.payloadJson);
           const payloadSlug = typeof payloadData?.slug === "string" ? payloadData.slug : "";
@@ -189,9 +221,8 @@ export function QueueView({ articleTitles }: { articleTitles: Record<string, str
           const logsId = `job-logs-${job.id}`;
           return (
             <article className="card" key={job.id}>
-              <h3>{title}</h3>
+              <h3><span className={`status-badge ${job.status}`}>{jobLabels[job.status]}</span>{title}</h3>
               <div className="meta">
-                <span className={`status-badge ${job.status}`}>{job.status}</span>
                 <span>{job.profileId}</span><span>优先级 {job.priority}</span><span>尝试 {job.attempts}/{job.maxAttempts}</span>
                 <time>创建 {new Date(job.createdAt).toLocaleString()}</time>
                 {job.startedAt ? <time>开始 {new Date(job.startedAt).toLocaleString()}</time> : null}

@@ -1,196 +1,119 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
-import { toSearchString, type Query } from "../lib/search";
+import Link from "next/link";
+import { useRef, useState } from "react";
+import { LIMITS, toSearchString, type Query } from "../lib/search";
 
 type Term = { id: string; label: string };
 
-const COMPACT_TAG_LIMIT = 10;
-
-export function SearchForm({
-  query,
-  topics,
-  tags,
-  basePath = "/",
-  onNavigate,
-}: {
+export function SearchForm({ query, topics = [], tags = [], basePath = "/", onNavigate }: {
   query?: Query;
   topics?: Term[];
   tags?: Term[];
   basePath?: string;
   onNavigate?: (url: string) => void;
 }) {
-  const inputRef = useRef<HTMLInputElement>(null);
-  const [showAllTags, setShowAllTags] = useState(false);
-
-  const current: Query = query ?? { q: "", topics: [], tags: [], starred: false, includeNotes: false, page: 1 };
-
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "/" || event.metaKey || event.ctrlKey || event.altKey) return;
-      const target = event.target;
-      if (target instanceof HTMLElement && (target.isContentEditable || target.closest("input, textarea, select"))) return;
-      event.preventDefault();
-      inputRef.current?.focus();
-    };
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
-  }, []);
-
-  const navigateWith = (next: Query) => {
-    const url = `${basePath}${toSearchString({ ...next, page: 1 })}`;
-    if (onNavigate) onNavigate(url);
-    else if (typeof window !== "undefined") window.location.assign(url);
-  };
-
-  const toggleTerm = (field: "topics" | "tags", id: string) => {
-    const list = current[field];
-    const nextList = list.includes(id) ? list.filter((item) => item !== id) : [...list, id];
-    navigateWith({ ...current, q: inputRef.current?.value ?? current.q, [field]: nextList });
-  };
-
-  const toggleFlag = (field: "starred" | "includeNotes") => {
-    navigateWith({ ...current, q: inputRef.current?.value ?? current.q, [field]: !current[field] });
-  };
-
+  const current = query ?? { q: "", topics: [], tags: [], starred: false, includeNotes: false, page: 1 };
+  const home = basePath === "/";
   const local = process.env.NEXT_PUBLIC_LOCAL_SERVICE === "1";
-  // Keep active topic links removable without adding a topic row to the tag picker.
-  const activeTopics = topics?.filter((term) => current.topics.includes(term.id)) ?? [];
-  const allTags = tags ?? [];
-  const visibleTags = showAllTags || allTags.length <= COMPACT_TAG_LIMIT
-    ? allTags
-    : allTags.filter((term, index) => index < COMPACT_TAG_LIMIT || current.tags.includes(term.id));
-  const hiddenTagCount = Math.max(0, allTags.length - visibleTags.length);
-  const hasFilters = Boolean(activeTopics.length || allTags.length || local);
-
-  const filters = hasFilters && (
-    <div className="filter-bar" aria-label="筛选条件">
-      {local && (
-        <div className="filter-group">
-          <span className="filter-label">范围</span>
-          <div className="filter-pills">
-            <label className={`filter-pill flag${current.starred ? " active" : ""}`}>
-              <input
-                className="sr-only"
-                type="checkbox"
-                name="starred"
-                value="1"
-                checked={current.starred}
-                onChange={() => toggleFlag("starred")}
-              />
-              <span aria-hidden="true">★</span>
-              <span>仅星标</span>
+  const input = useRef<HTMLInputElement>(null);
+  const [expanded, setExpanded] = useState(current.tags.length > 0);
+  const navigate = (changes: Partial<Query>) => {
+    const url = basePath + toSearchString({ ...current, q: input.current?.value ?? current.q, ...changes, page: 1 });
+    if (onNavigate) onNavigate(url);
+    else window.location.assign(url);
+  };
+  const toggle = (field: "topics" | "tags", id: string) => {
+    const selected = current[field];
+    navigate({ [field]: selected.includes(id) ? selected.filter((v) => v !== id) : [...selected, id] });
+  };
+  const termGroup = (field: "topics" | "tags", label: string, terms: Term[]) => terms.length > 0 && (
+    <div className="filter-group" role="group" aria-label={label}>
+      <span className="filter-label">{label}</span>
+      <div className="filter-pills">
+        {terms.map(({ id, label }) => {
+          const checked = current[field].includes(id);
+          return (
+            <label key={id} className="filter-pill">
+              <input className="sr-only" type="checkbox" name={field === "topics" ? "topic" : "tag"} value={id}
+                checked={checked} disabled={!checked && current[field].length >= LIMITS.terms} onChange={() => toggle(field, id)} />
+              {label}
             </label>
-            <label className={`filter-pill flag${current.includeNotes ? " active" : ""}`}>
-              <input
-                className="sr-only"
-                type="checkbox"
-                name="notes"
-                value="1"
-                checked={current.includeNotes}
-                onChange={() => toggleFlag("includeNotes")}
-              />
-              <span>含笔记与问答</span>
-            </label>
-          </div>
-        </div>
-      )}
-      {activeTopics.length > 0 && (
-        <div className="filter-group" role="group" aria-labelledby="filter-topics-label">
-          <span id="filter-topics-label" className="filter-label">主题</span>
-          <div className="filter-pills">
-            {activeTopics.map((t) => (
-              <label key={t.id} className="filter-pill topic active">
-                <input className="sr-only" type="checkbox" name="topic" value={t.id} checked onChange={() => toggleTerm("topics", t.id)} />
-                <span>{t.label}</span>
-              </label>
-            ))}
-          </div>
-        </div>
-      )}
-      {allTags.length > 0 && (
-        <div className="filter-group" role="group" aria-labelledby="filter-tags-label">
-          <span id="filter-tags-label" className="filter-label">标签</span>
-          <div className="filter-pills">
-            {visibleTags.map((t) => {
-              const active = current.tags.includes(t.id);
-              return (
-                <label key={t.id} className={`filter-pill tag${active ? " active" : ""}`}>
-                  <input
-                    className="sr-only"
-                    type="checkbox"
-                    name="tag"
-                    value={t.id}
-                    checked={active}
-                    onChange={() => toggleTerm("tags", t.id)}
-                  />
-                  <span>{t.label}</span>
-                </label>
-              );
-            })}
-            {(hiddenTagCount > 0 || (showAllTags && allTags.length > COMPACT_TAG_LIMIT)) && (
-              <button
-                type="button"
-                className="filter-pill more-toggle"
-                aria-expanded={showAllTags}
-                onClick={() => setShowAllTags(!showAllTags)}
-              >
-                {showAllTags ? "收起" : `+${hiddenTagCount} 更多`}
-              </button>
-            )}
-          </div>
-        </div>
-      )}
+          );
+        })}
+      </div>
     </div>
   );
+  const flags = local && (
+    <div className="filter-pills">
+      <label className="filter-pill flag">
+        <input className="sr-only" type="checkbox" name="starred" value="1" checked={current.starred} onChange={() => navigate({ starred: !current.starred })} />
+        <span aria-hidden="true">☆</span>仅星标
+      </label>
+      <label className="filter-pill flag">
+        <input className="sr-only" type="checkbox" name="notes" value="1" checked={current.includeNotes} onChange={() => navigate({ includeNotes: !current.includeNotes })} />
+        {home ? "含笔记" : "含笔记与问答"}
+      </label>
+    </div>
+  );
+  const active = [
+    ...(current.q ? [{ label: current.q, remove: () => navigate({ q: "" }) }] : []),
+    ...current.topics.map(id => ({ label: "主题 · " + (topics.find(t => t.id === id)?.label ?? id), remove: () => toggle("topics", id) })),
+    ...current.tags.map(id => ({ label: "标签 · " + (tags.find(t => t.id === id)?.label ?? id), remove: () => toggle("tags", id) })),
+    ...(current.starred ? [{ label: "仅星标", remove: () => navigate({ starred: false }) }] : []),
+    ...(current.includeNotes ? [{ label: "含笔记与问答", remove: () => navigate({ includeNotes: false }) }] : []),
+  ];
 
   return (
-    <form
-      action={basePath}
-      method="get"
-      role="search"
-      className="search search-compact"
-      onSubmit={(event) => {
-        if (!onNavigate) return;
-        event.preventDefault();
-        navigateWith({ ...current, q: inputRef.current?.value ?? "" });
-      }}
-    >
-      <label htmlFor="q">{local ? "搜索文章与笔记" : "搜索文章"}</label>
-      <div className="row">
-        <input
-          id="q"
-          ref={inputRef}
-          name="q"
-          type="search"
-          maxLength={80}
-          defaultValue={current.q}
-          placeholder={local ? "搜索标题、正文、笔记关键词（按 / 聚焦）" : "搜索标题、正文关键词（按 / 聚焦）"}
-          aria-keyshortcuts="/"
-          aria-describedby={hasFilters ? "search-filter-hint" : undefined}
-          onKeyDown={(event) => {
-            if (event.key !== "Escape") return;
-            event.preventDefault();
-            if (event.currentTarget.value) {
+    <form action={basePath} method="get" role="search" className="search search-compact" onSubmit={(event) => {
+      event.preventDefault();
+      navigate({});
+    }}>
+      <div className="sr-only"><label htmlFor="q">{local ? "搜索文章与笔记" : "搜索文章"}</label></div>
+      <div className="search-shell">
+        <div className="search-field">
+          <button type="submit" className="search-submit" aria-label="搜索">
+            <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.75" /><path d="m13 13 4.5 4.5" /></svg>
+          </button>
+          <input id="q" ref={input} name="q" type="search" maxLength={LIMITS.q} defaultValue={current.q}
+            placeholder={local ? "搜索标题、正文、笔记关键词" : "搜索标题、正文关键词"}
+            aria-describedby="search-filter-hint"
+            onKeyDown={(event) => {
+              if (event.key !== "Escape" || event.nativeEvent.isComposing) return;
+              event.preventDefault();
+              if (!event.currentTarget.value) event.currentTarget.blur();
               event.currentTarget.value = "";
-              if (current.q) navigateWith({ ...current, q: "" });
-            } else {
-              event.currentTarget.blur();
-            }
-          }}
-        />
-        <button type="submit">搜索</button>
+              if (current.q) navigate({ q: "" });
+            }} />
+          <button type="button" className="clear-search" aria-label="清空关键词" onClick={() => {
+            if (input.current) input.current.value = "";
+            if (current.q) navigate({ q: "" });
+            else input.current?.focus();
+          }}>×</button>
+        </div>
+        {home && flags}
+        {home && tags.length > 0 && (
+          <button type="button" className="secondary tag-toggle" aria-controls="tag-drawer" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+            标签筛选 {current.tags.length || ""} {expanded ? "⌃" : "⌄"}
+          </button>
+        )}
       </div>
-
-      {filters && basePath === "/" ? (
-        <details className="home-filters" open={Boolean(current.tags.length || current.topics.length || current.starred || current.includeNotes)}>
-          <summary>筛选条件</summary>
-          {filters}
-        </details>
-      ) : filters}
-      {hasFilters && (
-        <p id="search-filter-hint" className="sr-only">文章须同时符合关键词和选中的筛选条件。</p>
+      {home ? (
+        <div className="filter-bar home-filters" id="tag-drawer" hidden={!expanded}>
+          {termGroup("tags", "标签", tags)}
+        </div>
+      ) : (
+        <div className="filter-bar">
+          {local && <div className="filter-group"><span className="filter-label">范围</span>{flags}</div>}
+          {termGroup("topics", "主题", topics)}
+          {termGroup("tags", "标签", tags)}
+        </div>
       )}
+      {active.length > 0 && <div className="active-filters" aria-label="已选条件">
+        {active.map(({ label, remove }, i) => <button type="button" key={i} aria-label={`移除${label}`} onClick={remove}>{label} ×</button>)}
+        <Link href={basePath} aria-label="清除所有搜索筛选条件">清除筛选</Link>
+      </div>}
+      <p id="search-filter-hint" className="sr-only">文章须同时符合关键词和选中的筛选条件。主题和标签各可选 {LIMITS.terms} 个。</p>
     </form>
   );
 }

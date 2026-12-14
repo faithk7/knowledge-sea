@@ -21,6 +21,7 @@ const navState = vi.hoisted(() => ({
 vi.mock("next/navigation", () => ({
   useRouter: () => router,
   usePathname: () => navState.pathname,
+  useSearchParams: () => new URLSearchParams(window.location.search),
 }));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -108,6 +109,7 @@ describe("ArticleBackButton", () => {
   it("calls window.history.back() when prior desktop in-app history exists", async () => {
     const back = vi.spyOn(window.history, "back").mockImplementation(() => {});
     router.canGoBack = canGoBack;
+    window.history.replaceState(null, "", "/");
     navigate("/articles/current/");
     const container = await render(<ArticleBackButton fallbackHref="/" />);
 
@@ -180,7 +182,8 @@ describe("ArticleBackButton", () => {
 });
 
 describe("HeaderArticleBackButton", () => {
-  it("renders persistently in the header on article detail routes and hides on non-article routes", async () => {
+  it("keeps back available across the app and disables it only at the home origin", async () => {
+    router.canGoBack = () => false;
     navState.pathname = "/articles/demo/";
     const onArticle = await render(<HeaderArticleBackButton fallbackHref="/" />);
     expect(onArticle.querySelector("button.article-back-button.in-header")?.textContent).toContain("返回");
@@ -188,15 +191,17 @@ describe("HeaderArticleBackButton", () => {
 
     navState.pathname = "/";
     const onHome = await render(<HeaderArticleBackButton fallbackHref="/" />);
-    expect(onHome.querySelector("button.article-back-button")).toBeNull();
+    expect(onHome.querySelector("button.article-back-button:disabled")).not.toBeNull();
 
     navState.pathname = "/queue/";
     const onQueue = await render(<HeaderArticleBackButton fallbackHref="/" />);
-    expect(onQueue.querySelector("button.article-back-button")).toBeNull();
+    await click(onQueue.querySelector("button.article-back-button")!);
+    expect(router.replace).toHaveBeenCalledWith("/");
 
-    navState.pathname = "/articles/";
-    const onArticlesRoot = await render(<HeaderArticleBackButton fallbackHref="/" />);
-    expect(onArticlesRoot.querySelector("button.article-back-button")).toBeNull();
+    router.canGoBack = () => true;
+    navState.pathname = "/";
+    const homeAgain = await render(<HeaderArticleBackButton fallbackHref="/" />);
+    expect(homeAgain.querySelector<HTMLButtonElement>("button.article-back-button")?.disabled).toBe(false);
   });
 });
 

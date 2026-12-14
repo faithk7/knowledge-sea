@@ -1,4 +1,4 @@
-import Link from "next/link";
+import NotFound from "../app/not-found";
 import { useEffect, useRef } from "react";
 import { SiteHeader } from "../components/SiteNav";
 import { ThemeToggle } from "../components/ThemeToggle";
@@ -19,17 +19,6 @@ function articleSlug(pathname: string): string | null {
   } catch {
     return match[1];
   }
-}
-
-function NotFound() {
-  return (
-    <div className="empty-state">
-      <h1>找不到这个页面</h1>
-      <p>
-        文章可能尚未发布或已下线。<Link href="/">浏览全部文章</Link>
-      </p>
-    </div>
-  );
 }
 
 export function App() {

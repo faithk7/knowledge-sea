@@ -22,8 +22,10 @@ const filterLabels: Array<[Filter, string]> = [
 export function NotesPanel({
   notes,
   anchors,
+  composer,
   children,
 }: {
+  composer: ReactNode;
   notes: Note[];
   anchors: Record<string, NoteAnchor>;
   children: (visibleNotes: Note[]) => ReactNode;
@@ -47,25 +49,28 @@ export function NotesPanel({
   }, [anchors, filter, notes, sortMode]);
 
   return (
-    <section className="note-list" aria-label="全部笔记">
-      <div className="notes-toolbar">
-        <div className="note-filter-pills" role="group" aria-label="筛选笔记">
-          {filterLabels.map(([value, label]) => (
-            <button key={value} type="button" className={filter === value ? "active" : ""} aria-pressed={filter === value} onClick={() => setFilter(value)}>{label}</button>
-          ))}
+    <>
+      <div className="notes-rail">
+        {composer}
+        <div className="notes-toolbar">
+          <div className="note-filter-pills" role="group" aria-label="筛选笔记">
+            {filterLabels.map(([value, label]) => (
+              <button key={value} type="button" className={filter === value ? "active" : ""} aria-pressed={filter === value} onClick={() => setFilter(value)}>{label}</button>
+            ))}
+          </div>
+          <label className="note-sort-label">
+            排序
+            <select value={sortMode} onChange={(event) => {
+              const mode = event.target.value as NoteSortMode;
+              setSortMode(mode);
+              window.localStorage.setItem(SORT_KEY, mode);
+            }}>
+              {sortLabels.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+            </select>
+          </label>
         </div>
-        <label className="note-sort-label">
-          排序
-          <select value={sortMode} onChange={(event) => {
-            const mode = event.target.value as NoteSortMode;
-            setSortMode(mode);
-            window.localStorage.setItem(SORT_KEY, mode);
-          }}>
-            {sortLabels.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-          </select>
-        </label>
       </div>
-      {children(visibleNotes)}
-    </section>
+      <section className="note-list" aria-label="全部笔记">{children(visibleNotes)}</section>
+    </>
   );
 }

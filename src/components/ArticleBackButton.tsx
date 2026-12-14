@@ -1,6 +1,7 @@
 "use client";
 
-import { usePathname, useRouter } from "next/navigation";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { useEffect, useState } from "react";
 
 type NavigationEntriesApi = {
   currentEntry?: { index: number } | null;
@@ -34,18 +35,24 @@ function hasWebInAppHistory(): boolean {
 
 type RouterWithInAppHistory = ReturnType<typeof useRouter> & { canGoBack?: () => boolean };
 
-export function ArticleBackButton({ fallbackHref, variant = "inline" }: { fallbackHref: string; variant?: "inline" | "header" }) {
+function hasHistory(router: RouterWithInAppHistory) {
+  return router.canGoBack?.() ?? hasWebInAppHistory();
+}
+
+export function ArticleBackButton({ fallbackHref, variant = "inline", disabled }: { fallbackHref: string; variant?: "inline" | "header"; disabled?: boolean }) {
   const router = useRouter() as RouterWithInAppHistory;
   const goBack = () => {
-    const hasInAppHistory = typeof router.canGoBack === "function" ? router.canGoBack() : hasWebInAppHistory();
-    if (hasInAppHistory) window.history.back();
+    if (hasHistory(router)) window.history.back();
+    else if (variant === "header") router.replace(fallbackHref);
     else router.push(fallbackHref);
   };
 
   const button = (
     <button
       type="button"
+      aria-label="返回"
       className={variant === "header" ? "article-back-button in-header" : "article-back-button"}
+      disabled={disabled}
       onClick={goBack}
     >
       <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -62,12 +69,21 @@ export function ArticleBackButton({ fallbackHref, variant = "inline" }: { fallba
 
 export function HeaderArticleBackButton({ fallbackHref }: { fallbackHref: string }) {
   const pathname = usePathname();
-  const normalized = pathname.length > 1 ? pathname.replace(/\/+$/, "") : pathname;
-  if (!/^\/articles\/[^/]+$/.test(normalized)) return null;
+  const params = useSearchParams();
+  const router = useRouter();
+  const [atStart, setAtStart] = useState(true);
+  useEffect(() => {
+    setAtStart(!hasHistory(router));
+  }, [router, pathname, params]);
+
   return (
     <>
       <span className="header-brand-sep" aria-hidden="true" />
-      <ArticleBackButton fallbackHref={fallbackHref} variant="header" />
+      <ArticleBackButton
+        fallbackHref={pathname.startsWith("/articles/") ? fallbackHref : "/"}
+        variant="header"
+        disabled={pathname === "/" && !params.size && atStart}
+      />
     </>
   );
 }

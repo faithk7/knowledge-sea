@@ -36,16 +36,21 @@ export function ArticlePage({ slug }: { slug: string }) {
     document.title = `${response.article.title} · KS`;
   }, [response, cachedMeta]);
 
-  if (!data && cachedMeta && !error) {
+  if (!data && (cachedMeta || loading) && !error) {
     const previewLabels = Object.fromEntries(
       (cachedTaxonomy?.tags ?? []).map((term) => [term.id, term.label]),
     );
     return (
-      <article lang={cachedMeta.language === "zh" ? "zh-CN" : "en"}>
-        <StickyArticleTitle key={slug} title={cachedMeta.title} />
-        <ArticleHeader article={cachedMeta} labels={previewLabels} loading />
+      <article className="article-with-toc" lang={cachedMeta?.language === "en" ? "en" : "zh-CN"}>
+        <aside className="article-toc" aria-hidden="true">
+          <span className="skeleton-line short" />
+          <span className="skeleton-line" />
+        </aside>
+        {cachedMeta ? <ArticleHeader article={cachedMeta} labels={previewLabels} loading /> :
+          <header><span className="skeleton-line wide" /></header>}
         {loading && (
-          <div className="article-body-skeleton" role="status" aria-label="正在加载正文">
+          <div className="article-reading article-body-skeleton" role="status" aria-label="正在加载正文">
+            <span className="sr-only">加载中…</span>
             <span className="skeleton-line wide" />
             <span className="skeleton-line" />
             <span className="skeleton-line short" />
@@ -55,12 +60,11 @@ export function ArticlePage({ slug }: { slug: string }) {
     );
   }
 
-  if (loading && !data) return <p role="status">加载中…</p>;
   if (error && !data) {
     return (
       <div className="empty-state">
         <h1>找不到这篇文章</h1>
-        <p>{error.message}。<Link href="/">浏览全部文章</Link></p>
+        <p>{error.message}</p><Link href="/">返回首页</Link><Link href="/search/">浏览文章库</Link>
       </div>
     );
   }
@@ -69,10 +73,10 @@ export function ArticlePage({ slug }: { slug: string }) {
   if ("redirect" in response) {
     const to = `/articles/${response.redirect.to}/`;
     return (
-      <>
+      <div className="empty-state">
         <h1>页面已移动</h1>
         <p>这篇文章已移到 <Link href={to}>{to}</Link>。</p>
-      </>
+      </div>
     );
   }
 
@@ -83,12 +87,12 @@ export function ArticlePage({ slug }: { slug: string }) {
     <>
       <article className={article.headings.length ? "article-with-toc" : undefined} lang={article.language === "zh" ? "zh-CN" : "en"}>
         <StickyArticleTitle key={article.slug} title={article.title} />
-        <ArticleHeader article={{ ...article, starred }} labels={labels} />
+        <ArticleHeader article={article} labels={labels} />
         {article.headings.length > 0 && (
           <ArticleToc headings={article.headings} language={article.language} />
         )}
         <div className="article-reading">
-          <ArticleWorkbench slug={article.slug} html={article.html} articleTitle={article.title} />
+          <ArticleWorkbench key={article.slug} starred={starred} slug={article.slug} html={article.html} articleTitle={article.title} />
         </div>
       </article>
 

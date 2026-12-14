@@ -1,7 +1,6 @@
 use crate::content::load::load_content;
-use crate::content::meta::by_newest;
 use crate::content::publish::{fatal_content_errors, is_nonfatal_stale_cross_article_link_error};
-use crate::domain::{ArticleMeta, DomainError, DomainResult};
+use crate::domain::{Article, ArticleMeta, DomainError, DomainResult};
 use crate::store::state::StateStore;
 use std::collections::HashSet;
 use std::path::Path;
@@ -66,6 +65,14 @@ pub fn search_server(
     }
     state_store.ensure_search_index(&content.articles)?;
 
+    search_articles(query, &content.articles, state_store)
+}
+
+pub(crate) fn search_articles(
+    query: &SearchQuery,
+    articles: &[Article],
+    state_store: &StateStore,
+) -> DomainResult<SearchResults> {
     let topics = parse_list(&query.topics, 5);
     let tags = parse_list(&query.tags, 5);
     let starred_slugs = state_store.list_starred_slugs()?;
@@ -77,7 +84,7 @@ pub fn search_server(
         .unwrap_or_default();
     let normalized_q = norm(&q);
 
-    let mut pool = content.articles;
+    let mut pool: Vec<_> = articles.iter().collect();
     if !topics.is_empty() {
         pool.retain(|article| {
             topics
@@ -95,7 +102,14 @@ pub fn search_server(
         pool.retain(|article| starred_slugs.contains(&article.slug));
     }
 
-    if !normalized_q.is_empty() {
+    if query.include_notes && normalized_q.is_empty() {
+        let annotated: HashSet<_> = state_store
+            .list_notes(None)?
+            .into_iter()
+            .map(|note| note.slug)
+            .collect();
+        pool.retain(|article| annotated.contains(&article.slug));
+    } else if !normalized_q.is_empty() {
         let hits = state_store.fts_lookup(&q)?;
         let article_hit_slugs: HashSet<String> = hits
             .iter()
@@ -133,7 +147,6 @@ pub fn search_server(
         });
     }
 
-    pool.sort_by(|a, b| by_newest(&a.to_meta(), &b.to_meta()));
     let total = pool.len();
     let page_count = total.div_ceil(PAGE_SIZE).max(1);
     let page = query.page.unwrap_or(1).clamp(1, page_count);

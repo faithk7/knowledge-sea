@@ -91,9 +91,10 @@ export function DeleteArticleButton({
 
   return (
     <>
-      <span ref={rootRef} style={{ display: "inline-flex", gap: ".5rem", alignItems: "center" }}>
+      <span ref={rootRef} className={confirming ? "confirm-article" : undefined}>
         {confirming ? (
           <>
+            <span>确认删除文章及关联笔记？</span>
             <button
               type="button"
               className="linklike danger"
@@ -130,7 +131,7 @@ export function DeleteArticleButton({
               setConfirming(true);
             }}
           >
-            删除
+            删除文章…
           </button>
         )}
       </span>

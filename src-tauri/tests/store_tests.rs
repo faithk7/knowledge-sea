@@ -369,6 +369,14 @@ fn search_server_applies_updated_order_filters_fts_notes_starred_and_pagination(
         ["beta"]
     );
 
+    let annotated = SearchQuery {
+        include_notes: true,
+        ..Default::default()
+    };
+    let result = search_server(&annotated, root.path(), &state).unwrap();
+    assert_eq!(result.total, 1);
+    assert_eq!(result.items[0].slug, "beta");
+
     for i in 0..22 {
         write_search_article(
             root.path(),

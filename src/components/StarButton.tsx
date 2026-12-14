@@ -2,6 +2,18 @@
 
 import { useEffect, useId, useState } from "react";
 
+export const STARS_UPDATED_EVENT = "knowledge-sea:stars-updated";
+
+export async function setArticleStar(slug: string, starred: boolean) {
+  const response = await fetch(`/api/articles/${encodeURIComponent(slug)}/star/`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-knowledge-sea-mutation": "1" },
+    signal: AbortSignal.timeout(15000),
+    body: JSON.stringify({ starred }),
+  });
+  if (!response.ok) throw new Error((await response.json()).error ?? "星标失败");
+}
+
 export function StarButton({ slug, initial = false }: { slug: string; initial?: boolean }) {
   const [starred, setStarred] = useState(initial);
   const [busy, setBusy] = useState(false);
@@ -24,13 +36,9 @@ export function StarButton({ slug, initial = false }: { slug: string; initial?: 
           setError("");
           try {
             const next = !starred;
-            const response = await fetch(`/api/articles/${encodeURIComponent(slug)}/star/`, {
-              method: "POST",
-              headers: { "content-type": "application/json", "x-knowledge-sea-mutation": "1" },
-              body: JSON.stringify({ starred: next }),
-            });
-            if (!response.ok) throw new Error((await response.json()).error ?? "星标失败");
+            await setArticleStar(slug, next);
             setStarred(next);
+            window.dispatchEvent(new Event(STARS_UPDATED_EVENT));
           } catch (error) {
             setError(error instanceof Error ? error.message : "星标失败");
           } finally {

@@ -3,7 +3,7 @@ import { SearchView } from "../../app/search/SearchView";
 import { ARTICLE_DELETED_EVENT } from "../../components/DeleteArticleButton";
 import { fetchArticles, fetchTaxonomy, getCachedArticlesAndTaxonomy, removeArticleFromApiCache, useApi } from "../api";
 
-export function HomePage() {
+export function HomePage({ basePath = "/" }: { basePath?: string }) {
   const { data, error, loading } = useApi(async (signal) => {
     const [articles, taxonomy] = await Promise.all([fetchArticles(signal), fetchTaxonomy(signal)]);
     return { articles, taxonomy };
@@ -11,8 +11,8 @@ export function HomePage() {
   const [deletedSlugs, setDeletedSlugs] = useState<string[]>([]);
 
   useEffect(() => {
-    document.title = "KS";
-  }, []);
+    document.title = basePath === "/" ? "KS" : "文章库 · KS";
+  }, [basePath]);
 
   useEffect(() => {
     const onDeleted = (event: Event) => {
@@ -37,12 +37,11 @@ export function HomePage() {
 
   return (
     <>
-      <h1 className="home-title">围绕开源软件与<span className="nowrap">编程</span> Agent 的精选阅读</h1>
       <SearchView
         index={index}
         topics={data.taxonomy.topics.filter((term) => usedTopics.has(term.id))}
         tags={data.taxonomy.tags.filter((term) => usedTags.has(term.id))}
-        basePath="/"
+        basePath={basePath}
       />
     </>
   );

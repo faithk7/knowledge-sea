@@ -56,11 +56,15 @@ export function canGoBack(): boolean {
 export function navigate(url: string, { replace = false }: { replace?: boolean } = {}) {
   const target = new URL(url, window.location.href);
   const next = `${target.pathname}${target.search}${target.hash}`;
+  if (!replace && target.href === window.location.href) return;
   const index = navigationIndex();
   const currentState = window.history.state && typeof window.history.state === "object" ? window.history.state : {};
-  const state = { ...currentState, [NAVIGATION_INDEX_KEY]: replace ? index : index + 1 };
+  const state = { ...currentState, __ksScrollY: undefined, [NAVIGATION_INDEX_KEY]: replace ? index : index + 1 };
   if (replace) window.history.replaceState(state, "", next);
-  else window.history.pushState(state, "", next);
+  else {
+    window.history.replaceState({ ...currentState, __ksScrollY: window.scrollY }, "");
+    window.history.pushState(state, "", next);
+  }
   emitNavigation();
 }
 
@@ -100,19 +104,26 @@ export function useRefreshVersion(): number {
 export function useScrollRestoration() {
   const { pathname, search, hash } = useLocation();
   useEffect(() => {
-    if (!hash.startsWith("#section-")) {
+    const saved = window.history.state?.__ksScrollY;
+    if (!saved && !hash.startsWith("#section-")) {
       window.scrollTo(0, 0);
       return;
     }
-    const id = decodeURIComponent(hash.slice(1));
+    const id = saved ? "" : decodeURIComponent(hash.slice(1));
     let cancelled = false;
     let frames = 0;
     const tick = () => {
       if (cancelled) return;
-      const target = document.getElementById(id);
-      if (target) {
-        target.scrollIntoView();
-        return;
+      if (saved) {
+        // The queue and filtered lists may arrive after the history entry is restored.
+        window.scrollTo({ top: saved, behavior: "instant" });
+        if (window.scrollY >= saved - 1) return;
+      } else {
+        const target = document.getElementById(id);
+        if (target) {
+          target.scrollIntoView();
+          return;
+        }
       }
       frames += 1;
       if (frames < 60) requestAnimationFrame(tick);

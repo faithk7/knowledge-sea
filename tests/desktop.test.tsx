@@ -8,12 +8,13 @@ import { clearApiCache, fetchArticle, fetchArticles, fetchTaxonomy, getCached, p
 import Link from "../src/desktop/compat/next-link";
 import { usePathname, useSearchParams } from "../src/desktop/compat/next-navigation";
 import { App } from "../src/desktop/App";
+import { SiteHeader } from "../src/components/SiteNav";
 import { navigate, refresh } from "../src/desktop/router";
 import { HomePage } from "../src/desktop/pages/HomePage";
 import { ArticleWorkbench } from "../src/components/ArticleWorkbench";
 import { ExportPublishDrawer } from "../src/components/ExportPublishDrawer";
 import { QueueView } from "../src/app/queue/QueueView";
-import { QueuePage } from "../src/desktop/pages/QueuePage";
+import { ExplorePage } from "../src/desktop/pages/ExplorePage";
 import type { Job } from "../src/lib/store/types";
 import type { Note } from "../src/lib/store/types";
 
@@ -198,6 +199,60 @@ describe("desktop SPA router compatibility", () => {
 });
 
 describe("desktop pages", () => {
+  it("opens slash search from the queue, respects editors and returns to the previous view", async () => {
+    vi.stubEnv("NEXT_PUBLIC_LOCAL_SERVICE", "1");
+    window.history.replaceState(null, "", "/queue/?job=job-1");
+    vi.stubGlobal("fetch", vi.fn(async () => json({ items: [meta], total: 1 })));
+    const container = await render(<><SiteHeader fallbackHref="/" /><textarea /></>);
+    const key = async (target: EventTarget, key: string) => {
+      const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+      await act(async () => { target.dispatchEvent(event); await settle(); });
+      return event.defaultPrevented;
+    };
+    expect(await key(container.querySelector("textarea")!, "/")).toBe(false);
+    expect(await key(document, "/")).toBe(true);
+    await act(async () => { await settle(); });
+    const input = container.querySelector<HTMLInputElement>('[role="combobox"]')!;
+    expect(document.activeElement).toBe(input);
+    expect(await key(input, "/")).toBe(false);
+    expect(await key(input, "ArrowDown")).toBe(true);
+    expect(await key(input, "Enter")).toBe(true);
+    expect(window.location.pathname).toBe("/articles/article/");
+    await click(container.querySelector(".article-back-button"));
+    expect(window.location.pathname + window.location.search).toBe("/queue/?job=job-1");
+    await key(document, "/");
+    expect(await key(container.querySelector('[role="combobox"]')!, "Escape")).toBe(true);
+    expect(container.querySelector("dialog[open]")).toBeNull();
+  });
+
+  it("confirms the whole library, skips active rewrites and retries only failed submissions", async () => {
+    vi.stubEnv("NEXT_PUBLIC_LOCAL_SERVICE", "1");
+    const articles = Array.from({ length: 22 }, (_, i) => ({ ...meta, slug: String(i) }));
+    const submitted: string[] = [];
+    const payloads: unknown[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === "/api/articles/") return json({ articles });
+      submitted.push(url);
+      payloads.push(JSON.parse(String(init?.body)));
+      if (url.includes("/20/") && submitted.length < 22) return json({ error: "被占用" }, 409);
+      return json({ job: jobFixture(), deduplicated: url.includes("/0/") });
+    }));
+    const container = await render(<SiteHeader fallbackHref="/" />);
+    const button = (name: string) => Array.from(container.querySelectorAll("button")).find((b) => b.textContent?.includes(name));
+    await click(button("批量操作"));
+    await click(button("全选文章"));
+    await click(button("下一步（22）"));
+    expect(submitted).toHaveLength(0);
+    await click(button("确认加入队列"));
+    expect(new Set(submitted).size).toBe(22);
+    expect(payloads[0]).toMatchObject({ noteIds: [], useDeepWiki: false, clearNotes: false, markNotesResolved: false });
+    expect(container.textContent).toContain("已加入队列 20 篇，跳过已有任务 1 篇，失败 1 篇");
+    await click(button("仅重试失败项"));
+    expect(submitted).toHaveLength(23);
+    expect(submitted.at(-1)).toBe("/api/articles/20/rewrite/");
+    expect(container.textContent).toContain("已加入队列 21 篇，跳过已有任务 1 篇，失败 0 篇");
+  });
+
   it("keeps home filters compact and reveals active tags from a card", async () => {
     vi.stubEnv("NEXT_PUBLIC_LOCAL_SERVICE", "1");
     vi.spyOn(window, "scrollTo").mockImplementation(() => {});
@@ -210,12 +265,12 @@ describe("desktop pages", () => {
     }));
     const container = await render(<App />);
     expect(container.querySelector(".brand")?.getAttribute("aria-describedby")).toBe("brand-tagline");
-    expect(container.querySelector("details.home-filters")?.hasAttribute("open")).toBe(false);
+    expect(container.querySelector(".tag-toggle")?.getAttribute("aria-expanded") === "true").toBe(false);
     expect(container.querySelectorAll(".card .chips a")).toHaveLength(1);
     expect(container.querySelector('input[name="topic"]')).toBeNull();
     await click(container.querySelector(".card .chips a"));
     expect(window.location.search).toBe("?tag=sdk");
-    expect(container.querySelector("details.home-filters")?.hasAttribute("open")).toBe(true);
+    expect(container.querySelector(".tag-toggle")?.getAttribute("aria-expanded") === "true").toBe(true);
     expect(container.querySelector<HTMLInputElement>('input[name="tag"]')?.checked).toBe(true);
   });
 
@@ -268,6 +323,8 @@ describe("desktop pages", () => {
     const listCallsBeforeDelete = listCalls();
     const taxonomyCallsBeforeDelete = taxonomyCalls();
 
+    expect(container.querySelector('button[aria-label="删除文章：桌面文章"]')).toBeNull();
+    await click(container.querySelector('.card-actions .more-actions button'));
     await click(container.querySelector('button[aria-label="删除文章：桌面文章"]'));
     await click(container.querySelector('button[aria-label="确认删除文章：桌面文章"]'));
 
@@ -522,52 +579,56 @@ describe("desktop queue explore layout", () => {
     return event.defaultPrevented;
   }
 
-  it("renders collapsible explore before the queue and hides the topic pool by default", async () => {
+  it("keeps the library on its own route while adding and removing filters", async () => {
     vi.stubEnv("NEXT_PUBLIC_LOCAL_SERVICE", "1");
-    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url === "/api/articles/") return json({ articles: [meta], redirects: {} });
-      if (url === "/api/profiles/") return json({ profiles: [] });
-      if (url === "/api/taxonomy/") return json(taxonomy);
-      if (url === "/api/jobs/") return json({ jobs: [] });
-      return json({ error: "not found" }, 404);
-    });
-    vi.stubGlobal("fetch", fetchMock);
-
-    const container = await render(<QueuePage />);
-    const details = container.querySelector<HTMLDetailsElement>("details.collapsible-explore");
-    const queueHeading = Array.from(container.querySelectorAll("h2")).find((heading) => heading.textContent === "任务列表");
-    expect(details).not.toBeNull();
-    expect(queueHeading).not.toBeNull();
-    expect(details!.open).toBe(false);
-    expect(details!.compareDocumentPosition(queueHeading!) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
-    expect(container.textContent).toContain("探索新主题");
-    expect(container.textContent).not.toContain("主题池");
-    expect(fetchMock.mock.calls.some(([input]) => String(input) === "/api/topics/")).toBe(false);
-
-    const expandedContainer = await render(<QueuePage defaultExploreOpen />);
-    expect(expandedContainer.querySelector<HTMLDetailsElement>("details.collapsible-explore")?.open).toBe(true);
+    window.history.replaceState(null, "", "/search/");
+    vi.stubGlobal("fetch", vi.fn(async () => json({ ...taxonomy, articles: [meta], items: [meta], total: 1, page: 1, pageCount: 1 })));
+    const container = await render(<App />);
+    expect(container.querySelector("h1")?.textContent).toBe("文章库");
+    expect(container.querySelector('nav a[aria-current="page"]')?.textContent).toBe("文章库");
+    await click(container.querySelector('input[name="topic"]'));
+    expect(window.location.pathname + window.location.search).toBe("/search/?topic=agents");
+    await click(container.querySelector('.active-filters button'));
+    expect(window.location.pathname + window.location.search).toBe("/search/");
   });
 
-  it("keeps the web queue and explore pages ordered explore-first", () => {
-    for (const path of ["src/app/queue/page.tsx", "src/app/explore/page.tsx", "src/desktop/pages/QueuePage.tsx"]) {
-      const source = readFileSync(path, "utf8");
-      const exploreIndex = source.indexOf('className="collapsible-explore"');
-      const queueIndex = source.indexOf("<QueueView");
-      expect(exploreIndex, path).toBeGreaterThanOrEqual(0);
-      expect(queueIndex, path).toBeGreaterThan(exploreIndex);
-    }
-    expect(readFileSync("src/app/queue/page.tsx", "utf8")).toContain('<details className="collapsible-explore">');
-    expect(readFileSync("src/app/explore/page.tsx", "utf8")).toContain('<details className="collapsible-explore" open>');
+  it("keeps unfiltered articles out of pending and failed note searches and supports retry", async () => {
+    vi.stubEnv("NEXT_PUBLIC_LOCAL_SERVICE", "1");
+    window.history.replaceState(null, "", "/search/?notes=1");
+    const first = deferred<Response>();
+    const search = vi.fn().mockReturnValueOnce(first.promise).mockResolvedValue(json({ items: [], total: 0, page: 1, pageCount: 1 }));
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => url.startsWith("/api/search/") ? search() : json({ ...taxonomy, articles: [meta] })));
+    const container = await render(<App />);
+    expect(container.textContent).toContain("正在检索笔记");
+    expect(container.querySelector(".list")).toBeNull();
+    await act(async () => { first.resolve(json({}, 503)); await settle(); });
+    expect(container.querySelector(".list")).toBeNull();
+    await click(container.querySelector('[role="alert"] button'));
+    expect(container.textContent).toContain("没有搜索结果");
+  });
+
+  it("separates the topic pool from the queue and filters jobs by status", async () => {
+    vi.stubEnv("NEXT_PUBLIC_LOCAL_SERVICE", "1");
+    window.history.replaceState(null, "", "/queue/");
+    const jobs = [jobFixture(), { ...jobFixture(), id: "job-2", status: "running" }];
+    vi.stubGlobal("fetch", vi.fn(async () => json({ ...taxonomy, articles: [meta], profiles: [], jobs, topics: [] })));
+    const container = await render(<App />);
+    expect(container.querySelector(".topic-pool")).toBeNull();
+    await click([...container.querySelectorAll(".queue-tabs button")].find(b => b.textContent?.startsWith("进行中")));
+    expect(container.querySelectorAll(".job-list article")).toHaveLength(1);
+    expect(container.querySelector(".job-list .running")).not.toBeNull();
+    await click(container.querySelector('nav a[href="/explore/"]'));
+    expect(container.querySelector(".topic-pool")).not.toBeNull();
+    expect(container.querySelector(".job-list")).toBeNull();
   });
 
   it("opens with Cmd+N, keeps drafts and submits only the dialog with Cmd+Enter", async () => {
     vi.stubEnv("NEXT_PUBLIC_LOCAL_SERVICE", "1");
-    window.history.replaceState(null, "", "/queue/?job=job-1");
-    vi.stubGlobal("fetch", vi.fn(async () => json({ ...taxonomy, articles: [], profiles: [], jobs: [] })));
+    window.history.replaceState(null, "", "/explore/");
+    vi.stubGlobal("fetch", vi.fn(async () => json({ ...taxonomy, articles: [], profiles: [], jobs: [], topics: [] })));
     const container = await render(<App />);
-    expect(container.querySelector('header nav a[href="/explore/"]')).toBeNull();
-    const inline = container.querySelector<HTMLTextAreaElement>('.collapsible-explore textarea[name="repos"]')!;
+    expect(container.querySelector('header nav a[href="/explore/"]')).not.toBeNull();
+    const inline = container.querySelector<HTMLTextAreaElement>('main textarea[name="repos"]')!;
     inline.value = "existing draft";
     const shortcut = async () => {
       const event = new KeyboardEvent("keydown", { key: "n", metaKey: true, cancelable: true, bubbles: true });
@@ -590,7 +651,7 @@ describe("desktop queue explore layout", () => {
     expect(dialog.open).toBe(false);
     expect(container.querySelector(".quick-create-notice")?.textContent).toContain("已提交");
     expect(inline.value).toBe("existing draft");
-    expect(window.location.pathname + window.location.search).toBe("/queue/?job=job-1");
+    expect(window.location.pathname + window.location.search).toBe("/explore/");
   });
 
   it("respects the inline save preference and ignores plain Enter, composition and key repeats", async () => {
@@ -598,9 +659,10 @@ describe("desktop queue explore layout", () => {
     const posts: unknown[] = [];
     vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
       if (url === "/api/topics/" && init?.method === "POST") posts.push(JSON.parse(String(init.body)));
+      if (url === "/api/topics/") return json({ topics: [], jobs: [] });
       return json({ ...taxonomy, articles: [], profiles: [], jobs: [] });
     }));
-    const container = await render(<QueuePage defaultExploreOpen />);
+    const container = await render(<ExplorePage />);
     const prompt = container.querySelector<HTMLTextAreaElement>('textarea[name="prompt"]')!;
     prompt.closest("details")!.open = true;
     prompt.value = "分析架构";
@@ -631,7 +693,9 @@ describe("desktop queue explore layout", () => {
     });
     vi.stubGlobal("fetch", fetchMock);
 
-    const container = await render(<QueuePage defaultExploreOpen />);
+    window.history.replaceState(null, "", "/queue/");
+    const container = await render(<App />);
+    await click(container.querySelector(".page-head button"));
     const jobListCalls = () => fetchMock.mock.calls.filter(([input, init]) => String(input) === "/api/jobs/" && !init?.method).length;
     const callsBeforeSubmit = jobListCalls();
     expect(callsBeforeSubmit).toBeGreaterThan(0);
@@ -655,7 +719,7 @@ describe("desktop queue explore layout", () => {
       pending.resolve(json({ topic: { id: "topic-1" }, job: { id: "job-new" } }, 202));
       await settle();
     });
-    expect(container.querySelector(".collapsible-explore [role=status]:not(.sr-only)")?.textContent).toContain("已提交");
+    expect(container.querySelector(".quick-create-notice")?.textContent).toContain("已提交");
     expect(jobListCalls()).toBeGreaterThan(callsBeforeSubmit);
   });
 });
@@ -685,6 +749,7 @@ describe("WKWebView-safe inline mutations", () => {
 
     const container = await render(<ArticleWorkbench slug="article" html='<p data-block-id="b">正文</p>' />);
     await click(container.querySelector(".drawer-toggle"));
+    await click(container.querySelector(".note-actions .more-actions button"));
     await click(container.querySelector('button[aria-label^="删除笔记："]'));
     expect(container.textContent).toContain("确认删除");
     expect(fetchMock.mock.calls.some(([, init]) => init?.method === "DELETE")).toBe(false);

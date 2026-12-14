@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import type { HarnessProfile } from "../../lib/harness/types";
 import type { Job, Topic } from "../../lib/store/types";
-import { QUEUE_UPDATED_EVENT } from "../queue/QueueView";
+import { jobLabels, QUEUE_UPDATED_EVENT } from "../queue/QueueView";
 
 type Term = { id: string; label: string };
 type DuplicateTarget = { href: string; label: string } | null;
@@ -72,7 +72,7 @@ export function ExploreView({ showTopicPool = false, onSubmitted }: {
 
   useEffect(() => {
     if (!local) return;
-    if (repos.current?.closest(".collapsible-explore[open], dialog[open]")) repos.current.focus();
+    if (repos.current?.closest("dialog[open]")) repos.current.focus();
     void loadOptions();
     if (!showTopicPool) return;
     void loadTopics();
@@ -80,7 +80,7 @@ export function ExploreView({ showTopicPool = false, onSubmitted }: {
     return () => clearInterval(timer);
   }, [loadOptions, loadTopics, local, showTopicPool]);
 
-  if (!local) return <p>探索功能只在本地工作台模式可用；静态导出版本为只读。</p>;
+  if (!local) return <div className="empty-state"><h1>静态只读模式</h1><p>请在桌面应用中提交研究任务。</p><Link href="/">继续阅读</Link></div>;
 
   const submit = async (form: HTMLFormElement) => {
     if (busy) return;
@@ -134,6 +134,10 @@ export function ExploreView({ showTopicPool = false, onSubmitted }: {
 
   return (
     <>
+      {showTopicPool && <>
+        <h1>探索与主题池</h1>
+        <p className="page-sub">发起新的源码研究，或把已有研究方向加入生成队列</p>
+      </>}
       <form className="panel" aria-label="新建研究任务" onInput={() => setStatus("")} onKeyDown={(event) => {
         if (event.defaultPrevented || event.nativeEvent.isComposing) return;
         if (event.key === "Enter" && event.metaKey && !event.altKey && !event.ctrlKey && !event.shiftKey) {
@@ -148,6 +152,7 @@ export function ExploreView({ showTopicPool = false, onSubmitted }: {
         panel.open = false;
         panel.querySelector("summary")?.focus();
       }} onSubmit={(e) => { e.preventDefault(); void submit(e.currentTarget); }}>
+        {showTopicPool && <h2>提交源码研究任务</h2>}
         <label>GitHub 仓库 URL<textarea ref={repos} name="repos" rows={2} placeholder="https://github.com/owner/repo" aria-describedby={hintId} /></label>
         <small id={hintId} className="hint">粘贴链接即可按默认要求开始分析。可填多个仓库，每行一个，最多 5 个。</small>
         <details>
@@ -171,17 +176,17 @@ export function ExploreView({ showTopicPool = false, onSubmitted }: {
         {duplicateTarget && <>{" "}<Link href={duplicateTarget.href} onClick={(e) => e.currentTarget.closest("dialog")?.close()}>{duplicateTarget.label}</Link></>}
       </p>}
       {showTopicPool && (
-        <section>
-          <h2>主题池</h2>
-          {topics.length === 0 ? <p className="hint">还没有研究主题。</p> : <div className="list">{topics.map((topic) => {
+        <section className="topic-pool">
+          <h2>主题池 <span className="status-badge">{topics.filter(t => t.status === "running").length} 个研究进行中</span></h2>
+          {topics.length === 0 ? <p className="empty-state">还没有研究主题。取消勾选「立即加入生成队列」即可保存研究方向。</p> : <div className="list">{topics.map((topic) => {
             const job = jobs.find((j) => j.id === topic.latestJobId);
             const pending = pendingTopicId === topic.id;
             return <article className="card" key={topic.id}>
               <h3>{topic.title}</h3>
               <p className="topic-summary">{topicSummaryText(topic)}</p>
               <div className="meta">
-                <span className={`status-badge ${topic.status}`}>{topic.status}</span>
-                {job && <Link href={`/queue/?job=${job.id}`}>任务 {job.status}</Link>}
+                <span className={`status-badge ${topic.status}`}>{topic.status === "backlog" ? "待研究" : jobLabels[topic.status]}</span>
+                {job && <Link href={`/queue/?job=${job.id}`}>任务 {jobLabels[job.status]}</Link>}
                 {topic.resultSlug && <Link href={`/articles/${topic.resultSlug}/`}>阅读成果</Link>}
                 {topic.status === "backlog" && <button type="button" className="secondary" disabled={pending} aria-busy={pending} onClick={() => void enqueueTopic(topic)}>{pending ? "加入中…" : "加入队列"}</button>}
               </div>

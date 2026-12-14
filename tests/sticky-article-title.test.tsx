@@ -91,7 +91,7 @@ async function render(ui: ReactElement) {
 function fixture(title: string) {
   return (
     <>
-      <header className="site">Knowledge Sea</header>
+      <header className="site">Knowledge Sea<div id="article-context" /></header>
       <article>
         <StickyArticleTitle title={title} />
         <header>
@@ -209,9 +209,11 @@ describe("StickyArticleTitle", () => {
     expect(scrollTo).toHaveBeenCalledWith(expect.objectContaining({ top: 0, behavior: "smooth" }));
   });
 
-  it("measures header.site for its sticky top offset", async () => {
+  it("uses the existing header for the title and progress line", async () => {
     const container = await render(fixture("滚动时保留标题"));
     const region = container.querySelector<HTMLElement>(".sticky-article-title");
-    expect(region?.style.top).toBe(`${HEADER_HEIGHT}px`);
+    expect(region?.closest("header.site")).not.toBeNull();
+    expect(container.querySelector("header.site .reading-progress")).not.toBeNull();
+    expect(observerRecords.at(-1)?.rootMargin).toBe(`-${HEADER_HEIGHT}px 0px 0px 0px`);
   });
 });

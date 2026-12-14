@@ -1,5 +1,5 @@
 import { HomePage } from "./HomePage";
 
 export function SearchPage() {
-  return <HomePage />;
+  return <HomePage basePath="/search/" />;
 }

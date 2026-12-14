@@ -12,7 +12,6 @@ export async function HomePageImpl({ starredSlugs }: { starredSlugs?: Set<string
 
   return (
     <>
-      <h1 className="home-title">围绕开源软件与<span className="nowrap">编程</span> Agent 的精选阅读</h1>
       <Suspense fallback={<p>正在加载文章列表…</p>}>
         <SearchView
           index={index}

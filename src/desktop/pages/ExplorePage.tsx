@@ -1,5 +1,7 @@
-import { QueuePage } from "./QueuePage";
+import { useEffect } from "react";
+import { ExploreView } from "../../app/explore/ExploreView";
 
 export function ExplorePage() {
-  return <QueuePage defaultExploreOpen />;
+  useEffect(() => { document.title = "探索与主题池 · KS"; }, []);
+  return <ExploreView showTopicPool />;
 }

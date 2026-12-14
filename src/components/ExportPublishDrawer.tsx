@@ -33,17 +33,8 @@ const colors = {
   success: "var(--success-fg)",
 };
 
-const overlayStyle: CSSProperties = {
-  position: "fixed",
-  inset: 0,
-  zIndex: 80,
-  display: "flex",
-  justifyContent: "flex-end",
-  background: "rgb(10 16 22 / .38)",
-};
-
 const panelStyle: CSSProperties = {
-  width: "min(760px, 100vw)",
+  width: "min(680px, 100vw)",
   height: "100%",
   overflowY: "auto",
   padding: "1.1rem 1.25rem 2rem",
@@ -210,6 +201,7 @@ export function ExportPublishDrawer({ open, onClose, slug, articleTitle, notes, 
   const [job, setJob] = useState<Job | null>(null);
   const [jobLogs, setJobLogs] = useState<JobLog[]>([]);
   const [publishBusy, setPublishBusy] = useState(false);
+  const dialogRef = useRef<HTMLDialogElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
   const syncedKuJobRef = useRef("");
 
@@ -274,15 +266,9 @@ export function ExportPublishDrawer({ open, onClose, slug, articleTitle, notes, 
 
   useEffect(() => {
     if (!open) return;
+    dialogRef.current?.showModal();
     closeRef.current?.focus();
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented) return;
-      event.preventDefault();
-      onClose();
-    };
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
-  }, [open, onClose]);
+  }, [open]);
 
   useEffect(() => {
     if (open && target === "wechat-mp" && wechatStatus === "idle") void prepareWeChatRef.current();
@@ -497,8 +483,9 @@ export function ExportPublishDrawer({ open, onClose, slug, articleTitle, notes, 
   const kuCanAttempt = Boolean(preflight?.canPublish || (hasDiagramHardBlock && preflight?.ok));
 
   return (
-    <div style={overlayStyle} onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}>
-      <section style={panelStyle} role="dialog" aria-modal="true" aria-label={`导出或发布文章：${articleTitle}`}>
+    <dialog ref={dialogRef} className="export-overlay" role="dialog" aria-label={`导出或发布文章：${articleTitle}`}
+      onCancel={onClose} onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}>
+      <section style={panelStyle}>
         <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: "1rem" }}>
           <div>
             <h2 style={{ margin: 0, fontSize: "1.35rem" }}>导出与发布</h2>
@@ -587,15 +574,15 @@ export function ExportPublishDrawer({ open, onClose, slug, articleTitle, notes, 
                       <span className="hint">HTML {formatBytes(wechatResult.audit.payloadBytes)}</span>
                       <span className="hint">笔记 {wechatResult.audit.notesCount}</span>
                     </div>
-                    <div style={{ marginTop: ".75rem", padding: ".7rem", borderRadius: 8, background: auditErrorCount ? "#fff4e5" : colors.accentSoft }}>
-                      <strong style={{ color: auditErrorCount ? "#8a3b16" : colors.accent }}>{auditErrorCount ? `预检查发现 ${auditErrorCount} 个错误` : "预检查通过"}</strong>
+                    <div style={{ marginTop: ".75rem", padding: ".7rem", borderRadius: 8, background: auditErrorCount ? "var(--warn-bg)" : colors.accentSoft }}>
+                      <strong style={{ color: auditErrorCount ? "var(--warn-fg)" : colors.accent }}>{auditErrorCount ? `预检查发现 ${auditErrorCount} 个错误` : "预检查通过"}</strong>
                       {wechatResult.audit.issues.length > 0 && (
                         <ul style={{ margin: ".35rem 0 0 1.1rem", padding: 0 }}>
                           {wechatResult.audit.issues.map((issue, index) => <li key={`${issue.code}-${index}`}>[{issue.severity}] {issue.message}</li>)}
                         </ul>
                       )}
                     </div>
-                    <div style={{ maxHeight: 360, overflowY: "auto", marginTop: ".8rem", padding: "1rem", background: "#ffffff", border: `1px solid ${colors.line}`, borderRadius: 10 }}>
+                    <div style={{ maxHeight: 360, overflowY: "auto", marginTop: ".8rem", padding: "1rem", background: "#ffffff", color: "#222", border: `1px solid ${colors.line}`, borderRadius: 10 }}>
                       <div dangerouslySetInnerHTML={{ __html: wechatResult.html }} />
                     </div>
                     <div style={{ display: "flex", flexWrap: "wrap", gap: ".6rem", marginTop: ".8rem" }}>
@@ -671,7 +658,7 @@ export function ExportPublishDrawer({ open, onClose, slug, articleTitle, notes, 
                       <div className="hint">ku CLI：{preflight.capabilities.kuCli ? "可用" : "缺失"} · python3：{preflight.capabilities.python3 ? "可用" : "缺失"} · authEnv：{preflight.capabilities.authEnv ? "已配置" : "缺失"}</div>
                     </div>
                     {hasDiagramHardBlock && (
-                      <div style={{ padding: ".65rem", borderRadius: 8, background: "#fff4e5", color: "#8a3b16" }}>
+                      <div style={{ padding: ".65rem", borderRadius: 8, background: "var(--warn-bg)", color: "var(--warn-fg)" }}>
                         <strong>硬阻断：目标文档含原生 &lt;diagram&gt;</strong>
                         <p style={{ margin: ".3rem 0" }}>{preflight.hardBlock || `检测到 ${preflight.diagramCount} 个原生 diagram；cover 会把它们降级成纯文本。`}</p>
                         <label className="check">
@@ -737,6 +724,6 @@ export function ExportPublishDrawer({ open, onClose, slug, articleTitle, notes, 
           </>
         )}
       </section>
-    </div>
+    </dialog>
   );
 }

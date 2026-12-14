@@ -2,15 +2,13 @@ use crate::content::load::{load_content, Content};
 use crate::domain::{Article, DomainError, DomainResult};
 use crate::harness::profiles::{load_profiles, ProfilesConfig};
 use crate::store::db::open_root_database;
-use crate::store::search::{SearchQuery, SearchResults, PAGE_SIZE};
+use crate::store::search::{search_articles, SearchQuery, SearchResults};
 use crate::store::{queue::QueueStore, state::StateStore};
-use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::time::UNIX_EPOCH;
-use unicode_normalization::UnicodeNormalization;
 
 struct CachedContent {
     fingerprint: String,
@@ -138,23 +136,6 @@ fn write_lock<T>(lock: &RwLock<T>) -> std::sync::RwLockWriteGuard<'_, T> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-fn norm(text: &str) -> String {
-    text.nfkc().collect::<String>().to_lowercase()
-}
-
-fn parse_list(values: &[String], max: usize) -> Vec<String> {
-    let mut unique = Vec::new();
-    for value in values.iter().map(|v| v.trim()).filter(|v| !v.is_empty()) {
-        if !unique.iter().any(|seen| seen == value) {
-            unique.push(value.to_string());
-        }
-        if unique.len() == max {
-            break;
-        }
-    }
-    unique
-}
-
 impl AppState {
     pub fn open(workspace_root: PathBuf, frontend_dir: PathBuf, port: u16) -> DomainResult<Self> {
         let db = open_root_database(&workspace_root)?;
@@ -268,97 +249,11 @@ impl AppState {
         Ok(results)
     }
 
-    // shortcut: search filtering duplicates store::search to reuse cached content, refactor store::search to accept Content and delete this copy.
     pub fn search(&self, query: &SearchQuery) -> DomainResult<SearchResults> {
         let (content, fingerprint) = self.load_content_with_fingerprint()?;
         self.ensure_search_index_synced(&content.articles, &fingerprint)?;
 
-        let topics = parse_list(&query.topics, 5);
-        let tags = parse_list(&query.tags, 5);
-        let starred_slugs = self.state.list_starred_slugs()?;
-        let q = query
-            .q
-            .as_deref()
-            .map(str::trim)
-            .map(|q| q.chars().take(80).collect::<String>())
-            .unwrap_or_default();
-        let normalized_q = norm(&q);
-
-        let mut pool: Vec<&Article> = content.articles.iter().collect();
-        if !topics.is_empty() {
-            pool.retain(|article| {
-                topics
-                    .iter()
-                    .all(|topic| article.topics.iter().any(|candidate| candidate == topic))
-            });
-        }
-        if !tags.is_empty() {
-            pool.retain(|article| {
-                tags.iter()
-                    .all(|tag| article.tags.iter().any(|candidate| candidate == tag))
-            });
-        }
-        if query.starred {
-            pool.retain(|article| starred_slugs.contains(&article.slug));
-        }
-
-        if !normalized_q.is_empty() {
-            let hits = self.state.fts_lookup(&q)?;
-            let article_hit_slugs: HashSet<String> = hits
-                .iter()
-                .filter(|(kind, _)| kind == "article")
-                .map(|(_, id)| id.clone())
-                .collect();
-            let note_hit_slugs: HashSet<String> = if query.include_notes {
-                let note_ids: HashSet<&str> = hits
-                    .iter()
-                    .filter(|(kind, _)| kind == "note")
-                    .map(|(_, id)| id.as_str())
-                    .collect();
-                self.state
-                    .list_notes(None)?
-                    .into_iter()
-                    .filter(|note| note_ids.contains(note.id.as_str()))
-                    .map(|note| note.slug)
-                    .collect()
-            } else {
-                HashSet::new()
-            };
-            pool.retain(|article| {
-                let direct_text = format!(
-                    "{} {} {} {} {}",
-                    article.title,
-                    article.summary,
-                    article.plain_text,
-                    article.topics.join(" "),
-                    article.tags.join(" ")
-                );
-                let direct = norm(&direct_text).contains(&normalized_q);
-                direct
-                    || article_hit_slugs.contains(&article.slug)
-                    || note_hit_slugs.contains(&article.slug)
-            });
-        }
-
-        let total = pool.len();
-        let page_count = total.div_ceil(PAGE_SIZE).max(1);
-        let page = query.page.unwrap_or(1).clamp(1, page_count);
-        let items = pool
-            .into_iter()
-            .skip((page - 1) * PAGE_SIZE)
-            .take(PAGE_SIZE)
-            .map(|article| {
-                let mut meta = article.to_meta();
-                meta.starred = Some(starred_slugs.contains(&article.slug));
-                meta
-            })
-            .collect();
-        Ok(SearchResults {
-            items,
-            total,
-            page,
-            page_count,
-        })
+        search_articles(query, &content.articles, &self.state)
     }
 
     pub fn profiles(&self) -> DomainResult<Arc<ProfilesConfig>> {

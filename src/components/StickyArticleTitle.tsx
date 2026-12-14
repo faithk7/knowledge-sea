@@ -1,13 +1,15 @@
 "use client";
 
+import { createPortal } from "react-dom";
 import { useEffect, useRef, useState } from "react";
 
 const FALLBACK_HEADER_HEIGHT = 56;
 
 export function StickyArticleTitle({ title }: { title: string }) {
-  const rootRef = useRef<HTMLDivElement>(null);
+  const rootRef = useRef<HTMLSpanElement>(null);
   const [visible, setVisible] = useState(false);
-  const [headerHeight, setHeaderHeight] = useState(0);
+  const [slot, setSlot] = useState<HTMLElement | null>(null);
+  const progress = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const root = rootRef.current;
@@ -17,12 +19,20 @@ export function StickyArticleTitle({ title }: { title: string }) {
     if (!observedTarget) return;
 
     const siteHeader = document.querySelector<HTMLElement>("header.site");
+    setSlot(document.getElementById("article-context"));
+    const article = root.closest("article")!;
     const measuredHeight = () => siteHeader?.getBoundingClientRect().height || FALLBACK_HEADER_HEIGHT;
     const isPastTitle = () => {
       const target = findTarget();
       return target ? target.getBoundingClientRect().bottom <= measuredHeight() : false;
     };
-    const update = () => setVisible(isPastTitle());
+    const update = () => {
+      setVisible(isPastTitle());
+      const bounds = article.getBoundingClientRect();
+      const distance = bounds.height - window.innerHeight + measuredHeight();
+      const fraction = distance > 0 ? (measuredHeight() - bounds.top) / distance : 0;
+      if (progress.current) progress.current.style.transform = `scaleX(${Math.min(1, Math.max(0, fraction))})`;
+    };
 
     let frame: number | null = null;
     const schedule = () => {
@@ -50,8 +60,6 @@ export function StickyArticleTitle({ title }: { title: string }) {
     };
 
     const measureHeader = () => {
-      const height = siteHeader?.getBoundingClientRect().height ?? 0;
-      setHeaderHeight(height);
       connectObserver();
       schedule();
     };
@@ -62,6 +70,7 @@ export function StickyArticleTitle({ title }: { title: string }) {
     window.addEventListener("hashchange", schedule);
 
     const resizeObserver = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measureHeader);
+    resizeObserver?.observe(article);
     if (siteHeader) resizeObserver?.observe(siteHeader);
 
     return () => {
@@ -80,25 +89,29 @@ export function StickyArticleTitle({ title }: { title: string }) {
   };
 
   return (
-    <div
-      ref={rootRef}
-      className={`sticky-article-title${visible ? " visible" : ""}`}
-      role="region"
-      aria-label="当前文章标题"
-      aria-hidden={!visible}
-      style={headerHeight ? { top: `${headerHeight}px` } : undefined}
-    >
-      <button
-        type="button"
-        className="sticky-article-title-button"
-        tabIndex={visible ? 0 : -1}
-        title={title}
-        aria-label={`回到顶部：${title}`}
-        onClick={scrollToTop}
-      >
-        <span className="sticky-article-title-text">{title}</span>
-        <span className="sticky-article-title-action" aria-hidden="true">回到顶部</span>
-      </button>
-    </div>
+    <>
+      <span hidden ref={rootRef} />
+      {slot && createPortal(<>
+        <div className="reading-progress" ref={progress} />
+        <div
+          className={`sticky-article-title${visible ? " visible" : ""}`}
+          role="region"
+          aria-label="当前文章标题"
+          aria-hidden={!visible}
+        >
+          <button
+            type="button"
+            className="sticky-article-title-button"
+            tabIndex={visible ? 0 : -1}
+            title={title}
+            aria-label={`回到顶部：${title}`}
+            onClick={scrollToTop}
+          >
+            <span className="sticky-article-title-text">{title}</span>
+            <span className="sticky-article-title-action" aria-hidden="true">↑ 顶部</span>
+          </button>
+        </div>
+      </>, slot)}
+    </>
   );
 }

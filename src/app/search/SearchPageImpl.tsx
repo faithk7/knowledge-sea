@@ -1,20 +1,18 @@
-import type { Metadata } from "next";
 import { Suspense } from "react";
 import { toMeta } from "../../lib/meta";
 import { getSite } from "../../lib/site";
 import { SearchView } from "./SearchView";
 
 
-export async function SearchPageImpl() {
+export async function SearchPageImpl({ starredSlugs }: { starredSlugs?: Set<string> } = {}) {
   const { articles, taxonomy } = await getSite();
-  const index = articles.map(toMeta);
+  const index = articles.map((article) => ({ ...toMeta(article), starred: starredSlugs?.has(article.slug) }));
   const used = (key: "topics" | "tags") => new Set(index.flatMap((a) => a[key]));
   const usedTopics = used("topics");
   const usedTags = used("tags");
 
   return (
     <>
-      <h1>文章库</h1>
       <noscript>
         <p>搜索与筛选需要启用 JavaScript。你也可以从首页浏览最新文章。</p>
       </noscript>

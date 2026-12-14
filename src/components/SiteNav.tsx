@@ -2,13 +2,16 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { ExploreView } from "../app/explore/ExploreView";
 import { HeaderArticleBackButton } from "./ArticleBackButton";
+import { LibraryTools } from "./LibraryTools";
 
 const items = [
   { href: "/", label: "首页" },
+  { href: "/search/", label: "文章库" },
   { href: "/queue/", label: "队列" },
+  { href: "/explore/", label: "探索" },
 ];
 
 export function SiteHeader({ fallbackHref }: { fallbackHref: string }) {
@@ -19,8 +22,8 @@ export function SiteHeader({ fallbackHref }: { fallbackHref: string }) {
   return (
     <header className="site">
       <div className="header-brand">
-        <Link href="/" className="brand" aria-describedby="brand-tagline">KS</Link>
-        <HeaderArticleBackButton fallbackHref={fallbackHref} />
+        <Link href="/" className="brand" aria-describedby="brand-tagline"><span className="brand-mark" aria-hidden="true">K</span><span>KS</span></Link>
+        <Suspense><HeaderArticleBackButton fallbackHref={fallbackHref} /></Suspense>
       </div>
       <span className="brand-tagline" id="brand-tagline" role="tooltip">
         <span className="sr-only">{tagline}</span>
@@ -30,8 +33,15 @@ export function SiteHeader({ fallbackHref }: { fallbackHref: string }) {
           ))}
         </span>
       </span>
-      <SiteNav current={current} />
-      {process.env.NEXT_PUBLIC_LOCAL_SERVICE === "1" && <QuickCreateDialog />}
+      <div className="header-center">
+        <SiteNav current={current} />
+        <div id="article-context" />
+      </div>
+      <div className="header-actions">
+        <div id="article-tools" />
+        <LibraryTools />
+        {process.env.NEXT_PUBLIC_LOCAL_SERVICE === "1" && <QuickCreateDialog />}
+      </div>
     </header>
   );
 }
@@ -41,21 +51,29 @@ function QuickCreateDialog() {
   const [mounted, setMounted] = useState(false);
   const [notice, setNotice] = useState("");
 
+  const show = useCallback(() => {
+    const panel = dialog.current;
+    if (!panel || document.querySelector("dialog[open]")) return;
+    setNotice("");
+    setMounted(true);
+    panel.showModal();
+    panel.querySelector<HTMLTextAreaElement>('textarea[name="repos"]')?.focus();
+  }, []);
+
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey ||
           !event.metaKey || event.ctrlKey || event.key.toLowerCase() !== "n") return;
       event.preventDefault();
-      const panel = dialog.current;
-      if (!panel || event.repeat || panel.open) return;
-      setNotice("");
-      setMounted(true);
-      panel.showModal();
-      panel.querySelector<HTMLTextAreaElement>('textarea[name="repos"]')?.focus();
+      if (!event.repeat) show();
     };
     document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
-  }, []);
+    window.addEventListener("knowledge-sea:create", show);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("knowledge-sea:create", show);
+    };
+  }, [show]);
 
   useEffect(() => {
     if (!notice) return;
@@ -65,6 +83,9 @@ function QuickCreateDialog() {
 
   return (
     <>
+      <button type="button" className="create-trigger" aria-label="新建研究任务" aria-haspopup="dialog" aria-keyshortcuts="Meta+N" onClick={show}>
+        ＋<span>新建</span><kbd>⌘N</kbd>
+      </button>
       <dialog
         className="quick-create"
         ref={dialog}
@@ -98,9 +119,7 @@ function SiteNav({ current }: { current: string }) {
     <nav aria-label="主导航">
       {items.map(({ href, label }) => {
         const normalized = href.length > 1 ? href.replace(/\/+$/, "") : href;
-        const active = normalized === "/"
-          ? current === "/" || current === "/search" || current.startsWith("/articles/")
-          : current === normalized || current.startsWith(`${normalized}/`) || current === "/explore" || current.startsWith("/explore/");
+        const active = current === normalized || (normalized === "/" && current.startsWith("/articles/"));
         return (
           <Link key={href} href={href} aria-current={active ? "page" : undefined}>
             {label}

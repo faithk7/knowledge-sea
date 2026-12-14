@@ -5,7 +5,7 @@ import { ThemeToggle } from "../components/ThemeToggle";
 import { INDEXING_ENABLED } from "../lib/site";
 import "./globals.css";
 
-const themeInitScript = `try{var t=localStorage.getItem("knowledge-sea-theme"),d=document.documentElement;if(t==="light"||t==="dark"){d.dataset.theme=t;d.style.colorScheme=t}else{delete d.dataset.theme;d.style.colorScheme="light dark"}}catch(e){}`;
+const themeInitScript = `try{var t=localStorage.getItem("knowledge-sea-theme")||"dark",d=document.documentElement;if(t==="light"||t==="dark"){d.dataset.theme=t;d.style.colorScheme=t}else{delete d.dataset.theme;d.style.colorScheme="light dark"}}catch(e){}`;
 
 export const metadata: Metadata = {
   title: { default: "KS", template: "%s · KS" },

@@ -33,13 +33,13 @@ export async function ArticlePageImpl({ params, starredSlugs }: ArticleParams & 
   if (target) {
     const to = `/articles/${target}/`;
     return (
-      <>
+      <div className="empty-state">
         <meta httpEquiv="refresh" content={`0;url=${to}`} />
         <h1>页面已移动</h1>
         <p>
           这篇文章已移到 <Link href={to}>{to}</Link>。
         </p>
-      </>
+      </div>
     );
   }
 
@@ -53,12 +53,12 @@ export async function ArticlePageImpl({ params, starredSlugs }: ArticleParams & 
     <>
       <article className={article.headings.length ? "article-with-toc" : undefined} lang={article.language === "zh" ? "zh-CN" : "en"}>
         <StickyArticleTitle key={article.slug} title={article.title} />
-        <ArticleHeader article={{ ...article, starred: starredSlugs?.has(article.slug) }} labels={labels} basePath="/search/" />
+        <ArticleHeader article={article} labels={labels} basePath="/search/" />
         {article.headings.length > 0 && (
           <ArticleToc headings={article.headings} language={article.language} />
         )}
         <div className="article-reading">
-          <ArticleWorkbench slug={article.slug} html={article.html} articleTitle={article.title} />
+          <ArticleWorkbench key={article.slug} starred={starredSlugs?.has(article.slug)} redirectTo="/search/" slug={article.slug} html={article.html} articleTitle={article.title} />
         </div>
       </article>
 

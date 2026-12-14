@@ -1,5 +1,8 @@
 "use client";
 
+import { createPortal } from "react-dom";
+import { ArticleMenu, MoreActions } from "./MoreActions";
+import { StarButton } from "./StarButton";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import type { Job, Note, NoteReply } from "../lib/store/types";
@@ -20,7 +23,7 @@ import {
 
 
 function noteExcerpt(note: Note): string {
-  return note.body.replace(/\s+/g, " ").trim().slice(0, 40) || note.id;
+  return (note.body || note.quoteExact || note.id).replace(/\s+/g, " ").trim().slice(0, 40);
 }
 
 const mutationTimeoutMessage = "请求超时，请确认本地开发服务已重启并正常运行";
@@ -152,11 +155,15 @@ function noteStatusLabel(status: Note["status"]): string | null {
   return null;
 }
 
-export function ArticleWorkbench({ slug, html, articleTitle }: { slug: string; html: string; articleTitle?: string }) {
+export function ArticleWorkbench({ slug, html, articleTitle, starred, redirectTo = "/" }: {
+  slug: string; html: string; articleTitle?: string; starred?: boolean; redirectTo?: string;
+}) {
   const local = process.env.NEXT_PUBLIC_LOCAL_SERVICE === "1";
   const workbenchRef = useRef<HTMLDivElement>(null);
   const proseRef = useRef<HTMLDivElement>(null);
-  const drawerRef = useRef<HTMLElement>(null);
+  const drawerRef = useRef<HTMLDialogElement>(null);
+  const [headerTools, setHeaderTools] = useState<HTMLElement | null>(null);
+  const [rewrite, setRewrite] = useState(false);
   const toggleRef = useRef<HTMLButtonElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const bubbleRef = useRef<HTMLDivElement>(null);
@@ -191,14 +198,10 @@ export function ArticleWorkbench({ slug, html, articleTitle }: { slug: string; h
   const [pendingNoteId, setPendingNoteId] = useState<string | null>(null);
   const editTextareaRef = useRef<HTMLTextAreaElement>(null);
   const editButtonRefs = useRef(new Map<string, HTMLButtonElement>());
-  const rewriteInstructionRef = useRef<HTMLTextAreaElement>(null);
-  const quickRewriteInstructionRef = useRef<HTMLTextAreaElement>(null);
-  const stickyRewriteRef = useRef<HTMLDivElement>(null);
   const followupTextareaRef = useRef<HTMLTextAreaElement>(null);
   const followupButtonRefs = useRef(new Map<string, HTMLButtonElement>());
   const deleteButtonRefs = useRef(new Map<string, HTMLButtonElement>());
   const cancelDeleteRef = useRef<HTMLButtonElement>(null);
-  const focusRewriteInputRef = useRef(false);
   const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
   const [editingBody, setEditingBody] = useState("");
   const [editingBusyId, setEditingBusyId] = useState<string | null>(null);
@@ -206,8 +209,6 @@ export function ArticleWorkbench({ slug, html, articleTitle }: { slug: string; h
   const [confirmDeleteNoteId, setConfirmDeleteNoteId] = useState<string | null>(null);
   const [rewriteMarks, setRewriteMarks] = useState<Record<string, boolean>>({});
   const [rewriteInstruction, setRewriteInstruction] = useState("");
-  const [rewriteCollapsed, setRewriteCollapsed] = useState(false);
-  const [quickRewriteOpen, setQuickRewriteOpen] = useState(false);
   const [activeNoteId, setActiveNoteId] = useState<string | null>(null);
   const [expandedFollowupId, setExpandedFollowupId] = useState<string | null>(null);
   const [articleRepos, setArticleRepos] = useState<string[]>([]);
@@ -302,15 +303,22 @@ export function ArticleWorkbench({ slug, html, articleTitle }: { slug: string; h
     return () => clearInterval(timer);
   }, [load, local, hasQueuedNotes]);
 
-  const openDrawer = (trigger: HTMLElement | null, target: "composer" | "panel", options: { noteId?: string } = {}) => {
+  useEffect(() => {
+    setHeaderTools(document.getElementById("article-tools"));
+    if (new URLSearchParams(window.location.search).get("export") === "1") setExportOpen(true);
+  }, []);
+
+  const openDrawer = (trigger: HTMLElement | null, target: "composer" | "panel", options: { noteId?: string; rewrite?: boolean } = {}) => {
     openTriggerRef.current = trigger ?? toggleRef.current;
     setActiveNoteId(options.noteId ?? null);
-    setQuickRewriteOpen(false);
+    setRewrite(Boolean(options.rewrite));
     setOpen(true);
     setFocusTarget(target);
   };
 
   const closeDrawer = (restoreFocus = true) => {
+    drawerRef.current?.close();
+    setConfirmDeleteNoteId(null);
     restoreFocusRef.current = restoreFocus;
     setFocusTarget(null);
     setOpen(false);
@@ -355,21 +363,13 @@ export function ArticleWorkbench({ slug, html, articleTitle }: { slug: string; h
 
   useEffect(() => {
     if (!open || !focusTarget) return;
+    drawerRef.current?.showModal();
     const frame = requestAnimationFrame(() => {
       (focusTarget === "composer" ? composerRef.current : drawerRef.current)?.focus();
       setFocusTarget(null);
     });
     return () => cancelAnimationFrame(frame);
   }, [focusTarget, open]);
-
-  useEffect(() => {
-    if (!open || rewriteCollapsed || !focusRewriteInputRef.current) return;
-    const frame = requestAnimationFrame(() => {
-      rewriteInstructionRef.current?.focus();
-      focusRewriteInputRef.current = false;
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [open, rewriteCollapsed]);
 
   useEffect(() => {
     if (!open || !activeNoteId) return;
@@ -977,59 +977,22 @@ export function ArticleWorkbench({ slug, html, articleTitle }: { slug: string; h
       return;
     }
     const reduced = typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    closeDrawer(false);
     if (typeof target.scrollIntoView === "function") target.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "center" });
     if (!target.hasAttribute("tabindex")) target.setAttribute("tabindex", "-1");
     target.focus({ preventScroll: true });
     setStatus("已定位到锚定段落");
   };
 
-  const focusRewritePanel = () => {
-    setRewriteCollapsed(false);
-    focusRewriteInputRef.current = true;
-    setQuickRewriteOpen(false);
-    if (!open) {
-      openDrawer(toggleRef.current, "panel");
-      return;
-    }
-    requestAnimationFrame(() => {
-      rewriteInstructionRef.current?.focus();
-      focusRewriteInputRef.current = false;
-    });
-  };
-
-  const onStickyRewriteTrigger = () => {
-    if (open) focusRewritePanel();
-    else setQuickRewriteOpen((current) => !current);
-  };
-
-  useEffect(() => {
-    if (!quickRewriteOpen) return;
-    const onPointerDown = (event: PointerEvent) => {
-      if (event.target instanceof Node && stickyRewriteRef.current?.contains(event.target)) return;
-      setQuickRewriteOpen(false);
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented) return;
-      event.preventDefault();
-      setQuickRewriteOpen(false);
-    };
-    document.addEventListener("pointerdown", onPointerDown);
-    document.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.removeEventListener("pointerdown", onPointerDown);
-      document.removeEventListener("keydown", onKeyDown);
-    };
-  }, [quickRewriteOpen]);
-
   const rewriteJobAttention = rewriteJobActive || rewriteJob?.status === "done";
   const rewriteJobTerminal = rewriteJob?.status === "done" || rewriteJob?.status === "failed" || rewriteJob?.status === "cancelled";
-  const stickyRewriteLabel = rewriteJobActive
+  const rewriteLabel = rewriteJobActive
     ? "改写中…"
     : rewriteJob?.status === "done"
       ? "改写完成 · 刷新"
       : rewriteJobTerminal
         ? "重新提交改写"
-        : "改写";
+        : "改写本文";
   const rewriteSubmitLabel = rewriteJobTerminal ? "重新提交改写" : "提交改写任务";
   const bubbleQuote = bubble ? (bubble.anchor.text ?? bubble.anchor.quoteExact ?? "") : "";
   const composerLabel = bubble?.composerKind === "question" ? "AI 提问" : "写笔记";
@@ -1043,6 +1006,26 @@ export function ArticleWorkbench({ slug, html, articleTitle }: { slug: string; h
 
   return (
     <div className="workbench" ref={workbenchRef}>
+      {local && headerTools && createPortal(<>
+        <button type="button" title="打开笔记与问答" onClick={(e) => openDrawer(e.currentTarget, "panel")}>笔记 {notes.length}</button>
+        <button type="button" title="导出或发布本文" onClick={() => setExportOpen(true)}>发布</button>
+      </>, headerTools)}
+      {local && (
+        <div className="article-actions">
+          <StarButton slug={slug} initial={starred} />
+          <button type="button" className="drawer-toggle secondary" ref={toggleRef} onClick={() => openDrawer(toggleRef.current, "composer")} aria-expanded={open} aria-controls="note-drawer">
+            笔记与问答 <span className="count-pill">{notes.length}</span>
+          </button>
+          <button type="button" className="rewrite-trigger" aria-expanded={open && rewrite} aria-controls="note-drawer"
+            onClick={(e) => openDrawer(e.currentTarget, "panel", { rewrite: true })}>
+            {rewriteJobActive && <span className="rewrite-dot active" aria-hidden="true" />}
+            {rewriteLabel}
+            {markedNotes.length > 0 && <span className="rewrite-count-pill">{markedNotes.length}</span>}
+          </button>
+          <button type="button" className="secondary" aria-label="导出或发布本文" onClick={() => setExportOpen(true)}>导出 / 发布</button>
+          <ArticleMenu slug={slug} title={articleTitle ?? slug} redirectTo={redirectTo} />
+        </div>
+      )}
       <div className="prose" ref={proseRef} dangerouslySetInnerHTML={{ __html: html }} />
       <p className="sr-only" role="status" aria-live="polite" aria-atomic="true">{status}</p>
       {bubble && (
@@ -1120,43 +1103,68 @@ export function ArticleWorkbench({ slug, html, articleTitle }: { slug: string; h
           {bubble.mode === "toolbar" && bubbleError && <p className="error bubble-error" role="alert">{bubbleError}</p>}
         </div>
       )}
-      {local && (
-        <div className="sticky-rewrite-bar" ref={stickyRewriteRef}>
-          <button
-            type="button"
-            className="sticky-rewrite-trigger"
-            aria-expanded={quickRewriteOpen}
-            aria-controls="quick-rewrite-popover"
-            onClick={onStickyRewriteTrigger}
-          >
-            {rewriteJobActive && <span className="rewrite-dot active" aria-hidden="true" />}
-            <span>{stickyRewriteLabel}</span>
-            {markedNotes.length > 0 && <span className="rewrite-count-pill" aria-label={`已纳入 ${markedNotes.length} 条笔记`}>{markedNotes.length}</span>}
-          </button>
-          <button
-            type="button"
-            className="sticky-rewrite-trigger"
-            aria-label="导出或发布本文"
-            onClick={() => setExportOpen(true)}
-          >
-            <span>导出 / 发布</span>
-          </button>
-          {quickRewriteOpen && !open && (
-            <div className="quick-rewrite-popover" id="quick-rewrite-popover" role="dialog" aria-label="快速改写">
-              {rewriteJob?.status === "done" && (
-                <div className="rewrite-status done" role="status">
-                  <span>改写完成</span>
-                  <button type="button" className="secondary" onClick={() => window.location.reload()}>刷新文章</button>
+      {local && open && (
+        <dialog className="note-drawer" id="note-drawer" ref={drawerRef} aria-labelledby="note-drawer-title"
+          onCancel={(event) => { event.preventDefault(); closeDrawer(); }}>
+          <header className="note-drawer-header">
+            <div className="drawer-title-row">
+              <div className="sheet-title"><h2 id="note-drawer-title">笔记与改写</h2><small>{articleTitle}</small></div>
+              <div className="drawer-tabs" role="group" aria-label="工作台视图">
+                <button type="button" className="drawer-tab" aria-pressed={!rewrite} aria-controls="notes-panel" onClick={() => setRewrite(false)}>笔记与问答 {notes.length}</button>
+                <button type="button" className="drawer-tab" aria-pressed={rewrite} aria-controls="rewrite-panel" onClick={() => setRewrite(true)}>改写本文 {markedNotes.length}</button>
+              </div>
+              <button type="button" className="close-drawer" aria-label="关闭面板" onClick={() => closeDrawer()}>
+                <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true"><path d="m4.5 4.5 7 7m0-7-7 7" /></svg>
+                <span className="sr-only">关闭面板</span>
+              </button>
+            </div>
+          </header>
+
+          <section hidden={!rewrite} className="rewrite-top-region" id="rewrite-panel" aria-labelledby="rewrite-panel-title">
+            <div className="rewrite-panel-header">
+              <div className="rewrite-title-group">
+                <h3 id="rewrite-panel-title">改写本文</h3>
+                {rewriteJobAttention && <span className={`rewrite-inline-status ${rewriteJobActive ? "active" : "done"}`}><span className={`rewrite-dot ${rewriteJobActive ? "active" : "done"}`} aria-hidden="true" />{rewriteJobActive ? "改写中" : "已完成"}</span>}
+                <span className="rewrite-count">已纳入 {markedNotes.length} / {notes.length} 条</span>
+              </div>
+            </div>
+            <div className="rewrite-panel-body" id="rewrite-panel-body">
+              {rewriteJob && (
+                <div className={`rewrite-status ${rewriteJob.status}`} role="status" aria-live="polite">
+                  {rewriteJobActive && <span>正在改写本文…</span>}
+                  {rewriteJob.status === "done" && (
+                    <>
+                      <span>改写完成</span>
+                      <button type="button" className="secondary" onClick={() => window.location.reload()}>刷新文章</button>
+                    </>
+                  )}
+                  {rewriteJob.status === "failed" && <span>改写失败{rewriteJob.error ? `：${rewriteJob.error}` : ""}</span>}
+                  {rewriteJob.status === "cancelled" && <span>改写任务已取消</span>}
+                  <a href="/queue/">查看队列</a>
                 </div>
               )}
-              <div className="quick-rewrite-head">
-                <strong>快速改写</strong>
-                <span>已选 {markedNotes.length} / {notes.length} 条笔记</span>
+
+              <div className="actions rewrite-selection-actions" role="group" aria-label="批量选择纳入改写的笔记">
+                <button type="button" className="linklike" onClick={() => markAll(true)}>全选</button>
+                <button type="button" className="linklike" onClick={markUnresolvedOnly}>仅未解决</button>
+                <button type="button" className="linklike" onClick={() => markAll(false)}>清空</button>
               </div>
-              <label htmlFor="quick-rewrite-instruction">改写指令（可选）</label>
+
+              {notes.length > 0 && <div className="rewrite-list">
+                {notes.map(note => <label key={note.id} className="check">
+                  <input type="checkbox" checked={Boolean(rewriteMarks[note.id])}
+                    onChange={(e) => setRewriteMarks(current => ({ ...current, [note.id]: e.target.checked }))} />
+                  {noteExcerpt(note)}
+                </label>)}
+              </div>}
+              <div className="prompt-chips rewrite-presets" aria-label="常用改写指令">
+                {REWRITE_PRESETS.map((preset) => (
+                  <button key={preset} type="button" className="prompt-chip" onClick={() => appendRewritePreset(preset)}>{preset}</button>
+                ))}
+              </div>
+              <label htmlFor="rewrite-instruction">改写指令（可选）</label>
               <textarea
-                id="quick-rewrite-instruction"
-                ref={quickRewriteInstructionRef}
+                id="rewrite-instruction"
                 value={rewriteInstruction}
                 onChange={(e) => setRewriteInstruction(e.target.value)}
                 onKeyDown={(e) => {
@@ -1167,125 +1175,25 @@ export function ArticleWorkbench({ slug, html, articleTitle }: { slug: string; h
                 }}
                 rows={3}
                 placeholder="留空则按默认指引改写"
-                aria-describedby="quick-rewrite-guidance"
+                aria-describedby="rewrite-submit-hint"
               />
-              {rewriteError && <p className="error" role="alert">{rewriteError}</p>}
-              <div className="actions quick-rewrite-actions">
-                <button type="button" disabled={rewriteBusy || rewriteJobActive} aria-busy={rewriteBusy || rewriteJobActive} onClick={() => void submitRewrite()}>{rewriteBusy ? "提交中…" : rewriteJobActive ? "改写进行中…" : rewriteJobTerminal ? "重新提交改写" : "提交改写"}</button>
-                <button type="button" className="linklike" onClick={focusRewritePanel}>展开侧栏</button>
-              </div>
-              <div className="quick-rewrite-footer">
-                <p id="quick-rewrite-guidance" className="hint rewrite-guidance">{REWRITE_GUIDANCE}</p>
-                <div className="quick-rewrite-suggestions">
-                  <span className="quick-rewrite-suggestions-label">建议精修</span>
-                  <div className="prompt-chips rewrite-presets" aria-label="常用改写指令">
-                    {REWRITE_PRESETS.map((preset) => (
-                      <button
-                        key={preset}
-                        type="button"
-                        className="prompt-chip"
-                        onClick={() => {
-                          appendRewritePreset(preset);
-                          quickRewriteInstructionRef.current?.focus();
-                        }}
-                      >
-                        {preset}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              </div>
-            </div>
-          )}
-        </div>
-      )}
-      {local && (
-        <button type="button" className="drawer-toggle" ref={toggleRef} onClick={() => open ? closeDrawer(false) : openDrawer(toggleRef.current, "composer")} aria-expanded={open} aria-controls="note-drawer">
-          {open ? "收起笔记" : `笔记 / 问答（${notes.length}）`}
-        </button>
-      )}
-      {local && open && (
-        <aside className="note-drawer" id="note-drawer" ref={drawerRef} tabIndex={-1} aria-labelledby="note-drawer-title">
-          <header className="note-drawer-header">
-            <div className="drawer-title-row">
-              <h2 id="note-drawer-title">笔记与改写</h2>
-              <button type="button" className="close-drawer" aria-label="关闭面板" onClick={() => closeDrawer()}>
-                <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true"><path d="m4.5 4.5 7 7m0-7-7 7" /></svg>
-                <span className="sr-only">关闭面板</span>
-              </button>
-            </div>
-          </header>
-
-          <section className="rewrite-top-region" id="rewrite-panel" aria-labelledby="rewrite-panel-title">
-            <div className="rewrite-panel-header">
-              <div className="rewrite-title-group">
-                <h3 id="rewrite-panel-title">改写本文</h3>
-                {rewriteJobAttention && <span className={`rewrite-inline-status ${rewriteJobActive ? "active" : "done"}`}><span className={`rewrite-dot ${rewriteJobActive ? "active" : "done"}`} aria-hidden="true" />{rewriteJobActive ? "改写中" : "已完成"}</span>}
-                <span className="rewrite-count">已纳入 {markedNotes.length} / {notes.length} 条</span>
-              </div>
-              <button type="button" className="linklike rewrite-collapse" aria-expanded={!rewriteCollapsed} aria-controls="rewrite-panel-body" onClick={() => setRewriteCollapsed((current) => !current)}>{rewriteCollapsed ? "展开" : "收起"}</button>
-            </div>
-            {!rewriteCollapsed && (
-              <div className="rewrite-panel-body" id="rewrite-panel-body">
-                {rewriteJob && (
-                  <div className={`rewrite-status ${rewriteJob.status}`} role="status" aria-live="polite">
-                    {rewriteJobActive && <span>正在改写本文…</span>}
-                    {rewriteJob.status === "done" && (
-                      <>
-                        <span>改写完成</span>
-                        <button type="button" className="secondary" onClick={() => window.location.reload()}>刷新文章</button>
-                      </>
-                    )}
-                    {rewriteJob.status === "failed" && <span>改写失败{rewriteJob.error ? `：${rewriteJob.error}` : ""}</span>}
-                    {rewriteJob.status === "cancelled" && <span>改写任务已取消</span>}
-                    <a href="/queue/">查看队列</a>
-                  </div>
+              <div className="rewrite-options">
+                <label className="check"><input type="checkbox" checked={markNotesResolved} onChange={(e) => setMarkNotesResolved(e.target.checked)} />改写后标为已解决</label>
+                {articleRepos.length > 0 && (
+                  <label className="check"><input type="checkbox" checked={useDeepWiki} onChange={(e) => setUseDeepWiki(e.target.checked)} />结合仓库源码核对 (DeepWiki)</label>
                 )}
-
-                <div className="actions rewrite-selection-actions" role="group" aria-label="批量选择纳入改写的笔记">
-                  <button type="button" className="linklike" onClick={() => markAll(true)}>全选</button>
-                  <button type="button" className="linklike" onClick={markUnresolvedOnly}>仅未解决</button>
-                  <button type="button" className="linklike" onClick={() => markAll(false)}>清空</button>
-                </div>
-
-                <div className="prompt-chips rewrite-presets" aria-label="常用改写指令">
-                  {REWRITE_PRESETS.map((preset) => (
-                    <button key={preset} type="button" className="prompt-chip" onClick={() => appendRewritePreset(preset)}>{preset}</button>
-                  ))}
-                </div>
-                <label htmlFor="rewrite-instruction">改写指令（可选）</label>
-                <textarea
-                  id="rewrite-instruction"
-                  ref={rewriteInstructionRef}
-                  value={rewriteInstruction}
-                  onChange={(e) => setRewriteInstruction(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
-                      e.preventDefault();
-                      void submitRewrite();
-                    }
-                  }}
-                  rows={3}
-                  placeholder="留空则按默认指引改写"
-                  aria-describedby="rewrite-submit-hint"
-                />
-                <div className="rewrite-options">
-                  <label className="check"><input type="checkbox" checked={markNotesResolved} onChange={(e) => setMarkNotesResolved(e.target.checked)} />改写后标为已解决</label>
-                  {articleRepos.length > 0 && (
-                    <label className="check"><input type="checkbox" checked={useDeepWiki} onChange={(e) => setUseDeepWiki(e.target.checked)} />结合仓库源码核对 (DeepWiki)</label>
-                  )}
-                </div>
-                {rewriteError && <p className="error" role="alert">{rewriteError}</p>}
-                <div className="actions rewrite-submit-row">
-                  <button type="button" disabled={rewriteBusy || rewriteJobActive} aria-busy={rewriteBusy || rewriteJobActive} onClick={() => void submitRewrite()}>{rewriteBusy ? "提交中…" : rewriteJobActive ? "改写进行中…" : rewriteSubmitLabel}</button>
-                  <small id="rewrite-submit-hint" className="hint">Ctrl/Cmd + Enter</small>
-                </div>
-                <p className="hint rewrite-guidance">{REWRITE_GUIDANCE}</p>
               </div>
-            )}
+              {rewriteError && <p className="error" role="alert">{rewriteError}</p>}
+              <p className="hint rewrite-guidance">{REWRITE_GUIDANCE}</p>
+              <div className="actions rewrite-submit-row">
+                <button type="button" disabled={rewriteBusy || rewriteJobActive} aria-busy={rewriteBusy || rewriteJobActive} onClick={() => void submitRewrite()}>{rewriteBusy ? "提交中…" : rewriteJobActive ? "改写进行中…" : rewriteSubmitLabel}</button>
+                <small id="rewrite-submit-hint" className="hint">Ctrl/Cmd + Enter</small>
+              </div>
+            </div>
           </section>
 
-          <div className="notes-section" id="notes-panel" aria-label="笔记与划线">
+          <div hidden={rewrite} className="notes-section" id="notes-panel" aria-label="笔记与划线">
+            <NotesPanel notes={notes} anchors={noteAnchors} composer={
               <section className="quick-add" aria-label="新建笔记">
                 <div className="composer-mode-row">
                   <div className="segmented-control" role="radiogroup" aria-label="类型">
@@ -1356,8 +1264,8 @@ export function ArticleWorkbench({ slug, html, articleTitle }: { slug: string; h
                 {error && !editingNoteId && <p className="error" role="alert">{error}</p>}
               </section>
 
-              <NotesPanel notes={notes} anchors={noteAnchors}>
-                {(visibleNotes) => visibleNotes.length === 0 ? <p className="hint empty-notes">还没有笔记。可直接记自由笔记（支持引用 + 文本），或选中正文划线提问。</p> : visibleNotes.map((note) => {
+            }>
+                {(visibleNotes) => visibleNotes.length === 0 ? <p className="hint empty-notes">{notes.length ? "没有符合筛选条件的笔记。" : "还没有笔记。可以直接写笔记，或选中正文划线提问。"}</p> : visibleNotes.map((note) => {
                   const displayBody = noteDisplayBody(note);
                   const editing = editingNoteId === note.id;
                   const mutationBusy = noteMutationId === note.id || editingBusyId === note.id;
@@ -1433,8 +1341,6 @@ export function ArticleWorkbench({ slug, html, articleTitle }: { slug: string; h
                     ))}
                     <div className="actions note-actions">
                       {locatedIds.has(note.id) && <button type="button" className="linklike" aria-label={`定位到笔记：${noteExcerpt(note)}`} onClick={() => scrollToNote(note)}>定位</button>}
-                      {anchor?.uniqueCandidate && (detached || (anchor.block && note.blockId !== anchor.block.getAttribute("data-block-id"))) && <button type="button" className="linklike" disabled={mutationBusy} onClick={() => void reanchorNote(note)}>重新锚定</button>}
-                      {(note.snippetKind === "code" || note.quoteRaw || note.quoteExact) && <button type="button" className="linklike" disabled={pendingNoteId === note.id} aria-busy={pendingNoteId === note.id} onClick={() => void commentary(note)}>AI 中文注释</button>}
                       <button type="button" className="linklike" ref={(element) => {
                         if (element) editButtonRefs.current.set(note.id, element);
                         else editButtonRefs.current.delete(note.id);
@@ -1453,46 +1359,50 @@ export function ArticleWorkbench({ slug, html, articleTitle }: { slug: string; h
                           onClick={() => followupOpen ? closeFollowup(note.id) : setExpandedFollowupId(note.id)}
                         >追问</button>
                       )}
-                      {note.status !== "resolved" ? (
-                        <button type="button" className="linklike" disabled={mutationBusy} aria-busy={noteMutationId === note.id} aria-label={`标记已解决：${noteExcerpt(note)}`} onClick={() => void toggleResolved(note)}>标为已解决</button>
-                      ) : (
-                        <button type="button" className="linklike" disabled={mutationBusy} aria-busy={noteMutationId === note.id} aria-label={`重新打开：${noteExcerpt(note)}`} onClick={() => void toggleResolved(note)}>重开</button>
-                      )}
-                      {note.kind === "question" && <button type="button" className="linklike" aria-label={`升格为主题：${noteExcerpt(note)}`} onClick={() => void promote(note)}>升格为主题</button>}
-                      {confirmDeleteNoteId === note.id ? (
-                        <>
-                          <button type="button" className="linklike danger" disabled={mutationBusy} aria-busy={noteMutationId === note.id} aria-label={`确认删除笔记：${noteExcerpt(note)}`} onClick={() => void removeNote(note)}>{noteMutationId === note.id ? "删除中…" : "确认删除"}</button>
+                      <MoreActions label={`更多笔记操作：${noteExcerpt(note)}`} onClose={() => setConfirmDeleteNoteId(null)}>
+                        {anchor?.uniqueCandidate && (detached || (anchor.block && note.blockId !== anchor.block.getAttribute("data-block-id"))) && <button type="button" className="linklike" disabled={mutationBusy} onClick={() => void reanchorNote(note)}>重新锚定</button>}
+                        {(note.snippetKind === "code" || note.quoteRaw || note.quoteExact) && <button type="button" className="linklike" disabled={pendingNoteId === note.id} aria-busy={pendingNoteId === note.id} onClick={() => void commentary(note)}>AI 中文注释</button>}
+                        {note.status !== "resolved" ? (
+                          <button type="button" className="linklike" disabled={mutationBusy} aria-busy={noteMutationId === note.id} aria-label={`标记已解决：${noteExcerpt(note)}`} onClick={() => void toggleResolved(note)}>标为已解决</button>
+                        ) : (
+                          <button type="button" className="linklike" disabled={mutationBusy} aria-busy={noteMutationId === note.id} aria-label={`重新打开：${noteExcerpt(note)}`} onClick={() => void toggleResolved(note)}>重开</button>
+                        )}
+                        {note.kind === "question" && <button type="button" className="linklike" aria-label={`升格为主题：${noteExcerpt(note)}`} onClick={() => void promote(note)}>升格为主题</button>}
+                        {confirmDeleteNoteId === note.id ? (
+                          <>
+                            <button type="button" className="linklike danger" disabled={mutationBusy} aria-busy={noteMutationId === note.id} aria-label={`确认删除笔记：${noteExcerpt(note)}`} onClick={() => void removeNote(note)}>{noteMutationId === note.id ? "删除中…" : "确认删除"}</button>
+                            <button
+                              ref={cancelDeleteRef}
+                              type="button"
+                              className="linklike"
+                              disabled={noteMutationId === note.id}
+                              aria-label={`取消删除笔记：${noteExcerpt(note)}`}
+                              onClick={() => cancelDeleteNote(note.id)}
+                              onKeyDown={(event) => {
+                                if (event.key !== "Escape") return;
+                                event.preventDefault();
+                                event.stopPropagation();
+                                cancelDeleteNote(note.id);
+                              }}
+                            >取消</button>
+                          </>
+                        ) : (
                           <button
-                            ref={cancelDeleteRef}
-                            type="button"
-                            className="linklike"
-                            disabled={noteMutationId === note.id}
-                            aria-label={`取消删除笔记：${noteExcerpt(note)}`}
-                            onClick={() => cancelDeleteNote(note.id)}
-                            onKeyDown={(event) => {
-                              if (event.key !== "Escape") return;
-                              event.preventDefault();
-                              event.stopPropagation();
-                              cancelDeleteNote(note.id);
+                            ref={(element) => {
+                              if (element) deleteButtonRefs.current.set(note.id, element);
+                              else deleteButtonRefs.current.delete(note.id);
                             }}
-                          >取消</button>
-                        </>
-                      ) : (
-                        <button
-                          ref={(element) => {
-                            if (element) deleteButtonRefs.current.set(note.id, element);
-                            else deleteButtonRefs.current.delete(note.id);
-                          }}
-                          type="button"
-                          className="linklike danger"
-                          disabled={mutationBusy}
-                          aria-label={`删除笔记：${noteExcerpt(note)}`}
-                          onClick={() => {
-                            setError("");
-                            setConfirmDeleteNoteId(note.id);
-                          }}
-                        >删除</button>
-                      )}
+                            type="button"
+                            className="linklike danger"
+                            disabled={mutationBusy}
+                            aria-label={`删除笔记：${noteExcerpt(note)}`}
+                            onClick={() => {
+                              setError("");
+                              setConfirmDeleteNoteId(note.id);
+                            }}
+                          >删除</button>
+                        )}
+                      </MoreActions>
                     </div>
                     {note.kind === "question" && followupOpen && (
                       <div className="followup" id={`followup-${note.id}`}>
@@ -1532,7 +1442,7 @@ export function ArticleWorkbench({ slug, html, articleTitle }: { slug: string; h
               </NotesPanel>
 
           </div>
-        </aside>
+        </dialog>
       )}
       {local && (
         <ExportPublishDrawer
