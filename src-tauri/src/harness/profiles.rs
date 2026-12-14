@@ -16,6 +16,8 @@ pub enum BackendConfig {
         approval_policy: ApprovalPolicy,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         permission_mode: Option<String>,
+        #[serde(default)]
+        article_workspace_write: bool,
         provider: String,
         api: DshApi,
         base_url: String,
@@ -189,6 +191,8 @@ enum BackendWire {
         #[serde(default = "default_approval")]
         approval_policy: ApprovalPolicy,
         permission_mode: Option<String>,
+        #[serde(default)]
+        article_workspace_write: bool,
         provider: String,
         #[serde(default = "default_dsh_api")]
         api: DshApi,
@@ -324,6 +328,7 @@ fn convert_backend(id: &str, wire: BackendWire) -> Result<BackendConfig> {
             dsh_profile,
             approval_policy,
             permission_mode,
+            article_workspace_write,
             provider,
             api,
             base_url,
@@ -342,6 +347,7 @@ fn convert_backend(id: &str, wire: BackendWire) -> Result<BackendConfig> {
                 dsh_profile,
                 approval_policy,
                 permission_mode,
+                article_workspace_write,
                 provider,
                 api,
                 base_url,

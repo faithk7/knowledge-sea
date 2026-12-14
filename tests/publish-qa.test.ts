@@ -328,7 +328,8 @@ describe("configurable harness backends", () => {
     expect(profile.backend.type).toBe("dsh");
     expect(profile.backend.id).toBe("dsh-oneapi");
     expect(profile.model).toBe("DeepSeek-V4.1-Flash-内部");
-    expect(profile.timeoutSec).toBe(1800);
+    expect(profile.timeoutSec).toBe(3600);
+    expect(profile.contextBudgetChars).toBe(240000);
 
     if (profile.backend.type !== "dsh") throw new Error("Expected dsh backend");
     type PatchEntry = { id: string; disabled?: boolean; config?: Record<string, unknown> };
@@ -358,11 +359,18 @@ describe("configurable harness backends", () => {
         "subagent",
         "workflow-ptc",
         "tool-workflow",
+        "ptc-runtime",
+        "tool-web",
+        "web-fetch-http",
+        "web-search-deepseek",
+        "web-deepseek-api",
+        "tool-fs-search",
       ]);
       expect(entries[3]?.config).toEqual({ includeDefaultRoots: false, customSkillDirs: [join(process.cwd(), "config", "dsh-skills")] });
-      expect(entries[4]?.config).toEqual({ maxDepth: 1, maxActiveSubagents: 3 });
-      expect(entries[5]?.config).toEqual({ maxConcurrentAgents: 3, maxTotalAgents: 9 });
-      expect(entries[6]?.config).toEqual({ enableRunInBackground: false });
+      expect(entries[4]?.config).toEqual({ maxDepth: 1, maxActiveSubagents: 6 });
+      expect(entries[5]?.config).toEqual({ maxConcurrentAgents: 6, maxTotalAgents: 30 });
+      expect(entries[6]?.config).toEqual({ enableRunInBackground: false, maxResultChars: 160000 });
+      expect(entries[8]?.config).toMatchObject({ searchMaxQueries: 30, searchMaxResults: 30, fetchMaxOutputChars: 400000 });
     }
 
     const kuProfile = getProfile("ku-publish-default");
@@ -508,6 +516,7 @@ describe("configurable harness backends", () => {
     queue.retryJob(job.id);
     queue.claimNext("worker");
     expect((await run()).outputText).toBe("---\nslug: test\n---\n\n## 已完成\n\n保留\n\n## 中断\n\n完整\n\n## 参考来源\n\n- 资料");
+    expect(JSON.stringify(onLog.mock.calls)).toContain("续写（4/12）");
     expect(JSON.stringify(onLog.mock.calls)).not.toContain("伪标题");
     expect(queue.completeJob(job.id, "worker", {})).toBe(true);
     expect(db.prepare("SELECT * FROM article_drafts").all()).toHaveLength(0);
@@ -519,8 +528,10 @@ describe("configurable harness backends", () => {
     if (profile.backend.type !== "dsh") throw new Error("Expected dsh backend");
     const binary = join(root, "truncated.cjs");
     writeFileSync(binary, `#!/usr/bin/env node
+const mode = process.argv[process.argv.indexOf("--permission-mode") + 1];
+require("node:assert/strict").equal(mode, process.cwd() === require("node:fs").realpathSync(__dirname) ? "read-only" : "workspace-write");
 const resumed = process.argv.includes("--session-id");
-const completed = resumed && require("node:fs").existsSync("finish");
+const completed = resumed && require("node:fs").existsSync(require("node:path").join(__dirname, "finish"));
 const text = completed ? "## 标题\\n\\n~~~ts\\n## 参考来源\\n- 示例" : "## 标题\\n\\n截断";
 console.log(JSON.stringify({ type: "final", sessionId: "session-test", text,
   reason: { kind: completed ? "completed" : "max-tokens" } }));

@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -8,6 +8,7 @@ import remarkParse from "remark-parse";
 import { unified } from "unified";
 import type { ArticleDraft } from "../store/queue";
 import { stringify as stringifyYaml } from "yaml";
+import articleTools from "../../../config/dsh-article-tools.json" with { type: "json" };
 import { augmentedPath, detectLocalUuapUsername } from "../export/server";
 import { callMcpTool, repoNameFromUrl } from "./mcp";
 import type { HarnessAdapter, HarnessBackend, HarnessCitation, HarnessRequest, HarnessResult } from "./types";
@@ -151,9 +152,7 @@ export function buildDshPatchYaml(
         id: "skill-filesystem",
         config: { includeDefaultRoots: false, customSkillDirs: [join(process.cwd(), "config", "dsh-skills")] },
       },
-      { id: "subagent", config: { maxDepth: 1, maxActiveSubagents: 3 } },
-      { id: "workflow-ptc", config: { maxConcurrentAgents: 3, maxTotalAgents: 9 } },
-      { id: "tool-workflow", config: { enableRunInBackground: false } },
+      ...articleTools,
     );
   } else if (jobType === "publish_baidu_ku") {
     entries.push(
@@ -360,7 +359,10 @@ async function runDshBackend(
   const patchFile = join(tmpdir(), `ks-dsh-patch-${req.jobId}-${randomUUID()}.yml`);
   const args = ["--profile", backend.dshProfile, "--patch", patchFile];
   if (backend.patchPath) args.push("--patch", backend.patchPath);
-  if (backend.permissionMode) args.push("--permission-mode", backend.permissionMode);
+  const article = isArticle(req.jobType);
+  const writable = article && backend.articleWorkspaceWrite;
+  const mode = writable ? "workspace-write" : backend.permissionMode;
+  if (mode) args.push("--permission-mode", mode);
   args.push("--approval-policy", backend.approvalPolicy, "--json");
 
   const progressHint = req.jobType === "publish_baidu_ku"
@@ -368,6 +370,7 @@ async function runDshBackend(
     : "需要调用研究工具时，可以先用一行以「研究进度：」开头的说明，概述正在核对的内容或已确认的事实。";
   const finalHint = req.jobType === "publish_baidu_ku"
     ? "请严格仅输出最终约定 JSON 对象，不要附加过程性寒暄或解释。"
+    : writable ? "可在本次任务的临时工作目录中保存检索材料和草稿。最终请直接输出完整 Markdown 正文，不要只返回文件路径。"
     : "请直接输出最终结果正文，不要附加过程性寒暄或解释。";
   const combinedPrompt = [
     req.systemPrompt.trim(),
@@ -379,8 +382,9 @@ async function runDshBackend(
   ].join("\n\n");
 
   req.onLog("info", `调用 DeepSeek Harness (${backend.binary} --profile ${backend.dshProfile}, provider=${backend.provider}, model=${req.profile.model})`);
+  const scratch = writable ? mkdtempSync(join(tmpdir(), "ks-dsh-")) : undefined;
   try {
-    const article = isArticle(req.jobType);
+    const maxContinuations = 12;
     const store = article ? req.draftStore : undefined;
     const fingerprint = createHash("sha256").update([backend.id, req.profile.model, req.jobType, req.userPrompt].join("\0")).digest("hex");
     let draft: ArticleDraft | undefined = store?.queue.articleDraft(req.jobId, fingerprint);
@@ -396,7 +400,7 @@ async function runDshBackend(
       writeFileSync(patchFile, buildDshPatchYaml(backend, req.profile.model, req.profile.thinking, req.jobType, maxTokens), "utf8");
       const parser = new DshEventParser();
       const { stderr, code } = await spawnWithAbort(backend.binary, [...args, ...(session ? ["--session-id", session] : []), "-"], {
-        cwd: req.workingDir ?? process.cwd(),
+        cwd: scratch ?? req.workingDir ?? process.cwd(),
         signal: req.signal,
         stdinText: prompt,
         env: req.jobType === "publish_baidu_ku"
@@ -449,12 +453,13 @@ async function runDshBackend(
       }
       draft = { sessionId: parser.sessionId, markdown: outputText, maxTokens };
       if (store) store.queue.saveArticleDraft(req.jobId, store.owner, fingerprint, draft);
-      if (++continuations > 3) {
-        throw Object.assign(new Error("DSH：续写 3 次后仍达到输出 token 上限，未发布"), { retryable: false });
+      if (++continuations > maxContinuations) {
+        throw Object.assign(new Error(`DSH：续写 ${maxContinuations} 次后仍达到输出 token 上限，未发布`), { retryable: false });
       }
-      req.onLog("warn", `DSH：达到输出 token 上限，正在续写（${continuations}/3）`);
+      req.onLog("warn", `DSH：达到输出 token 上限，正在续写（${continuations}/${maxContinuations}）`);
     }
   } finally {
+    if (scratch) rmSync(scratch, { recursive: true, force: true });
     rmSync(patchFile, { force: true });
   }
 }

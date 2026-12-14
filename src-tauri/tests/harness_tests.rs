@@ -175,13 +175,17 @@ fn dsh_patch_yaml_matches_generate_rewrite_and_answer_modes() {
             .find(|e| e.get("id") == Some(&json!("subagent")))
             .expect("subagent entry");
         assert_eq!(subagent["config"]["maxDepth"], json!(1));
-        assert_eq!(subagent["config"]["maxActiveSubagents"], json!(3));
+        assert_eq!(subagent["config"]["maxActiveSubagents"], json!(6));
         let workflow_ptc = entries
             .iter()
             .find(|e| e.get("id") == Some(&json!("workflow-ptc")))
             .expect("workflow-ptc entry");
-        assert_eq!(workflow_ptc["config"]["maxConcurrentAgents"], json!(3));
-        assert_eq!(workflow_ptc["config"]["maxTotalAgents"], json!(9));
+        assert_eq!(workflow_ptc["config"]["maxConcurrentAgents"], json!(6));
+        assert_eq!(workflow_ptc["config"]["maxTotalAgents"], json!(30));
+        let web = entries.iter().find(|e| e["id"] == "tool-web").unwrap();
+        assert_eq!(web["config"]["searchMaxQueries"], json!(30));
+        assert_eq!(web["config"]["searchMaxResults"], json!(30));
+        assert_eq!(web["config"]["fetchMaxOutputChars"], json!(400000));
         let workflow = entries
             .iter()
             .find(|e| e.get("id") == Some(&json!("tool-workflow")))
@@ -245,11 +249,12 @@ fn profile_serializes_camel_case_for_api_consumers() {
     )
     .expect("profile");
     let json = serde_json::to_value(&profile).expect("serialize");
-    assert_eq!(json["timeoutSec"], json!(1800));
-    assert_eq!(json["contextBudgetChars"], json!(60000));
+    assert_eq!(json["timeoutSec"], json!(3600));
+    assert_eq!(json["contextBudgetChars"], json!(240000));
     assert_eq!(json["backend"]["type"], json!("dsh"));
     assert_eq!(json["backend"]["dshProfile"], json!("headless"));
     assert_eq!(json["backend"]["approvalPolicy"], json!("never"));
+    assert_eq!(json["backend"]["articleWorkspaceWrite"], json!(true));
     assert_eq!(json["backend"]["permissionMode"], json!("read-only"));
     assert_eq!(json["backend"]["useDshCredentials"], json!(true));
     assert_eq!(json["tools"]["webSearch"]["enabled"], json!(true));

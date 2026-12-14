@@ -373,9 +373,9 @@ fn dsh_patch(
     entries.push(json!({"id":"llm-pi-ai","config":{"providers":providers}}));
     if matches!(job_type, Some("generate_article" | "rewrite_article")) {
         entries.push(json!({"id":"skill-filesystem","config":{"includeDefaultRoots":false,"customSkillDirs":[workspace_root.join("config/dsh-skills").to_string_lossy()]}}));
-        entries.push(json!({"id":"subagent","config":{"maxDepth":1,"maxActiveSubagents":3}}));
-        entries.push(json!({"id":"workflow-ptc","config":{"maxConcurrentAgents":3,"maxTotalAgents":9}}));
-        entries.push(json!({"id":"tool-workflow","config":{"enableRunInBackground":false}}));
+        entries.extend(serde_json::from_str::<Vec<Value>>(include_str!(
+            "../../../config/dsh-article-tools.json"
+        ))?);
     } else if job_type == Some("publish_baidu_ku") {
         entries.push(json!({"id":"skill-filesystem","config":{"includeDefaultRoots":false,"customSkillDirs":[workspace_root.join("config/dsh-skills").to_string_lossy()]}}));
         entries.push(json!({"id":"tool-workflow","disabled":true}));
@@ -659,6 +659,18 @@ async fn run_dsh_backend(
         req.job_type.as_str(),
         "generate_article" | "rewrite_article"
     );
+    let scratch = if article
+        && matches!(
+            backend,
+            BackendConfig::Dsh {
+                article_workspace_write: true,
+                ..
+            }
+        ) {
+        Some(tempfile::Builder::new().prefix("ks-dsh-").tempdir()?)
+    } else {
+        None
+    };
     let fingerprint = format!(
         "{:x}",
         Sha256::digest(
@@ -678,6 +690,7 @@ async fn run_dsh_backend(
     let mut max_tokens = draft
         .as_ref()
         .map_or(output_limit(Some(&req.job_type)), |d| d.max_tokens);
+    const MAX_CONTINUATIONS: u32 = 12;
     let mut continuations = 0;
     if draft.is_some() {
         req.log("info", "DSH：已恢复上次中断的文章草稿");
@@ -695,7 +708,11 @@ async fn run_dsh_backend(
     if let Some(path) = patch_path {
         args.extend(["--patch".into(), path.into()]);
     }
-    if let Some(mode) = permission_mode {
+    let mode = scratch
+        .as_ref()
+        .map(|_| "workspace-write")
+        .or(permission_mode);
+    if let Some(mode) = mode {
         args.extend(["--permission-mode".into(), mode.into()]);
     }
     args.extend(["--approval-policy".into(), approval, "--json".into()]);
@@ -706,6 +723,8 @@ async fn run_dsh_backend(
     };
     let final_hint = if req.job_type == "publish_baidu_ku" {
         "请严格仅输出最终约定 JSON 对象，不要附加过程性寒暄或解释。"
+    } else if scratch.is_some() {
+        "可在本次任务的临时工作目录中保存检索材料和草稿。最终请直接输出完整 Markdown 正文，不要只返回文件路径。"
     } else {
         "请直接输出最终结果正文，不要附加过程性寒暄或解释。"
     };
@@ -758,7 +777,11 @@ async fn run_dsh_backend(
         });
         let result = spawn_with_abort(
             command,
-            req.working_dir.as_deref().or(Some(&root)),
+            scratch
+                .as_ref()
+                .map(|dir| dir.path())
+                .or(req.working_dir.as_deref())
+                .or(Some(&root)),
             &prompt,
             &req.cancellation,
             Some(callback),
@@ -864,14 +887,14 @@ async fn run_dsh_backend(
         }
         draft = Some(next);
         continuations += 1;
-        if continuations > 3 {
-            return Err(HarnessError::permanent(
-                "DSH：续写 3 次后仍达到输出 token 上限，未发布",
-            ));
+        if continuations > MAX_CONTINUATIONS {
+            return Err(HarnessError::permanent(format!(
+                "DSH：续写 {MAX_CONTINUATIONS} 次后仍达到输出 token 上限，未发布"
+            )));
         }
         req.log(
             "warn",
-            &format!("DSH：达到输出 token 上限，正在续写（{continuations}/3）"),
+            &format!("DSH：达到输出 token 上限，正在续写（{continuations}/{MAX_CONTINUATIONS}）"),
         );
     }
 }

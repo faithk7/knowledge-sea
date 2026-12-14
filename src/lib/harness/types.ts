@@ -6,6 +6,7 @@ export type HarnessBackend =
       dshProfile: string;
       approvalPolicy: "ask" | "never";
       permissionMode?: string;
+      articleWorkspaceWrite?: boolean;
       provider: string;
       api: "anthropic-messages" | "openai-completions";
       baseUrl: string;

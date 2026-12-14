@@ -1,0 +1,14 @@
+[
+  { "id": "subagent", "config": { "maxDepth": 1, "maxActiveSubagents": 6 } },
+  { "id": "workflow-ptc", "config": { "maxConcurrentAgents": 6, "maxTotalAgents": 30 } },
+  { "id": "tool-workflow", "config": { "enableRunInBackground": false, "maxResultChars": 160000 } },
+  { "id": "ptc-runtime", "config": { "timeoutMs": 900000, "maxTimeoutMs": 1800000 } },
+  { "id": "tool-web", "config": {
+    "searchMaxQueries": 30, "searchMaxResults": 30, "searchSummaryMaxChars": 2000,
+    "searchTimeoutMs": 180000, "fetchTimeoutMs": 120000, "fetchMaxOutputChars": 400000
+  } },
+  { "id": "web-fetch-http", "config": { "timeoutMs": 120000, "maxBodyChars": 400000, "maxResponseBytes": 16000000 } },
+  { "id": "web-search-deepseek", "config": { "maxUses": 20, "maxTokens": 16384 } },
+  { "id": "web-deepseek-api", "config": { "count": 30 } },
+  { "id": "tool-fs-search", "config": { "globMaxResults": 1000, "grepMaxMatches": 2000, "timeoutMs": 120000 } }
+]
