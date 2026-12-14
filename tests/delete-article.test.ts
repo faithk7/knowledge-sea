@@ -102,13 +102,13 @@ afterEach(async () => {
 });
 
 describe("worker concurrency", () => {
-  it("createWorkerLoop defaults to 10 concurrent jobs", async () => {
+  it("createWorkerLoop defaults to 5 concurrent jobs", async () => {
     vi.stubEnv("KNOWLEDGE_SEA_WORKER_CONCURRENCY", "");
     const getDbSpy = vi.spyOn(database, "getDb").mockReturnValue(db);
     try {
       const worker = createWorkerLoop();
       try {
-        expect(worker.concurrency).toBe(10);
+        expect(worker.concurrency).toBe(5);
       } finally {
         await worker.stop();
       }

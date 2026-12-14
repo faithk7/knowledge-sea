@@ -330,7 +330,7 @@ impl WorkerHandle {
     }
 }
 
-pub const DEFAULT_WORKER_CONCURRENCY: usize = 10;
+pub const DEFAULT_WORKER_CONCURRENCY: usize = 5;
 
 pub fn configured_concurrency() -> usize {
     std::env::var("KNOWLEDGE_SEA_WORKER_CONCURRENCY")

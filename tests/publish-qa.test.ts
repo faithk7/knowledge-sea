@@ -334,6 +334,8 @@ describe("configurable harness backends", () => {
     if (profile.backend.type !== "dsh") throw new Error("Expected dsh backend");
     type PatchEntry = { id: string; disabled?: boolean; config?: Record<string, unknown> };
     const answerPatch = parseYaml(buildDshPatchYaml(profile.backend, profile.model, true, "answer_question")) as PatchEntry[];
+    const retryPath = ["config", "providers", profile.backend.provider, "retryPolicy"];
+    expect(answerPatch[2]).not.toHaveProperty(retryPath);
     expect(answerPatch.map((e) => e.id)).toEqual([
       "credentials",
       "agent-default-model",
@@ -366,9 +368,15 @@ describe("configurable harness backends", () => {
         "web-deepseek-api",
         "tool-fs-search",
       ]);
+      expect(entries[2]).toHaveProperty(retryPath, expect.objectContaining({
+        mode: "normal", maxRetries: 3,
+        retryableCodes: expect.arrayContaining(["RATE_LIMIT", "MALFORMED_RESPONSE"]),
+        backoff: expect.objectContaining({ initialDelayMs: 15000, maxDelayMs: 90000 }),
+      }));
+      expect(entries.find((e) => e.id === "tool-fs-search")?.config).toMatchObject({ sampleOverCapGlobResults: false });
       expect(entries[3]?.config).toEqual({ includeDefaultRoots: false, customSkillDirs: [join(process.cwd(), "config", "dsh-skills")] });
-      expect(entries[4]?.config).toEqual({ maxDepth: 1, maxActiveSubagents: 6 });
-      expect(entries[5]?.config).toEqual({ maxConcurrentAgents: 6, maxTotalAgents: 30 });
+      expect(entries[4]?.config).toEqual({ maxDepth: 1, maxActiveSubagents: 3 });
+      expect(entries[5]?.config).toEqual({ maxConcurrentAgents: 3, maxTotalAgents: 30 });
       expect(entries[6]?.config).toEqual({ enableRunInBackground: false, maxResultChars: 160000 });
       expect(entries[8]?.config).toMatchObject({ searchMaxQueries: 30, searchMaxResults: 30, fetchMaxOutputChars: 400000 });
     }

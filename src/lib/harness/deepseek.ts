@@ -8,6 +8,7 @@ import remarkParse from "remark-parse";
 import { unified } from "unified";
 import type { ArticleDraft } from "../store/queue";
 import { stringify as stringifyYaml } from "yaml";
+import articleRetry from "../../../config/dsh-article-retry.json" with { type: "json" };
 import articleTools from "../../../config/dsh-article-tools.json" with { type: "json" };
 import { augmentedPath, detectLocalUuapUsername } from "../export/server";
 import { callMcpTool, repoNameFromUrl } from "./mcp";
@@ -130,6 +131,7 @@ export function buildDshPatchYaml(
             apiKeyEnv: backend.apiKeyEnv,
             api: backend.api,
             baseURL: backend.baseUrl,
+            ...(isArticle(jobType) ? { retryPolicy: articleRetry } : {}),
             ...(reasoning !== "off" ? { reasoning } : {}),
             models: [
               {

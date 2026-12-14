@@ -309,10 +309,10 @@ fn prepare_mermaid_accepts_safe_diagrams_and_rejects_active_content() {
 }
 
 #[test]
-fn worker_default_concurrency_is_ten() {
+fn worker_default_concurrency_is_five() {
     assert_eq!(
         knowledge_sea_lib::worker::runner::DEFAULT_WORKER_CONCURRENCY,
-        10
+        5
     );
 }
 

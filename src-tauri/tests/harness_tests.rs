@@ -158,9 +158,16 @@ fn dsh_patch_yaml_matches_generate_rewrite_and_answer_modes() {
             .expect("provider")
             .clone();
         assert_eq!(
-            llm["config"]["providers"][provider]["reasoning"],
+            llm["config"]["providers"][&provider]["reasoning"],
             json!("max")
         );
+        let retry = &llm["config"]["providers"][provider]["retryPolicy"];
+        assert_eq!(retry["maxRetries"], json!(3));
+        let codes = retry["retryableCodes"].as_array().unwrap();
+        assert!(codes.contains(&json!("RATE_LIMIT")));
+        assert!(codes.contains(&json!("MALFORMED_RESPONSE")));
+        let search = entries.iter().find(|e| e["id"] == "tool-fs-search").unwrap();
+        assert_eq!(search["config"]["sampleOverCapGlobResults"], json!(false));
         let skill = entries
             .iter()
             .find(|e| e.get("id") == Some(&json!("skill-filesystem")))
@@ -175,12 +182,12 @@ fn dsh_patch_yaml_matches_generate_rewrite_and_answer_modes() {
             .find(|e| e.get("id") == Some(&json!("subagent")))
             .expect("subagent entry");
         assert_eq!(subagent["config"]["maxDepth"], json!(1));
-        assert_eq!(subagent["config"]["maxActiveSubagents"], json!(6));
+        assert_eq!(subagent["config"]["maxActiveSubagents"], json!(3));
         let workflow_ptc = entries
             .iter()
             .find(|e| e.get("id") == Some(&json!("workflow-ptc")))
             .expect("workflow-ptc entry");
-        assert_eq!(workflow_ptc["config"]["maxConcurrentAgents"], json!(6));
+        assert_eq!(workflow_ptc["config"]["maxConcurrentAgents"], json!(3));
         assert_eq!(workflow_ptc["config"]["maxTotalAgents"], json!(30));
         let web = entries.iter().find(|e| e["id"] == "tool-web").unwrap();
         assert_eq!(web["config"]["searchMaxQueries"], json!(30));

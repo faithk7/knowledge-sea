@@ -367,11 +367,16 @@ fn dsh_patch(
     if reasoning_text != "off" {
         provider_config["reasoning"] = json!(reasoning_text);
     }
+    let article = matches!(job_type, Some("generate_article" | "rewrite_article"));
+    if article {
+        provider_config["retryPolicy"] =
+            serde_json::from_str(include_str!("../../../config/dsh-article-retry.json"))?;
+    }
     entries.push(json!({"id":"agent-default-model","config":{"provider":provider,"model":model}}));
     let mut providers = serde_json::Map::new();
     providers.insert(provider.clone(), provider_config);
     entries.push(json!({"id":"llm-pi-ai","config":{"providers":providers}}));
-    if matches!(job_type, Some("generate_article" | "rewrite_article")) {
+    if article {
         entries.push(json!({"id":"skill-filesystem","config":{"includeDefaultRoots":false,"customSkillDirs":[workspace_root.join("config/dsh-skills").to_string_lossy()]}}));
         entries.extend(serde_json::from_str::<Vec<Value>>(include_str!(
             "../../../config/dsh-article-tools.json"
