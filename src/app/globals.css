@@ -762,7 +762,6 @@ article > header .chips { margin-top: .85rem; }
 }
 .article-toc a:hover, .article-toc a:focus-visible { color: var(--accent-strong); background: var(--accent-soft); text-decoration: none; }
 .article-toc a:active, .article-toc a[aria-current="location"] { color: var(--accent-strong); background: color-mix(in srgb, var(--accent-soft) 72%, var(--surface)); }
-.article-toc a[aria-current="location"] { box-shadow: inset 2px 0 var(--accent); }
 .prose [id^="section-"] { scroll-margin-top: 0; }
 
 @media (min-width: 62rem) {
