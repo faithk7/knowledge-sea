@@ -37,18 +37,13 @@ function mutationFetch(input: RequestInfo | URL, init: RequestInit = {}) {
   return fetch(input, { ...init, signal: AbortSignal.timeout(15000) });
 }
 
-function highlightCommentary(note: Note): string {
+function noteDisplayBody(note: Note): string {
   const body = note.body.trim();
   const quote = note.quoteExact?.trim() ?? "";
-  const withoutMarker = body.startsWith("划线：") ? body.slice("划线：".length).trim() : body;
-  if (body.startsWith("划线：") && quote.startsWith(withoutMarker)) return "";
-  if (quote && withoutMarker.startsWith(quote)) return withoutMarker.slice(quote.length).trim();
-  return quote === withoutMarker ? "" : withoutMarker;
-}
-
-function noteDisplayBody(note: Note): string {
-  const commentary = highlightCommentary(note);
-  return commentary || (note.quoteExact ? "" : note.body);
+  if (!quote || !body.startsWith("划线：")) return body === quote ? "" : body;
+  const excerpt = body.slice("划线：".length).trim();
+  if (quote.startsWith(excerpt)) return "";
+  return excerpt.startsWith(quote) ? excerpt.slice(quote.length).trim() : body;
 }
 
 type SelectionState = {
@@ -318,6 +313,7 @@ export function ArticleWorkbench({ slug, html, articleTitle, starred, redirectTo
 
   const closeDrawer = (restoreFocus = true) => {
     drawerRef.current?.close();
+    if (editingNoteId && !editingBody) finishEdit(editingNoteId, false);
     setConfirmDeleteNoteId(null);
     restoreFocusRef.current = restoreFocus;
     setFocusTarget(null);
@@ -378,7 +374,8 @@ export function ArticleWorkbench({ slug, html, articleTitle, starred, redirectTo
       if (!card) return;
       const reduced = typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
       if (typeof card.scrollIntoView === "function") card.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "center" });
-      card.focus({ preventScroll: true });
+      const target = card.querySelector<HTMLTextAreaElement>(".note-editor textarea") ?? card;
+      target.focus({ preventScroll: true });
     });
     return () => cancelAnimationFrame(frame);
   }, [activeNoteId, notes, open]);
@@ -813,7 +810,12 @@ export function ArticleWorkbench({ slug, html, articleTitle, starred, redirectTo
       if (anchor.state !== "anchored" || !anchor.block) continue;
       const block = anchor.block;
       found.add(note.id);
-      const highlighted = note.quoteExact ? highlightNoteInBlock(block, note, (trigger) => openDrawer(trigger, "panel", { noteId: trigger.dataset.noteId ?? note.id })) : false;
+      const highlighted = note.quoteExact && highlightNoteInBlock(block, note, (trigger) => {
+        openDrawer(trigger, "panel", { noteId: note.id });
+        if (note.kind === "note" && !noteDisplayBody(note)) {
+          setEditingNoteId((current) => current ?? note.id);
+        }
+      });
       if (!highlighted && note.kind === "question") {
         const marker = document.createElement("button");
         marker.type = "button";
@@ -1267,6 +1269,8 @@ export function ArticleWorkbench({ slug, html, articleTitle, starred, redirectTo
             }>
                 {(visibleNotes) => visibleNotes.length === 0 ? <p className="hint empty-notes">{notes.length ? "没有符合筛选条件的笔记。" : "还没有笔记。可以直接写笔记，或选中正文划线提问。"}</p> : visibleNotes.map((note) => {
                   const displayBody = noteDisplayBody(note);
+                  const adding = note.kind === "note" && !!note.quoteExact && !displayBody;
+                  const editLabel = adding ? "添加笔记" : note.kind === "question" ? "编辑问题" : "编辑笔记";
                   const editing = editingNoteId === note.id;
                   const mutationBusy = noteMutationId === note.id || editingBusyId === note.id;
                   const statusLabel = noteStatusLabel(note.status);
@@ -1298,7 +1302,7 @@ export function ArticleWorkbench({ slug, html, articleTitle, starred, redirectTo
                     )}
                     {editing ? (
                       <div className="note-editor" aria-busy={editingBusyId === note.id}>
-                        <label className="sr-only" htmlFor={`edit-note-${note.id}`}>编辑{note.kind === "question" ? "问题" : "笔记"}</label>
+                        <label className="sr-only" htmlFor={`edit-note-${note.id}`}>{editLabel}</label>
                         <textarea
                           id={`edit-note-${note.id}`}
                           ref={editTextareaRef}
@@ -1315,7 +1319,7 @@ export function ArticleWorkbench({ slug, html, articleTitle, starred, redirectTo
                             }
                           }}
                           rows={5}
-                          placeholder={note.quoteExact ? "在保留上方摘录的同时补充你的评论…" : "编辑笔记或问题…"}
+                          placeholder={adding ? "为这段划线添加笔记…" : note.quoteExact ? "在保留上方摘录的同时补充你的评论…" : "编辑笔记或问题…"}
                           aria-describedby={`edit-note-hint-${note.id}`}
                           disabled={editingBusyId === note.id}
                         />
@@ -1341,10 +1345,10 @@ export function ArticleWorkbench({ slug, html, articleTitle, starred, redirectTo
                     ))}
                     <div className="actions note-actions">
                       {locatedIds.has(note.id) && <button type="button" className="linklike" aria-label={`定位到笔记：${noteExcerpt(note)}`} onClick={() => scrollToNote(note)}>定位</button>}
-                      <button type="button" className="linklike" ref={(element) => {
+                      {!editing && <button type="button" className="linklike" ref={(element) => {
                         if (element) editButtonRefs.current.set(note.id, element);
                         else editButtonRefs.current.delete(note.id);
-                      }} disabled={mutationBusy} aria-label={`编辑笔记：${noteExcerpt(note)}`} onClick={() => startEdit(note)}>编辑</button>
+                      }} disabled={mutationBusy} aria-label={`${editLabel}：${noteExcerpt(note)}`} onClick={() => startEdit(note)}>{adding ? editLabel : "编辑"}</button>}
                       {note.kind === "question" && (
                         <button
                           type="button"

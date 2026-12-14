@@ -265,6 +265,8 @@ describe("desktop pages", () => {
     }));
     const container = await render(<App />);
     expect(container.querySelector(".brand")?.getAttribute("aria-describedby")).toBe("brand-tagline");
+    expect(container.querySelector("#brand-tagline")?.classList.contains("sr-only")).toBe(true);
+    expect(container.querySelector('[role="tooltip"]')).toBeNull();
     expect(container.querySelector(".tag-toggle")?.getAttribute("aria-expanded") === "true").toBe(false);
     expect(container.querySelectorAll(".card .chips a")).toHaveLength(1);
     expect(container.querySelector('input[name="topic"]')).toBeNull();

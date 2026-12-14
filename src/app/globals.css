@@ -319,34 +319,6 @@ header.site {
   text-decoration: none;
 }
 
-.brand-tagline {
-  position: absolute;
-  top: 100%;
-  left: 20px;
-  justify-self: start;
-  visibility: hidden;
-  max-width: 100%;
-  padding: .32rem .58rem;
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  font-size: .8125rem;
-  line-height: 1.3;
-  overflow-wrap: anywhere;
-  pointer-events: none;
-}
-.header-brand:has(.brand:is(:hover, :focus-visible)) + .brand-tagline { visibility: visible; }
-@media (prefers-reduced-motion: no-preference) {
-  .header-brand:has(.brand:is(:hover, :focus-visible)) + .brand-tagline [aria-hidden] span {
-    animation: brand-letter 38ms steps(1) backwards;
-  }
-  @keyframes brand-letter {
-    0% { opacity: 0; }
-    1% { opacity: 1; box-shadow: 1px 0 var(--accent); }
-    100% { opacity: 1; }
-  }
-}
-
 .header-actions {
   display: flex;
   align-items: center;

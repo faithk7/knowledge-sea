@@ -311,7 +311,7 @@ describe("inline note highlights", () => {
   });
 
   it("opens the notes tab from mouse and keyboard activation and targets the matching card", async () => {
-    const note = noteFixture({});
+    const note = noteFixture({ body: "已有笔记" });
     const { container } = await renderWorkbenchWithNotes([note], '<p data-block-id="b">这里有 关键短语 需要理解。</p>');
     const mark = container.querySelector<HTMLElement>("mark.note-highlight")!;
     await act(async () => {
@@ -741,16 +741,18 @@ describe("inline note editing and rewrite controls", () => {
     runAfter: "", leaseOwner: null, leaseExpiresAt: null, cancelRequested: false, error: null, createdAt: "", startedAt: null, finishedAt: null,
   };
 
-  async function renderWorkbenchWithNote() {
+  async function renderWorkbenchWithNote(fromHighlight = false) {
     vi.stubEnv("NEXT_PUBLIC_LOCAL_SERVICE", "1");
+    let savedNote = { ...note, blockId: "b" };
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       const method = init?.method ?? "GET";
       if (url.includes("/api/notes/n1/") && method === "PATCH") {
-        return { ok: true, json: async () => ({ note: { ...note, ...JSON.parse(String(init?.body)) } }) };
+        savedNote = { ...savedNote, ...JSON.parse(String(init?.body)) };
+        return { ok: true, json: async () => ({ note: savedNote }) };
       }
       if (url.includes(`/api/articles/article/notes/`)) {
-        return { ok: true, json: async () => ({ notes: [note], replies: [], repos: ["https://github.com/org/repo"] }) };
+        return { ok: true, json: async () => ({ notes: [savedNote], replies: [], repos: ["https://github.com/org/repo"] }) };
       }
       if (url.includes(`/api/articles/article/rewrite/`) && method === "POST") {
         return { ok: true, status: 202, json: async () => ({ job, deduplicated: false }) };
@@ -765,13 +767,13 @@ describe("inline note editing and rewrite controls", () => {
     document.body.appendChild(container);
     const root = createRoot(container);
     await act(async () => {
-      root.render(<ArticleWorkbench slug="article" html="<p data-block-id=&quot;b&quot;>正文第一段。</p>" />);
+      root.render(<ArticleWorkbench slug="article" html={'<p data-block-id="b">正文第一段。<strong>高亮原文</strong></p>'} />);
       await flush();
     });
     mounted.push({ root, container });
     await act(async () => {
-      container.querySelector<HTMLButtonElement>(".drawer-toggle")?.click();
-      await flush();
+      container.querySelector<HTMLElement>(fromHighlight ? "mark.note-highlight" : ".drawer-toggle")!.click();
+      await nextFrame();
     });
     return { container, fetchMock };
   }
@@ -790,7 +792,8 @@ describe("inline note editing and rewrite controls", () => {
     expect(noteCard.querySelector("blockquote")?.textContent).toContain("高亮原文");
     expect(noteCard.querySelector("p")?.textContent ?? "").not.toContain("划线：");
 
-    const editButton = noteCard.querySelector<HTMLButtonElement>('button[aria-label^="编辑笔记"]')!;
+    const editButton = noteCard.querySelector<HTMLButtonElement>('button[aria-label^="添加笔记"]')!;
+    expect(editButton.textContent).toBe("添加笔记");
     await act(async () => {
       editButton.click();
       await nextFrame();
@@ -810,23 +813,33 @@ describe("inline note editing and rewrite controls", () => {
     });
     expect(noteCard.querySelector(".note-editor textarea")).toBeNull();
     expect(container.querySelector("#note-drawer")).not.toBeNull();
-    expect(document.activeElement).toBe(noteCard.querySelector('button[aria-label^="编辑笔记"]'));
+    expect(document.activeElement).toBe(noteCard.querySelector('button[aria-label^="添加笔记"]'));
   });
 
-  it("saves inline edits with the note PATCH mutation control", async () => {
-    const { container, fetchMock } = await renderWorkbenchWithNote();
-    const noteCard = container.querySelector("article.note")!;
-    await act(async () => {
-      noteCard.querySelector<HTMLButtonElement>('button[aria-label^="编辑笔记"]')?.click();
-      await nextFrame();
-    });
-    const textarea = noteCard.querySelector<HTMLTextAreaElement>(".note-editor textarea")!;
+  it("opens a blank editor from a highlight and adds text without duplicating the note", async () => {
+    const { container, fetchMock } = await renderWorkbenchWithNote(true);
+    const textarea = container.querySelector<HTMLTextAreaElement>(".note-editor textarea")!;
+    expect(document.activeElement).toBe(textarea);
+    expect(textarea.value).toBe("");
+    const body = "高亮原文中需要先解释不变量";
     const valueSetter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
     await act(async () => {
-      valueSetter.call(textarea, "补充：这里需要先解释不变量");
+      valueSetter.call(textarea, body);
       textarea.dispatchEvent(new Event("input", { bubbles: true }));
       await flush();
     });
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>(".close-drawer")!.click();
+      await nextFrame();
+    });
+    await act(async () => {
+      container.querySelector("mark.note-highlight")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      await nextFrame();
+    });
+    const noteCard = container.querySelector("article.note")!;
+    const draft = noteCard.querySelector<HTMLTextAreaElement>(".note-editor textarea")!;
+    expect(document.activeElement).toBe(draft);
+    expect(draft.value).toBe(body);
     const save = [...noteCard.querySelectorAll<HTMLButtonElement>(".note-editor button")].find((button) => button.textContent === "保存")!;
     expect(save.getAttribute("aria-busy")).toBe("false");
     expect(save.disabled).toBe(false);
@@ -836,7 +849,12 @@ describe("inline note editing and rewrite controls", () => {
     });
     const patch = fetchMock.mock.calls.find(([url, init]) => String(url).includes("/api/notes/n1/") && init?.method === "PATCH");
     expect(patch).toBeDefined();
-    expect(JSON.parse(String(patch?.[1]?.body))).toEqual({ body: "补充：这里需要先解释不变量" });
+    expect(JSON.parse(String(patch?.[1]?.body))).toEqual({ body });
+    expect(fetchMock.mock.calls.some(([, init]) => init?.method === "POST")).toBe(false);
+    expect(container.querySelector('mark[data-note-id="n1"]')?.textContent).toBe("高亮原文");
+    expect(noteCard.querySelector("blockquote")?.textContent).toBe("高亮原文");
+    expect(noteCard.querySelector("p")?.textContent).toBe(body);
+    expect(noteCard.querySelector('button[aria-label^="编辑笔记"]')).not.toBeNull();
     expect(container.querySelector(".workbench > p[role=\"status\"]")?.textContent).toBe("笔记已更新");
   });
 

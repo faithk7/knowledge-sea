@@ -25,14 +25,7 @@ export function SiteHeader({ fallbackHref }: { fallbackHref: string }) {
         <Link href="/" className="brand" aria-describedby="brand-tagline"><span className="brand-mark" aria-hidden="true">K</span><span>KS</span></Link>
         <Suspense><HeaderArticleBackButton fallbackHref={fallbackHref} /></Suspense>
       </div>
-      <span className="brand-tagline" id="brand-tagline" role="tooltip">
-        <span className="sr-only">{tagline}</span>
-        <span aria-hidden="true">
-          {Array.from(tagline, (letter, i) => (
-            <span key={i} style={{ animationDelay: `${65 + i * 38}ms` }}>{letter}</span>
-          ))}
-        </span>
-      </span>
+      <span id="brand-tagline" className="sr-only">{tagline}</span>
       <div className="header-center">
         <SiteNav current={current} />
         <div id="article-context" />
