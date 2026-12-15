@@ -10,8 +10,10 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 
 ## Local KS desktop app
 
-After fixing a bug or adding a feature, run the relevant tests and automatically rebuild the macOS app with `pnpm tauri:build` before finishing.
+After fixing a bug or adding a feature, run the relevant tests and rebuild the macOS app with `pnpm tauri:build` before finishing. Use the same build command before reinstalling KS from the current checkout.
 
 Install `src-tauri/target/release/bundle/macos/KS.app` at `/Applications/KS.app` on this Mac. For a local build with only a linker signature, ad hoc sign the bundle with `codesign --force --sign - --options runtime --timestamp=none`. Verify the bundle with `codesign --verify --strict` before and after installation. Preserve the workspace, database, and settings. If verification fails, keep the working installation and report the failure.
 
-If KS is running, restart it only when there are no active jobs or unsaved drafts. Otherwise leave the session open and mention that the new build takes effect on the next launch.
+Before replacing the installed bundle, check whether KS is running. If it is running and you can confirm there are no active jobs or unsaved drafts, quit it normally and wait for the old process to exit. After installation, open `/Applications/KS.app` by its full path. Confirm that the running process loaded the new installed executable by comparing the executable's inode in `lsof` with the inode reported by `stat`, then check the expected change in the app window. The bundle path can stay the same while the old process is still running.
+
+If there are active jobs or unsaved drafts, or you cannot verify either condition, leave the session open. Report that the new bundle is installed and the current session is still on the previous build. The update takes effect on the next launch.
