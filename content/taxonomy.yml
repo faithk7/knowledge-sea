@@ -78,3 +78,5 @@ tags:
     label: Embeddings Similarity
   - id: chat
     label: Chat
+  - id: chat-application
+    label: Chat Application

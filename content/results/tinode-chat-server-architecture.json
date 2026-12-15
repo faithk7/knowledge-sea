@@ -1,0 +1,11 @@
+{
+  "topicId": "a781562d-fe81-4d9b-946a-d1ed216a84f0",
+  "topicCreatedAt": "2026-12-14T23:28:34.825Z",
+  "slug": "tinode-chat-server-architecture",
+  "jobId": "cd9601af-f8cb-4843-a742-10c2d5edeee2",
+  "profileId": "deep-research-default",
+  "createdAt": "2026-12-14T23:28:34.825Z",
+  "startedAt": "2026-12-14T23:28:34.826Z",
+  "finishedAt": "2026-12-15T00:16:46.125Z",
+  "title": "Tinode 服务端架构导读：单写者 Topic、顺序提交与集群代理"
+}
