@@ -1,0 +1,11 @@
+{
+  "topicId": "74b697a4-3dd2-4189-abf9-2e58819d4977",
+  "topicCreatedAt": "2026-12-14T23:28:12.338Z",
+  "slug": "zulip-realtime-architecture-source-tour",
+  "jobId": "44d34dc3-de26-4f83-b05a-057ef517c19b",
+  "profileId": "deep-research-default",
+  "createdAt": "2026-12-14T23:28:12.338Z",
+  "startedAt": "2026-12-14T23:28:12.339Z",
+  "finishedAt": "2026-12-15T00:20:12.557Z",
+  "title": "Zulip 架构源码导读：从一条消息到长轮询事件队列"
+}

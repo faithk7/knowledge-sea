@@ -80,3 +80,5 @@ tags:
     label: Chat
   - id: chat-application
     label: Chat Application
+  - id: apache
+    label: Apache
