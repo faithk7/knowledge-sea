@@ -41,7 +41,7 @@ profiles:
   deep-research-default:
     adapter: deepseek-harness
     backend: dsh-oneapi
-    model: DeepSeek-V4.1-Flash-内部
+    model: DeepSeek-V4.1-Flash-1214
     timeout_sec: 3600
     thinking: true
     tools:
@@ -62,7 +62,7 @@ profiles:
   repo-qa-default:
     adapter: deepseek-harness
     backend: dsh-oneapi
-    model: DeepSeek-V4.1-Flash-内部
+    model: DeepSeek-V4.1-Flash-1214
     timeout_sec: 120
     thinking: false
     tools:
@@ -83,7 +83,7 @@ profiles:
   ku-publish-default:
     adapter: deepseek-harness
     backend: dsh-oneapi-publish
-    model: DeepSeek-V4.1-Flash-内部
+    model: DeepSeek-V4.1-Flash-1214
     timeout_sec: 600
     thinking: true
     tools:

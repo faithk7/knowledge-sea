@@ -327,7 +327,7 @@ describe("configurable harness backends", () => {
     const profile = getProfile("deep-research-default");
     expect(profile.backend.type).toBe("dsh");
     expect(profile.backend.id).toBe("dsh-oneapi");
-    expect(profile.model).toBe("DeepSeek-V4.1-Flash-内部");
+    expect(profile.model).toBe("DeepSeek-V4.1-Flash-1214");
     expect(profile.timeoutSec).toBe(3600);
     expect(profile.contextBudgetChars).toBe(240000);
 
@@ -385,6 +385,7 @@ describe("configurable harness backends", () => {
     expect(kuProfile.backend.type).toBe("dsh");
     if (kuProfile.backend.type !== "dsh") throw new Error("Expected dsh backend");
     expect(kuProfile.backend.id).toBe("dsh-oneapi-publish");
+    expect(kuProfile.model).toBe(profile.model);
     expect(kuProfile.backend.permissionMode).toBe("danger-full-access");
     const kuPatch = parseYaml(buildDshPatchYaml(kuProfile.backend, kuProfile.model, true, "publish_baidu_ku")) as PatchEntry[];
     expect(kuPatch.map((e) => e.id)).toEqual([
@@ -638,7 +639,7 @@ process.stdin.on("end", () => {
     });
     expect(res.outputText).toBe("oneapi-ok");
     expect(sentUrl).toBe("https://oneapi-comate.baidu-int.com/v1/chat/completions");
-    expect(sentBody.model).toBe("DeepSeek-V4.1-Flash-内部");
+    expect(sentBody.model).toBe("DeepSeek-V4.1-Flash-1214");
     expect(sentBody.thinking).toBeUndefined();
     expect(sentBody.tools).toBeUndefined();
   });
