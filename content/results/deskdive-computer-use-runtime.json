@@ -1,0 +1,11 @@
+{
+  "topicId": "7073e10c-9137-434d-a4a7-fd1e219ec0a1",
+  "topicCreatedAt": "2026-12-16T08:53:03.438Z",
+  "slug": "deskdive-computer-use-runtime",
+  "jobId": "68847a4a-1795-4bc4-b1b8-54fa64288a9e",
+  "profileId": "deep-research-default",
+  "createdAt": "2026-12-16T08:53:03.439Z",
+  "startedAt": "2026-12-16T08:53:03.440Z",
+  "finishedAt": "2026-12-16T09:03:14.746Z",
+  "title": "DeskDive：把模型规划与毫秒级桌面执行拆开的 Rust 桌面 Agent"
+}
