@@ -165,7 +165,7 @@ function checkUrl(url: string, isImage: boolean, ctx: RenderContext): UrlCheck {
   return "asset";
 }
 
-function isMechanismDiagram(code: Code): boolean {
+export function isMechanismDiagram(code: Code): boolean {
   if (code.lang === "mermaid") {
     return Boolean(mermaidTitle(code.value) && prepareMermaid(code.value) && code.value.trim().split("\n").slice(1).some((line) => {
       const content = line.trim();

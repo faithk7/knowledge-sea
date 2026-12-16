@@ -392,7 +392,7 @@ fn dsh_patch(
         entries.push(json!({"id":"tool-workflow","disabled":true}));
         entries.push(json!({"id":"tool-subagent","disabled":true}));
         entries.push(json!({"id":"tool-subagent-fork","disabled":true}));
-    } else if job_type == Some("answer_question") {
+    } else if matches!(job_type, Some("answer_question" | "repair_diagrams")) {
         entries.push(json!({"id":"tool-workflow","disabled":true}));
         entries.push(json!({"id":"tool-subagent","disabled":true}));
         entries.push(json!({"id":"tool-subagent-fork","disabled":true}));
@@ -940,10 +940,10 @@ async fn run_http_backend(
     };
     let native = backend_type == "deepseek-api";
     let mut tools = Vec::new();
-    if native && req.profile.tools.web_search.enabled {
+    if native && req.job_type != "repair_diagrams" && req.profile.tools.web_search.enabled {
         tools.push(json!({"type":"deepseek_web_search"}));
     }
-    if native && req.profile.tools.read_url.enabled {
+    if native && req.job_type != "repair_diagrams" && req.profile.tools.read_url.enabled {
         tools.push(json!({"type":"deepseek_read_url"}));
     }
     req.log(

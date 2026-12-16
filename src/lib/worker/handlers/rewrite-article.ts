@@ -10,6 +10,8 @@ import { getHarnessAdapter } from "../../harness/registry";
 import { buildRewriteContext } from "../../rewrite/context";
 import { ArticleStore } from "../../store/articles";
 import { loadForJob, publishStagedArticle, withContentPublishLock } from "../../store/publish";
+import { illustrateParagraphs } from "../paragraph-diagrams";
+import type { HarnessRequest } from "../../harness/types";
 import type { JobHandler } from "../types";
 import { registerNewTaxonomyTags, resolveTagsWithTiers, resolveTaxonomyTerms, taxonomyCorpus, type TaxonomyTerm } from "./generate-article";
 
@@ -104,7 +106,7 @@ export const rewriteArticleHandler: JobHandler<z.infer<typeof payloadSchema>, { 
       includeReplies: payload.includeReplies,
     });
     if (githubTopics.length > 0) context += `\n\nGitHub 仓库 Topics：${githubTopics.join(", ")}`;
-    const result = await adapter.run({
+    const request: HarnessRequest = {
       jobId: ctx.job.id,
       jobType: ctx.job.type,
       profile: ctx.profile,
@@ -116,10 +118,15 @@ export const rewriteArticleHandler: JobHandler<z.infer<typeof payloadSchema>, { 
       draftStore: { queue: ctx.queue, owner: ctx.job.leaseOwner ?? "" },
       signal: ctx.signal,
       onLog: ctx.log,
-    });
+    };
+    const result = await adapter.run(request);
     if (ctx.signal.aborted) throw new Error("任务已取消或超时");
     const normalized = normalizeRewriteMarkdownDetailed(result.outputText, article, ctx.profile.id, taxonomy, result.citations ?? [], githubTopics);
-    writeFileSync(join(staging, "index.md"), normalized.markdown);
+    const whole = (!payload.instruction && !notes.length) || /^(图解化密集段落)$|(?:全文|整篇|全篇)(?:改写|重写|补图)|(?:改写|重写)(?:全文|整篇|全篇)|(?:whole|entire|full) article/i.test(payload.instruction);
+    const previous = whole ? undefined : article.markdown;
+    const markdown = await illustrateParagraphs(adapter, request, normalized.markdown, previous);
+    ctx.signal.throwIfAborted();
+    writeFileSync(join(staging, "index.md"), markdown);
     let resolvedCount = 0;
     let clearedCount = 0;
     const published = await withContentPublishLock(async () => {

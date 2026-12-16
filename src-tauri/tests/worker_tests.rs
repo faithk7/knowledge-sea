@@ -453,6 +453,60 @@ fn rewrite_honors_deepwiki_opt_out_from_queue() {
 }
 
 #[tokio::test]
+async fn rewrite_inserts_only_valid_diagrams_and_preserves_original_on_failure() {
+    for valid in [true, false] {
+        let root = setup_workspace();
+        let old = "旧章节的内容。".repeat(26);
+        common::write_article(root.path(), "existing", &old);
+        let file = root.path().join("content/articles/existing/index.md");
+        let before = std::fs::read_to_string(&file).unwrap();
+        let (_, state, queue) = stores();
+        let (job, _) = queue.enqueue_job(
+            "rewrite_article", &json!({"slug":"existing","instruction":"只补充写入机制"}),
+            "deep-research-default", None, None, None, None,
+        ).unwrap();
+        let repairs = Arc::new(Mutex::new(0));
+        let calls = repairs.clone();
+        let adapter = FakeAdapter::new(Duration::ZERO, move |req| {
+            let mut result = rewrite_output();
+            if req.job_type == "repair_diagrams" {
+                *calls.lock().unwrap() += 1;
+                assert!(req.draft_store.is_none() && req.repos.is_empty());
+                let gaps: Vec<serde_json::Value> = serde_json::from_str(&req.user_prompt).unwrap();
+                assert_eq!(gaps.len(), 1);
+                assert_eq!(gaps[0]["text"], "先校验版本再提交修改。");
+                result.output_text = json!([{
+                    "line": gaps[0]["line"], "kind":"activity", "title":"如何提交修改",
+                    "nodes":["校验版本","提交修改"], "edges":[[0, if valid {1} else {9}, "通过"]]
+                }]).to_string();
+            } else {
+                assert!(req.system_prompt.contains("先图后文"));
+                result.output_text = result.output_text.replace(
+                    "改写后的正文吸收了笔记结论。",
+                    &format!("{old}\n\n### 机制：写入\n\n先校验版本再提交修改。"),
+                );
+            }
+            result
+        });
+        let ok = run_job(
+            root.path().into(), queue.claim_next("w", None).unwrap().unwrap(),
+            queue.clone(), state, Arc::new(adapter), "w", CancellationToken::new(),
+        ).await;
+        let after = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(ok, valid, "{:?}", queue.get_job(&job.id).unwrap());
+        if valid {
+            assert_eq!(*repairs.lock().unwrap(), 1);
+            assert!(after.contains("accTitle: 如何提交修改"));
+            assert!(after.contains("```\n\n先校验版本再提交修改。"));
+        } else {
+            assert_eq!(*repairs.lock().unwrap(), 2);
+            assert_eq!(after, before);
+            assert_eq!(queue.get_job(&job.id).unwrap().unwrap().status, JobStatus::Failed);
+        }
+    }
+}
+
+#[tokio::test]
 async fn rewrite_article_preserves_identity_updates_time_backs_up_and_resolves_notes() {
     let root = setup_workspace();
     common::write_file(

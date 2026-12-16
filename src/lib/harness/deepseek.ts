@@ -168,7 +168,7 @@ export function buildDshPatchYaml(
       { id: "tool-subagent", disabled: true },
       { id: "tool-subagent-fork", disabled: true },
     );
-  } else if (jobType === "answer_question") {
+  } else if (jobType === "answer_question" || jobType === "repair_diagrams") {
     entries.push(
       { id: "tool-workflow", disabled: true },
       { id: "tool-subagent", disabled: true },
@@ -482,7 +482,7 @@ async function runHttpBackend(
   const baseUrl = (process.env.DEEPSEEK_BASE_URL ?? backend.baseUrl).replace(/\/+$/, "");
   const endpoint = baseUrl.endsWith("/chat/completions") ? baseUrl : `${baseUrl}/chat/completions`;
   const isDeepSeekNative = backend.type === "deepseek-api";
-  const tools = isDeepSeekNative
+  const tools = isDeepSeekNative && req.jobType !== "repair_diagrams"
     ? [
         ...(req.profile.tools.webSearch.enabled ? [{ type: "deepseek_web_search" }] : []),
         ...(req.profile.tools.readUrl.enabled ? [{ type: "deepseek_read_url" }] : []),

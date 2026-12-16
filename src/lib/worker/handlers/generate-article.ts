@@ -10,6 +10,8 @@ import { ArticleStore } from "../../store/articles";
 import { loadForJob, publishStagedArticle, taxonomySummary, withContentPublishLock } from "../../store/publish";
 import { splitModelFrontmatter } from "../../content/frontmatter";
 import type { Taxonomy } from "../../content/schema";
+import { illustrateParagraphs } from "../paragraph-diagrams";
+import type { HarnessRequest } from "../../harness/types";
 import type { JobHandler } from "../types";
 
 const payloadSchema = z.object({
@@ -339,7 +341,7 @@ export const generateArticleHandler: JobHandler<z.infer<typeof payloadSchema>, {
     mkdirSync(staging, { recursive: true });
     const githubTopics = await fetchGithubRepoTopics(payload.repos, ctx.signal);
     const githubTopicLine = githubTopics.length > 0 ? `\nGitHub 仓库 Topics：${githubTopics.join(", ")}` : "";
-    const result = await adapter.run({
+    const request: HarnessRequest = {
       jobId: ctx.job.id,
       jobType: ctx.job.type,
       profile: ctx.profile,
@@ -351,10 +353,13 @@ export const generateArticleHandler: JobHandler<z.infer<typeof payloadSchema>, {
       draftStore: { queue: ctx.queue, owner: ctx.job.leaseOwner ?? "" },
       signal: ctx.signal,
       onLog: ctx.log,
-    });
+    };
+    const result = await adapter.run(request);
     if (ctx.signal.aborted) throw new Error("任务已取消或超时");
     const normalized = normalizeGeneratedMarkdownDetailed(result.outputText, payload, ctx.profile.id, taxonomy, result.citations ?? [], githubTopics);
-    writeFileSync(join(staging, "index.md"), normalized.markdown);
+    const markdown = await illustrateParagraphs(adapter, request, normalized.markdown);
+    ctx.signal.throwIfAborted();
+    writeFileSync(join(staging, "index.md"), markdown);
     const published = await withContentPublishLock(async () => {
       registerNewTaxonomyTags(process.cwd(), normalized.newTerms);
       const published = await publishStagedArticle(staging);
