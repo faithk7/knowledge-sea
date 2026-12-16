@@ -1,0 +1,11 @@
+{
+  "topicId": "3ce671a7-508c-4c89-9637-376893c7ce4b",
+  "topicCreatedAt": "2026-12-16T02:18:50.402Z",
+  "slug": "signal-server-store-and-forward-architecture",
+  "jobId": "5acd08b0-9d7f-4f34-9db4-8ad40b5efc73",
+  "profileId": "deep-research-default",
+  "createdAt": "2026-12-16T02:18:50.402Z",
+  "startedAt": "2026-12-16T02:18:51.156Z",
+  "finishedAt": "2026-12-16T03:34:32.449Z",
+  "title": "Signal Server 消息投递架构：版本戳队列、设备占用与封缄发送"
+}

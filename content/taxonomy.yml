@@ -82,3 +82,5 @@ tags:
     label: Chat Application
   - id: apache
     label: Apache
+  - id: store-and-forward
+    label: Store And Forward
