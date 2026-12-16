@@ -9,6 +9,8 @@ import { unified } from "unified";
 import type { ArticleDraft } from "../store/queue";
 import { stringify as stringifyYaml } from "yaml";
 import articleRetry from "../../../config/dsh-article-retry.json" with { type: "json" };
+import defaultRetry from "../../../config/dsh-default-retry.json" with { type: "json" };
+import { providerFailure } from "./rate-limit";
 import articleTools from "../../../config/dsh-article-tools.json" with { type: "json" };
 import { augmentedPath, detectLocalUuapUsername } from "../export/server";
 import { callMcpTool, repoNameFromUrl } from "./mcp";
@@ -94,7 +96,7 @@ async function runHarnessCommand(command: string, req: HarnessRequest, input: un
     signal: req.signal,
     stdinText: JSON.stringify(input),
   });
-  if (code !== 0) throw new Error(`Harness 命令退出码 ${code}: ${stderr.slice(-1000)}`);
+  if (code !== 0) throw providerFailure(stderr) ?? new Error(`Harness 命令退出码 ${code}: ${stderr.slice(-1000)}`);
   try {
     const parsed = JSON.parse(stdout) as { outputText?: string; output_text?: string; citations?: HarnessCitation[] };
     return { outputText: parsed.outputText ?? parsed.output_text ?? stdout, citations: parsed.citations ?? [] };
@@ -131,7 +133,7 @@ export function buildDshPatchYaml(
             apiKeyEnv: backend.apiKeyEnv,
             api: backend.api,
             baseURL: backend.baseUrl,
-            ...(isArticle(jobType) ? { retryPolicy: articleRetry } : {}),
+            retryPolicy: isArticle(jobType) ? articleRetry : defaultRetry,
             ...(reasoning !== "off" ? { reasoning } : {}),
             models: [
               {
@@ -262,6 +264,7 @@ export class DshEventParser {
   sessionId = "";
   reason = "";
   diagnostic = "";
+  toolStarted = false;
 
   parseLine(line: string): Array<[DshLogLevel, string]> {
     let parsed: unknown;
@@ -278,12 +281,12 @@ export class DshEventParser {
     if ((event.type === "final" || (event.type === "status" && event.phase === "turn_end")) && isRecord(event.reason)) {
       this.reason = String(event.reason.kind ?? "");
       const error = event.reason.error;
-      if (isRecord(error) && typeof error.message === "string") this.diagnostic = error.message;
+      if (error) this.diagnostic += JSON.stringify(error);
     }
     switch (event.type) {
       case "error":
         this.reason = "error";
-        if (typeof event.message === "string") this.diagnostic = event.message;
+        this.diagnostic += line;
         break;
       case "session":
         logs.push(["info", "DSH：会话已启动"]);
@@ -292,6 +295,7 @@ export class DshEventParser {
         if (event.phase === "step_start" && Number.isSafeInteger(event.step)) logs.push(["info", `DSH：开始分析步骤 ${event.step}`]);
         break;
       case "tool_call": {
+        this.toolStarted = true;
         if (typeof event.callId !== "string" || typeof event.tool !== "string" || !/^[a-z0-9_.:-]{1,100}$/i.test(event.tool)) break;
         this.calls.set(event.callId, event.tool);
         const message = event.tool === "workflow"
@@ -421,7 +425,9 @@ async function runDshBackend(
       });
       const limited = parser.reason === "max-tokens";
       if (!limited && (code !== 0 || (parser.reason && parser.reason !== "completed"))) {
-        const diagnostic = stderr + parser.diagnostic;
+        const diagnostic = stderr + " " + parser.diagnostic;
+        const failure = providerFailure(diagnostic, { publishStarted: req.jobType === "publish_baidu_ku" && parser.toolStarted });
+        if (failure) throw failure;
         if (maxTokens === 65536 && /max[_ -]?tokens/i.test(diagnostic) && /65536|must be|maximum|too (large|high)|exceed|limit/i.test(diagnostic)) {
           req.onLog("warn", "DSH：服务拒绝输出上限 65536，改用 32768");
           maxTokens = 32768;
@@ -500,6 +506,8 @@ async function runHttpBackend(
   });
   const raw = await response.text();
   if (!response.ok) {
+    const failure = providerFailure(raw, { status: response.status, header: response.headers.get("retry-after") });
+    if (failure) throw failure;
     const error = new Error(`后端 ${backend.id} HTTP ${response.status}: ${raw.slice(0, 1000)}`) as Error & { retryable?: boolean };
     if ([400, 401, 402, 403, 404, 422].includes(response.status)) error.retryable = false;
     throw error;

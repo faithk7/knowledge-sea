@@ -125,6 +125,8 @@ function jobFixture(): Job {
     priority: 0,
     attempts: 1,
     maxAttempts: 3,
+    rateLimitRetries: 0,
+    rateLimitWaitMs: 0,
     runAfter: "2026-01-01T00:00:00.000Z",
     leaseOwner: null,
     leaseExpiresAt: null,
@@ -944,4 +946,15 @@ describe("export publish entry point", () => {
     expect(container.textContent).not.toContain("导出 / 发布");
     expect(container.querySelector('[aria-label^="导出或发布文章："]')).toBeNull();
   });
+});
+
+it("shows a cancellable provider wait with retry count and local schedule", async () => {
+  vi.stubEnv("NEXT_PUBLIC_LOCAL_SERVICE", "1");
+  const job = { ...jobFixture(), status: "queued", error: null, rateLimitRetries: 2, rateLimitWaitMs: 90000 };
+  vi.stubGlobal("fetch", vi.fn(async () => json({ jobs: [job] })));
+  const container = await render(<QueueView articleTitles={{}} />);
+  expect(container.textContent).toContain("限流重试 2 次");
+  expect(container.textContent).toContain("模型服务限流（429）");
+  expect(container.querySelector("time[datetime]")?.getAttribute("datetime")).toBe(job.runAfter);
+  expect(container.querySelector(".job-list .actions button")?.textContent).toBe("取消");
 });

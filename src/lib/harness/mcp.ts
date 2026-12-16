@@ -1,3 +1,7 @@
+import { retryAfterMs } from "./rate-limit";
+
+const cooldowns = new Map<string, number>();
+
 type JsonRpc = { jsonrpc: "2.0"; id?: number; method?: string; params?: unknown; result?: unknown; error?: { message?: string } };
 
 function sseData(text: string): string[] {
@@ -32,6 +36,8 @@ async function rpc(
   signal: AbortSignal,
   sessionId?: string,
 ): Promise<{ data: JsonRpc | null; sessionId?: string }> {
+  signal.throwIfAborted();
+  if ((cooldowns.get(url) ?? 0) > Date.now()) throw new Error("MCP 服务限流（429），暂时跳过");
   const response = await fetch(url, {
     method: "POST",
     headers: {
@@ -42,6 +48,12 @@ async function rpc(
     body: JSON.stringify(message),
     signal,
   });
+  if (response.status === 429) {
+    const delay = retryAfterMs(response.headers.get("retry-after")) ?? 30_000;
+    cooldowns.set(url, Math.max(cooldowns.get(url) ?? 0, Date.now() + delay));
+    await response.body?.cancel();
+    throw new Error("MCP 服务限流（429），暂时跳过");
+  }
   const text = await response.text();
   if (!response.ok) throw new Error(`MCP HTTP ${response.status}: ${text.slice(0, 300)}`);
   const nextSession = response.headers.get("mcp-session-id") ?? sessionId;

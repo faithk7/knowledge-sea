@@ -677,3 +677,81 @@ fn publish_targets_and_settings_round_trip_with_secret_rejection() {
         assert!(state.set_publish_settings(&json!({"nested": {key: "value"}})).is_err(), "nested {key} must be rejected");
     }
 }
+
+#[test]
+fn provider_cooldown_persists_and_respects_leases_and_cancellation() {
+    use knowledge_sea_lib::harness::RateLimit;
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join("queue.db");
+    let claim = |queue: &QueueStore| {
+        queue
+            .enqueue_job(
+                "answer_question",
+                &json!({}),
+                "p",
+                None,
+                None,
+                Some(1),
+                None,
+            )
+            .unwrap();
+        queue.claim_next("worker", None).unwrap().unwrap()
+    };
+    let queue = QueueStore::new(open_database(&file).unwrap());
+    let job = claim(&queue);
+    let limit = Some(RateLimit {
+        publish_started: false,
+        retry_after_ms: Some(90000),
+    });
+    let mut stale = job.clone();
+    stale.lease_owner = Some("other".into());
+    assert!(queue
+        .apply_provider_limit(&stale, "a", limit)
+        .unwrap()
+        .is_none());
+    assert!(queue
+        .apply_provider_limit(&job, "a", None)
+        .unwrap()
+        .is_none());
+    let waiting = queue
+        .apply_provider_limit(&job, "a", limit)
+        .unwrap()
+        .unwrap();
+    assert_eq!(waiting.status, JobStatus::Queued);
+    assert_eq!(waiting.rate_limit_wait_ms, 90000);
+    assert_eq!(waiting.rate_limit_retries, 1);
+    assert_eq!(waiting.attempts, 0);
+    assert!(waiting.lease_owner.is_none());
+    drop(queue);
+    let queue = QueueStore::new(open_database(&file).unwrap());
+    let sibling = claim(&queue);
+    assert!(queue
+        .apply_provider_limit(&sibling, "b", None)
+        .unwrap()
+        .is_none());
+    let held = queue
+        .apply_provider_limit(&sibling, "a", None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(held.run_after, waiting.run_after);
+    assert_eq!(held.rate_limit_retries, 0);
+    let cancel = claim(&queue);
+    queue.cancel_job(&cancel.id).unwrap();
+    let cancelled = queue
+        .apply_provider_limit(&cancel, "a", limit)
+        .unwrap()
+        .unwrap();
+    assert_eq!(cancelled.status, JobStatus::Cancelled);
+    let exhausted = queue
+        .apply_provider_limit(
+            &claim(&queue),
+            "b",
+            Some(RateLimit {
+                publish_started: false,
+                retry_after_ms: Some(1801000),
+            }),
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(exhausted.status, JobStatus::Failed);
+}

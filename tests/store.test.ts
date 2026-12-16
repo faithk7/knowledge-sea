@@ -148,3 +148,54 @@ describe("QueueStore", () => {
     expect(queue.activeJobIds()).toEqual(new Set([second.id]));
   });
 });
+
+describe("provider cooldowns", () => {
+  it("keeps the longest concurrent wait, refunds leases and staggers recovery by origin", () => {
+    const { queue } = stores();
+    const claim = () => {
+      queue.enqueueJob({ type: "generate_article", payload: {}, profileId: "p", maxAttempts: 1 });
+      return queue.claimNext("worker")!;
+    };
+    const first = claim();
+    const second = claim();
+    queue.saveArticleDraft(first.id, "worker", "f", { sessionId: "id", markdown: "draft", maxTokens: 32768 });
+    const waiting = queue.applyProviderLimit(first, "a", { retryAfterMs: 90_000 })!;
+    expect(waiting).toMatchObject({ attempts: 0, status: "queued", leaseOwner: null, rateLimitRetries: 1, rateLimitWaitMs: 90_000 });
+    expect(queue.articleDraft(first.id, "f")?.markdown).toBe("draft");
+    expect(queue.applyProviderLimit(second, "a", { retryAfterMs: 5_000 })?.runAfter).toBe(waiting.runAfter);
+    expect(queue.applyProviderLimit(claim(), "a")).toMatchObject({ runAfter: waiting.runAfter, rateLimitRetries: 0 });
+    expect(queue.applyProviderLimit(claim(), "b")).toBeNull();
+    expect(queue.cancelJob(first.id)?.status).toBe("cancelled");
+    expect(queue.articleDraft(first.id, "f")).toBeUndefined();
+    queue.db.exec("UPDATE provider_cooldowns SET next_ms = 0");
+    expect(queue.applyProviderLimit(claim(), "a")).toBeNull();
+    expect(queue.applyProviderLimit(claim(), "a")!.rateLimitWaitMs).toBeGreaterThan(0);
+  });
+
+  it("stops automatic replay after a publishing tool has already run", () => {
+    const { queue } = stores();
+    queue.enqueueJob({ type: "publish_baidu_ku", payload: {}, profileId: "p" });
+    const result = queue.applyProviderLimit(queue.claimNext("worker")!, "a", { retryAfterMs: 47000, publishStarted: true });
+    expect(result?.status).toBe("failed");
+    expect(result?.error).toContain("核对 Ku 文档");
+  });
+
+  it("bounds exponential waits and resets both budgets on manual retry", () => {
+    const { queue } = stores();
+    const { job } = queue.enqueueJob({ type: "x", payload: {}, profileId: "p" });
+    function retry(delay: number | null) {
+      queue.db.exec("UPDATE jobs SET run_after = ''; DELETE FROM provider_cooldowns");
+      return queue.applyProviderLimit(queue.claimNext("w")!, "origin", { retryAfterMs: delay })!;
+    }
+    const first = retry(null);
+    expect(first.rateLimitWaitMs).toBeGreaterThanOrEqual(30000);
+    expect(first.rateLimitWaitMs).toBeLessThanOrEqual(36000);
+    expect(retry(null).rateLimitWaitMs - first.rateLimitWaitMs).toBeGreaterThanOrEqual(60000);
+    queue.db.exec("UPDATE jobs SET rate_limit_retries = 5, rate_limit_wait_ms = 1200000");
+    expect(retry(null).rateLimitWaitMs).toBe(1800000);
+    expect(retry(1000).status).toBe("failed");
+    expect(queue.retryJob(job.id)).toMatchObject({ rateLimitRetries: 0, rateLimitWaitMs: 0 });
+    for (let i = 1; i <= 12; i++) expect(retry(1000).rateLimitRetries).toBe(i);
+    expect(retry(1000).status).toBe("failed");
+  });
+});

@@ -538,10 +538,8 @@ pub async fn execute(ctx: &JobContext, payload: &PublishPayload) -> Result<Value
                 HarnessError::permanent(
                     "知识库认证失败（401/403）。请通过 ugate-auth 重新登录后重试。",
                 )
-            } else if err.retryable {
-                HarnessError::retryable(clean)
             } else {
-                HarnessError::permanent(clean)
+                HarnessError { message: clean, ..err }
             }
         })?;
         if ctx.cancellation.is_cancelled() {

@@ -20,6 +20,8 @@ fn job_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Job> {
         priority: row.get("priority")?,
         attempts: row.get("attempts")?,
         max_attempts: row.get("max_attempts")?,
+        rate_limit_retries: row.get("rate_limit_retries")?,
+        rate_limit_wait_ms: row.get("rate_limit_wait_ms")?,
         run_after: row.get("run_after")?,
         lease_owner: row.get("lease_owner")?,
         lease_expires_at: row.get("lease_expires_at")?,
@@ -327,6 +329,46 @@ impl QueueStore {
             params![now_iso(), job_id, owner])? > 0)
     }
 
+    pub fn apply_provider_limit(
+        &self,
+        job: &Job,
+        origin: &str,
+        rejection: Option<crate::harness::RateLimit>,
+    ) -> DomainResult<Option<Job>> {
+        let mut statements = include_str!("../../../src/lib/db/rate-limit.sql").split(';');
+        let record = statements.next().unwrap();
+        let defer = statements.next().unwrap();
+        let reserve = statements.next().unwrap();
+        let mut conn = lock_db(&self.db)?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let now = chrono::Utc::now().timestamp_millis();
+        if let Some(limit) = rejection {
+            tx.execute(
+                record,
+                params![origin, now, limit.retry_after_ms, job.id, job.lease_owner],
+            )?;
+        }
+        let deferred = tx
+            .query_row(
+                defer,
+                params![
+                    origin,
+                    now,
+                    rejection.is_some(),
+                    rejection.is_some_and(|r| r.publish_started),
+                    job.id,
+                    job.lease_owner
+                ],
+                job_from_row,
+            )
+            .optional()?;
+        if deferred.is_none() && rejection.is_none() {
+            tx.execute(reserve, params![now, origin, now, now])?;
+        }
+        tx.commit()?;
+        Ok(deferred)
+    }
+
     pub fn schedule_retry(&self, job: &Job, error: &str) -> DomainResult<()> {
         let error: String = error.chars().take(8000).collect();
         let conn = lock_db(&self.db)?;
@@ -401,7 +443,7 @@ impl QueueStore {
             return Ok(Some(job));
         }
         lock_db(&self.db)?.execute(
-            "UPDATE jobs SET status = 'queued', attempts = 0, run_after = ?, lease_owner = NULL, lease_expires_at = NULL, cancel_requested = 0, error = NULL, result_json = NULL, started_at = NULL, finished_at = NULL, profile_id = ?, payload_json = ? WHERE id = ?",
+            "UPDATE jobs SET status = 'queued', attempts = 0, rate_limit_retries = 0, rate_limit_wait_ms = 0, run_after = ?, lease_owner = NULL, lease_expires_at = NULL, cancel_requested = 0, error = NULL, result_json = NULL, started_at = NULL, finished_at = NULL, profile_id = ?, payload_json = ? WHERE id = ?",
             params![now_iso(), profile_id.unwrap_or(&job.profile_id), payload_json.unwrap_or(&job.payload_json), id])?;
         self.get_job(id)
     }

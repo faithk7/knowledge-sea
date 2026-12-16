@@ -1063,3 +1063,33 @@ describe("frontmatter normalization regression", () => {
     }
   });
 });
+
+it("shares 429 cooldowns across profiles after restart, then recovers without using an ordinary retry", async () => {
+  const { ProviderRateLimit } = await import("../src/lib/harness/rate-limit");
+  const adapter = vi.spyOn(MockAdapter.prototype, "run").mockRejectedValueOnce(new ProviderRateLimit(61000));
+  const path = join(root, "restart.db");
+  let db = database.openDatabase(path);
+  let queue = new QueueStore(db);
+  let state = new StateStore(db);
+  const ask = (profileId: string) => {
+    const note = state.createNote({ slug: "existing", kind: "question", body: "Q" });
+    queue.enqueueJob({ type: "answer_question", payload: { noteId: note.id }, profileId, maxAttempts: 1 });
+    return queue.claimNext("w")!;
+  };
+  const first = ask("repo-qa-default");
+  expect(await runJob(first, queue, state)).toBe(false);
+  db.close();
+  db = database.openDatabase(path);
+  queue = new QueueStore(db);
+  state = new StateStore(db);
+  const second = ask("deep-research-default");
+  expect(await runJob(second, queue, state)).toBe(false);
+  expect(adapter).toHaveBeenCalledTimes(1);
+  expect(queue.getJob(first.id)).toMatchObject({ rateLimitRetries: 1, attempts: 0, rateLimitWaitMs: 61000 });
+  expect(queue.getJob(second.id)?.runAfter).toBe(queue.getJob(first.id)?.runAfter);
+  queue.cancelJob(second.id);
+  db.exec("UPDATE jobs SET run_after = ''; UPDATE provider_cooldowns SET next_ms = 0");
+  expect(await runJob(queue.claimNext("w")!, queue, state)).toBe(true);
+  expect(queue.getJob(first.id)).toMatchObject({ attempts: 1, status: "done" });
+  db.close();
+});

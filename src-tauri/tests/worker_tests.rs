@@ -1526,3 +1526,82 @@ async fn publish_baidu_ku_blocks_native_diagram_without_confirmation() {
     assert!(failed.error.as_deref().unwrap_or("").contains("原生流程图"));
     assert!(state.get_publish_target("existing", "baidu-ku").expect("target").is_none());
 }
+
+#[tokio::test]
+async fn dsh_rate_limit_releases_slot_and_recovers_on_next_attempt() {
+    let root = setup_workspace();
+    let config = root.path().join("config/profiles.yml");
+    let binary = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../tests/fixtures/dsh-rate-limit.cjs"
+    );
+    let profiles = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(
+        &config,
+        profiles.replace("binary: dsh", &format!("binary: {binary}")),
+    )
+    .unwrap();
+    let (db, state, queue) = stores();
+    let note = state
+        .create_note(
+            "existing",
+            NoteKind::Question,
+            "Q",
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+    let payload = json!({"noteId": note.id});
+    let (job, _) = queue
+        .enqueue_job(
+            "answer_question",
+            &payload,
+            "repo-qa-default",
+            None,
+            None,
+            Some(1),
+            None,
+        )
+        .unwrap();
+    let run = |adapter: Arc<dyn HarnessRunner>| {
+        run_job(
+            root.path().into(),
+            queue.claim_next("w", None).unwrap().unwrap(),
+            queue.clone(),
+            state.clone(),
+            adapter,
+            "w",
+            CancellationToken::new(),
+        )
+    };
+    assert!(!run(Arc::new(knowledge_sea_lib::harness::DeepSeekHarnessAdapter)).await);
+    let waiting = queue.get_job(&job.id).unwrap().unwrap();
+    assert_eq!(waiting.status, JobStatus::Queued);
+    assert_eq!(waiting.rate_limit_wait_ms, 47000);
+    assert_eq!(waiting.attempts, 0);
+    let sibling = queue
+        .enqueue_job(
+            "answer_question",
+            &payload,
+            "deep-research-default",
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap()
+        .0;
+    let adapter = Arc::new(FakeAdapter::simple(Duration::ZERO));
+    assert!(!run(adapter.clone()).await);
+    assert_eq!(adapter.counts(), (0, 0));
+    queue.cancel_job(&sibling.id).unwrap();
+    db.lock()
+        .unwrap()
+        .execute_batch("UPDATE jobs SET run_after = ''; UPDATE provider_cooldowns SET next_ms = 0")
+        .unwrap();
+    assert!(run(adapter).await);
+    assert_eq!(state.list_replies(&[note.id]).unwrap().len(), 1);
+}

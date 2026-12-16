@@ -1,4 +1,5 @@
 use super::mcp::{call_mcp_tool, repo_name_from_url};
+use super::rate_limit::provider_failure;
 use super::{
     HarnessCitation, HarnessError, HarnessRequest, HarnessResult, HarnessRunner, HarnessUsage,
 };
@@ -247,6 +248,9 @@ async fn run_harness_command(
     )
     .await?;
     if output.code != Some(0) {
+        if let Some(error) = provider_failure(&output.stderr, None, None) {
+            return Err(error);
+        }
         let detail: String = output
             .stderr
             .chars()
@@ -368,10 +372,12 @@ fn dsh_patch(
         provider_config["reasoning"] = json!(reasoning_text);
     }
     let article = matches!(job_type, Some("generate_article" | "rewrite_article"));
-    if article {
-        provider_config["retryPolicy"] =
-            serde_json::from_str(include_str!("../../../config/dsh-article-retry.json"))?;
-    }
+    // KS owns rate-limit retries so other jobs can observe the same cooldown.
+    provider_config["retryPolicy"] = serde_json::from_str(if article {
+        include_str!("../../../config/dsh-article-retry.json")
+    } else {
+        include_str!("../../../config/dsh-default-retry.json")
+    })?;
     entries.push(json!({"id":"agent-default-model","config":{"provider":provider,"model":model}}));
     let mut providers = serde_json::Map::new();
     providers.insert(provider.clone(), provider_config);
@@ -401,6 +407,7 @@ pub struct DshEventParser {
     session_id: String,
     reason: String,
     diagnostic: String,
+    tool_started: bool,
 }
 
 fn sanitize_display_label(value: &str, max_chars: usize) -> String {
@@ -506,16 +513,15 @@ impl DshEventParser {
         if kind == Some("final") || (kind == Some("status") && event["phase"] == "turn_end") {
             if let Some(reason) = event["reason"]["kind"].as_str() {
                 self.reason = reason.into();
-                self.diagnostic = event["reason"]["error"]["message"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .into();
+                if let Some(error) = event["reason"].get("error") {
+                    self.diagnostic.push_str(&error.to_string());
+                }
             }
         }
         match kind {
             Some("error") => {
                 self.reason = "error".into();
-                self.diagnostic = event["message"].as_str().unwrap_or_default().into();
+                self.diagnostic.push_str(line);
             }
             Some("session") => logs.push(("info".into(), "DSH：会话已启动".into())),
             Some("status") if event.get("phase").and_then(Value::as_str) == Some("step_start") => {
@@ -524,6 +530,7 @@ impl DshEventParser {
                 }
             }
             Some("tool_call") => {
+                self.tool_started = true;
                 let call_id = event.get("callId").and_then(Value::as_str).unwrap_or("");
                 let tool = event.get("tool").and_then(Value::as_str).unwrap_or("");
                 if !call_id.is_empty()
@@ -800,6 +807,13 @@ async fn run_dsh_backend(
             && (output.code != Some(0) || !matches!(parser.reason.as_str(), "" | "completed"))
         {
             let diagnostic = format!("{} {}", output.stderr, parser.diagnostic);
+            if let Some(mut error) = provider_failure(&diagnostic, None, None) {
+                if let Some(limit) = &mut error.rate_limit {
+                    limit.publish_started =
+                        req.job_type == "publish_baidu_ku" && parser.tool_started;
+                }
+                return Err(error);
+            }
             if max_tokens == 65536
                 && Regex::new(r"(?i)max[_ -]?tokens")
                     .unwrap()
@@ -957,11 +971,19 @@ async fn run_http_backend(
         _ = req.cancellation.cancelled() => return Err(HarnessError::cancelled()),
     };
     let status = response.status();
+    let retry_after = response.headers().get("retry-after").cloned();
     let raw = tokio::select! {
         text = response.text() => text.map_err(|e| HarnessError::retryable(format!("后端 {backend_id} 响应读取失败：{e}")))?,
         _ = req.cancellation.cancelled() => return Err(HarnessError::cancelled()),
     };
     if !status.is_success() {
+        if let Some(error) = provider_failure(
+            &raw,
+            Some(status.as_u16()),
+            retry_after.as_ref().and_then(|v| v.to_str().ok()),
+        ) {
+            return Err(error);
+        }
         let retryable = ![400, 401, 402, 403, 404, 422].contains(&status.as_u16());
         return Err(HarnessError::new(
             format!(

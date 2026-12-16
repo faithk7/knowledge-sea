@@ -1,8 +1,12 @@
+use super::rate_limit::retry_after_ms;
 use super::HarnessError;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{LazyLock, Mutex};
 use tokio_util::sync::CancellationToken;
 
+static COOLDOWNS: LazyLock<Mutex<HashMap<String, i64>>> = LazyLock::new(Default::default);
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 fn sse_data(text: &str) -> Vec<String> {
@@ -49,6 +53,18 @@ async fn rpc(
     session_id: Option<&str>,
 ) -> Result<(Option<Value>, Option<String>), HarnessError> {
     let expected_id = message.get("id").and_then(Value::as_u64);
+    if cancellation.is_cancelled() {
+        return Err(HarnessError::cancelled());
+    }
+    let busy = "MCP 服务限流（429），暂时跳过";
+    if COOLDOWNS
+        .lock()
+        .unwrap()
+        .get(url)
+        .is_some_and(|until| *until > chrono::Utc::now().timestamp_millis())
+    {
+        return Err(HarnessError::retryable(busy));
+    }
     let mut request = client
         .post(url)
         .header("content-type", "application/json")
@@ -62,6 +78,22 @@ async fn rpc(
         _ = cancellation.cancelled() => return Err(HarnessError::cancelled()),
     };
     let status = response.status();
+    if status.as_u16() == 429 {
+        let delay = response
+            .headers()
+            .get("retry-after")
+            .and_then(|h| h.to_str().ok())
+            .and_then(retry_after_ms)
+            .unwrap_or(30_000);
+        let until = chrono::Utc::now().timestamp_millis() + delay;
+        COOLDOWNS
+            .lock()
+            .unwrap()
+            .entry(url.to_owned())
+            .and_modify(|old| *old = (*old).max(until))
+            .or_insert(until);
+        return Err(HarnessError::retryable(busy));
+    }
     let content_type = response
         .headers()
         .get("content-type")

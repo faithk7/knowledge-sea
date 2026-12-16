@@ -3,6 +3,8 @@ pub mod github;
 pub mod mcp;
 pub mod profiles;
 pub mod prompts;
+mod rate_limit;
+pub use rate_limit::RateLimit;
 
 use serde::{Deserialize, Serialize};
 use std::future::Future;
@@ -50,6 +52,7 @@ pub struct HarnessResult {
 pub struct HarnessError {
     pub message: String,
     pub retryable: bool,
+    pub rate_limit: Option<RateLimit>,
 }
 
 impl HarnessError {
@@ -57,6 +60,7 @@ impl HarnessError {
         Self {
             message: message.into(),
             retryable,
+            rate_limit: None,
         }
     }
     pub fn retryable(message: impl Into<String>) -> Self {

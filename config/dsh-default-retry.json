@@ -1,0 +1,6 @@
+{
+  "mode": "normal",
+  "maxRetries": 5,
+  "retryableCodes": ["EMPTY_RESPONSE", "SERVER", "TIMEOUT", "TRANSPORT"],
+  "backoff": { "initialDelayMs": 500, "maxDelayMs": 10000, "jitterRatio": 0.1 }
+}

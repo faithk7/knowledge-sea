@@ -224,10 +224,16 @@ export function QueueView({ articleTitles }: { articleTitles: Record<string, str
               <h3><span className={`status-badge ${job.status}`}>{jobLabels[job.status]}</span>{title}</h3>
               <div className="meta">
                 <span>{job.profileId}</span><span>优先级 {job.priority}</span><span>尝试 {job.attempts}/{job.maxAttempts}</span>
+                {job.rateLimitRetries > 0 && <span>限流重试 {job.rateLimitRetries} 次</span>}
                 <time>创建 {new Date(job.createdAt).toLocaleString()}</time>
                 {job.startedAt ? <time>开始 {new Date(job.startedAt).toLocaleString()}</time> : null}
                 {job.finishedAt ? <time>结束 {new Date(job.finishedAt).toLocaleString()}</time> : null}
               </div>
+              {job.status === "queued" && job.rateLimitWaitMs > 0 && !job.error && (
+                <p className="hint" role="status">
+                  模型服务限流（429），预计 <time dateTime={job.runAfter}>{new Date(job.runAfter).toLocaleString()}</time> 后{job.rateLimitRetries ? "重试" : "开始"}
+                </p>
+              )}
               {job.error && <p className="error" role="alert">{job.error}</p>}
               {job.type === "publish_baidu_ku" && job.status === "done" && (kuDocUrl || kuDocId) && (
                 <p className="hint">
