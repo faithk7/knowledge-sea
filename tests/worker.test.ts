@@ -1063,3 +1063,56 @@ describe("frontmatter normalization regression", () => {
     }
   });
 });
+
+it("repairs a generated long paragraph before publishing without replacing its prose", async () => {
+  const { state, queue } = stores();
+  const topic = state.createTopic({ title: "Requests", prompt: "Explain", profileId: "deep-research-default" });
+  queue.enqueueJob({ type: "generate_article", profileId: topic.profileId, payload: { topicId: topic.id, title: "Requests", prompt: "Explain" } });
+  const prose = "客户端把请求提交到调度器。".repeat(13);
+  const run = vi.spyOn(MockAdapter.prototype, "run").mockImplementation(async req => {
+    if (req.jobType === "generate_article") {
+      expect(req.systemPrompt).toContain("先图后文");
+      return { outputText: "## 提交请求\n\n" + prose, citations: [] };
+    }
+    expect(req.jobType).toBe("repair_diagrams");
+    const [gap] = JSON.parse(req.userPrompt);
+    expect(gap.text).toBe(prose);
+    const chart = { line: gap.line, kind: "sequence", title: "谁接收请求", nodes: ["客户端", "调度器"], edges: [[0, 1, "提交"]] };
+    return { outputText: JSON.stringify([chart]), citations: [] };
+  });
+  expect(await runJob(queue.claimNext("w")!, queue, state)).toBe(true);
+  expect(run).toHaveBeenCalledTimes(2);
+  const article = readFileSync("content/articles/requests/index.md", "utf8");
+  expect(article).toContain("sequenceDiagram\n  accTitle: 谁接收请求");
+  expect(article).toContain("```\n\n" + prose);
+});
+
+it("shares 429 cooldowns across profiles after restart, then recovers without using an ordinary retry", async () => {
+  const { ProviderRateLimit } = await import("../src/lib/harness/rate-limit");
+  const adapter = vi.spyOn(MockAdapter.prototype, "run").mockRejectedValueOnce(new ProviderRateLimit(61000));
+  const path = join(root, "restart.db");
+  let db = database.openDatabase(path);
+  let queue = new QueueStore(db);
+  let state = new StateStore(db);
+  const ask = (profileId: string) => {
+    const note = state.createNote({ slug: "existing", kind: "question", body: "Q" });
+    queue.enqueueJob({ type: "answer_question", payload: { noteId: note.id }, profileId, maxAttempts: 1 });
+    return queue.claimNext("w")!;
+  };
+  const first = ask("repo-qa-default");
+  expect(await runJob(first, queue, state)).toBe(false);
+  db.close();
+  db = database.openDatabase(path);
+  queue = new QueueStore(db);
+  state = new StateStore(db);
+  const second = ask("deep-research-default");
+  expect(await runJob(second, queue, state)).toBe(false);
+  expect(adapter).toHaveBeenCalledTimes(1);
+  expect(queue.getJob(first.id)).toMatchObject({ rateLimitRetries: 1, attempts: 0, rateLimitWaitMs: 61000 });
+  expect(queue.getJob(second.id)?.runAfter).toBe(queue.getJob(first.id)?.runAfter);
+  queue.cancelJob(second.id);
+  db.exec("UPDATE jobs SET run_after = ''; UPDATE provider_cooldowns SET next_ms = 0");
+  expect(await runJob(queue.claimNext("w")!, queue, state)).toBe(true);
+  expect(queue.getJob(first.id)).toMatchObject({ attempts: 1, status: "done" });
+  db.close();
+});

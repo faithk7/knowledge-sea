@@ -1,5 +1,6 @@
 pub mod answer_question;
 pub mod generate_article;
+mod paragraph_diagrams;
 pub mod publish_baidu_ku;
 pub mod rewrite_article;
 pub mod runner;

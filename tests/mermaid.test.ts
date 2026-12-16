@@ -45,6 +45,16 @@ const mermaidApi = async () => {
   return (await import("mermaid")).default;
 };
 
+it("parses each diagram type used in paragraph repairs", async () => {
+  const { renderDiagram } = await import("../src/lib/worker/paragraph-diagrams");
+  const mermaid = await mermaidApi();
+  for (const kind of ["activity", "state", "sequence", "class"]) {
+    const chart = renderDiagram({ kind, line: 3, title: "请求如何入队", nodes: ["接收器", "任务队列"], edges: [[0, 1, "提交请求"]] });
+    expect(chart?.source).toContain("accTitle: 请求如何入队");
+    await expect(mermaid.parse(chart!.source)).resolves.toBeTruthy();
+  }
+});
+
 describe("prepareMermaid", () => {
   it("escapes semicolons inside sequence message text", () => {
     const prepared = prepareMermaid(startupDiagram);

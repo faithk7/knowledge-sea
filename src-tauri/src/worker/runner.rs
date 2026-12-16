@@ -190,6 +190,33 @@ pub async fn run_job(
             Err(error) => return permanent_failure(&queue, &state, &job, owner, &error.to_string()),
         }
     };
+    let origin = url::Url::parse(profile.backend.base_url())
+        .map(|url| url.origin().ascii_serialization())
+        .unwrap_or_else(|_| profile.backend.id().to_owned());
+    let defer_if_limited = |rejection| match queue.apply_provider_limit(&job, &origin, rejection) {
+        Ok(Some(deferred)) => {
+            sync_job_side_effects(&state, &job, deferred.status);
+            if deferred.status == JobStatus::Queued {
+                let _ = queue.append_log(
+                    &job.id,
+                    "warn",
+                    &format!("模型服务限流（429），将在 {} 后重试", deferred.run_after),
+                );
+            } else if let Some(message) = deferred.error {
+                let _ = queue.append_log(&job.id, "error", &message);
+            }
+            true
+        }
+        Ok(None) => false,
+        Err(error) => {
+            tracing::warn!(%error, "provider cooldown check failed");
+            let _ = queue.schedule_retry(&job, &error.to_string());
+            true
+        }
+    };
+    if !system_job && defer_if_limited(None) {
+        return false;
+    }
     let cancellation = CancellationToken::new();
     let queue_cancelled = Arc::new(AtomicBool::new(false));
     let heartbeat_stop = CancellationToken::new();
@@ -301,17 +328,21 @@ pub async fn run_job(
                     sync_job_side_effects(&state, &latest, latest.status);
                 }
             } else {
-                let _ = queue.fail_or_retry_job(&job.id, owner, &message, error.retryable);
+                if let Some(limit) = error.rate_limit {
+                    defer_if_limited(Some(limit));
+                } else {
+                    let _ = queue.fail_or_retry_job(&job.id, owner, &message, error.retryable);
+                    if let Ok(Some(latest)) = queue.get_job(&job.id) {
+                        if matches!(latest.status, JobStatus::Failed | JobStatus::Cancelled) {
+                            sync_job_side_effects(&state, &latest, latest.status);
+                        }
+                    }
+                }
                 if matches!(
                     job.job_type.as_str(),
                     "generate_article" | "rewrite_article"
                 ) {
                     let _ = std::fs::remove_dir_all(super::staging_dir(&root, &job.id));
-                }
-                if let Ok(Some(latest)) = queue.get_job(&job.id) {
-                    if matches!(latest.status, JobStatus::Failed | JobStatus::Cancelled) {
-                        sync_job_side_effects(&state, &latest, latest.status);
-                    }
                 }
             }
             false

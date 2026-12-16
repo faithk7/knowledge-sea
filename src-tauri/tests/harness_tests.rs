@@ -164,7 +164,7 @@ fn dsh_patch_yaml_matches_generate_rewrite_and_answer_modes() {
         let retry = &llm["config"]["providers"][provider]["retryPolicy"];
         assert_eq!(retry["maxRetries"], json!(3));
         let codes = retry["retryableCodes"].as_array().unwrap();
-        assert!(codes.contains(&json!("RATE_LIMIT")));
+        assert!(!codes.contains(&json!("RATE_LIMIT")));
         assert!(codes.contains(&json!("MALFORMED_RESPONSE")));
         let search = entries.iter().find(|e| e["id"] == "tool-fs-search").unwrap();
         assert_eq!(search["config"]["sampleOverCapGlobResults"], json!(false));
@@ -774,6 +774,20 @@ async fn http_adapter_joins_endpoint_authenticates_parses_parts_and_classifies_e
     let auth = state.auth.clone();
     let app = Router::new()
         .route("/v1/chat/completions", post(chat_handler))
+        .route(
+            "/wiki",
+            post(|| async { axum::http::StatusCode::TOO_MANY_REQUESTS }),
+        )
+        .route(
+            "/limited/chat/completions",
+            post(|| async {
+                (
+                    axum::http::StatusCode::TOO_MANY_REQUESTS,
+                    [("retry-after", "75")],
+                    "busy",
+                )
+            }),
+        )
         .with_state(state);
     let listener = tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
         .await
@@ -784,8 +798,17 @@ async fn http_adapter_joins_endpoint_authenticates_parses_parts_and_classifies_e
     });
     let adapter = DeepSeekHarnessAdapter;
 
-    let profile = http_profile(format!("http://{addr}/v1"), "good-model");
-    let req = request(profile, CancellationToken::new());
+    let mut profile = http_profile(format!("http://{addr}/v1"), "good-model");
+    profile
+        .tools
+        .mcp_servers
+        .push(knowledge_sea_lib::harness::profiles::McpServerConfig {
+            enabled: true,
+            name: "deepwiki".into(),
+            url: format!("http://{addr}/wiki"),
+        });
+    let mut req = request(profile, CancellationToken::new());
+    req.repos = vec!["https://github.com/org/repo".into()];
     let result = adapter.run(&req).await.expect("http result");
     assert_eq!(result.output_text, "第一段\n第二段");
     assert_eq!(
@@ -793,6 +816,11 @@ async fn http_adapter_joins_endpoint_authenticates_parses_parts_and_classifies_e
         Some("https://example.com/a")
     );
     assert_eq!(auth.lock().expect("auth")[0], "Bearer secret-key");
+
+    let profile = http_profile(format!("http://{addr}/limited"), "busy-model");
+    let req = request(profile, CancellationToken::new());
+    let error = adapter.run(&req).await.unwrap_err();
+    assert_eq!(error.rate_limit.unwrap().retry_after_ms, Some(75000));
 
     let profile = http_profile(format!("http://{addr}/v1"), "bad-model");
     let req = request(profile, CancellationToken::new());

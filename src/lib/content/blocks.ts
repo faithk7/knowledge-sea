@@ -41,7 +41,7 @@ export function proseParts(text: string) {
   return parts;
 }
 
-function textOf(node: MdastNode, prose = true): string {
+export function textOf(node: MdastNode, prose = true): string {
   if (prose && node.type === "text" && node.value && /==|::/.test(node.value)) {
     return proseParts(node.value).map(part => part.text).join("");
   }

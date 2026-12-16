@@ -1,6 +1,6 @@
 {
   "mode": "normal",
   "maxRetries": 3,
-  "retryableCodes": ["EMPTY_RESPONSE", "RATE_LIMIT", "SERVER", "TIMEOUT", "TRANSPORT", "MALFORMED_RESPONSE"],
+  "retryableCodes": ["EMPTY_RESPONSE", "SERVER", "TIMEOUT", "TRANSPORT", "MALFORMED_RESPONSE"],
   "backoff": { "initialDelayMs": 15000, "maxDelayMs": 90000, "jitterRatio": 0.2 }
 }

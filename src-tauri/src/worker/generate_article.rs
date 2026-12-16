@@ -748,7 +748,13 @@ pub async fn execute(
         &result.citations,
         &github_topics,
     )?;
-    fs::write(staging.join("index.md"), normalized.markdown)
+    let markdown = super::paragraph_diagrams::illustrate(
+        ctx.adapter.as_ref(), &request, normalized.markdown, None,
+    ).await?;
+    if ctx.cancellation.is_cancelled() {
+        return Err(HarnessError::cancelled());
+    }
+    fs::write(staging.join("index.md"), markdown)
         .map_err(|e| io_err("写入暂存文章失败", e))?;
     let state = ctx.state.clone();
     let root = ctx.root.clone();

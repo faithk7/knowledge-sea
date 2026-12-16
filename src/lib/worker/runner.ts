@@ -3,6 +3,7 @@ import { existsSync, readdirSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { importResults } from "../db";
+import { ProviderRateLimit } from "../harness/rate-limit";
 import { getProfile } from "../harness/profiles";
 import { ArticleStore } from "../store/articles";
 import { withContentPublishLock } from "../store/publish";
@@ -96,6 +97,17 @@ export async function runJob(job: Job, queue = new QueueStore(), state = new Sta
     queue.finishFailed(job.id, job.leaseOwner ?? "", (error as Error).message);
     return false;
   }
+  const origin = new URL(profile.backend.baseUrl).origin;
+  function deferIfLimited(rejection?: ProviderRateLimit) {
+    const deferred = queue.applyProviderLimit(job, origin, rejection);
+    if (!deferred) return false;
+    syncJobSideEffects(state, job, deferred.status);
+    if (deferred.status === "queued") {
+      queue.appendLog(job.id, "warn", `模型服务限流（429），将在 ${deferred.runAfter} 后重试`);
+    } else if (deferred.error) queue.appendLog(job.id, "error", deferred.error);
+    return true;
+  }
+  if (profile.id !== "system" && deferIfLimited()) return false;
   const controller = new AbortController();
   let cancelled = false;
   let timedOut = false;
@@ -140,6 +152,8 @@ export async function runJob(job: Job, queue = new QueueStore(), state = new Sta
       queue.finishCancelled(job.id, owner);
       syncJobSideEffects(state, job, "cancelled");
       log("warn", "任务已取消");
+    } else if (error instanceof ProviderRateLimit) {
+      deferIfLimited(error);
     } else {
       const retryable = (error as { retryable?: boolean }).retryable !== false;
       if (retryable) queue.scheduleRetry({ ...job, leaseOwner: owner }, timedOut ? `任务超时：${message}` : message);
@@ -147,7 +161,9 @@ export async function runJob(job: Job, queue = new QueueStore(), state = new Sta
       log("error", `任务失败：${message}`);
       const latest = queue.getJob(job.id);
       if (latest?.status === "failed") syncJobSideEffects(state, job, "failed");
-      if (job.type === "generate_article" || job.type === "rewrite_article") rmSync(join(process.cwd(), ".data", "staging", job.id), { recursive: true, force: true });
+    }
+    if (!cancelled && (job.type === "generate_article" || job.type === "rewrite_article")) {
+      rmSync(join(process.cwd(), ".data", "staging", job.id), { recursive: true, force: true });
     }
     return false;
   } finally {

@@ -60,6 +60,8 @@ export type Job = {
   priority: number;
   attempts: number;
   maxAttempts: number;
+  rateLimitRetries: number;
+  rateLimitWaitMs: number;
   runAfter: string;
   leaseOwner: string | null;
   leaseExpiresAt: string | null;

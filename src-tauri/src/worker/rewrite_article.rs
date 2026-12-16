@@ -271,7 +271,17 @@ pub async fn execute(
         &github_topics,
     )?;
     let new_terms = normalized.new_terms;
-    fs::write(staging.join("index.md"), normalized.markdown)
+    let whole = (payload.instruction.trim().is_empty() && notes.is_empty())
+        || regex::Regex::new("(?i)^图解化密集段落$|(?:全文|整篇|全篇)(?:改写|重写|补图)|(?:改写|重写)(?:全文|整篇|全篇)|(?:whole|entire|full) article")
+            .unwrap().is_match(payload.instruction.trim());
+    let previous = (!whole).then_some(article.markdown.as_str());
+    let markdown = super::paragraph_diagrams::illustrate(
+        ctx.adapter.as_ref(), &request, normalized.markdown, previous,
+    ).await?;
+    if ctx.cancellation.is_cancelled() {
+        return Err(HarnessError::cancelled());
+    }
+    fs::write(staging.join("index.md"), markdown)
         .map_err(|e| io_err("写入暂存文章失败", e))?;
     let state = ctx.state.clone();
     let root = ctx.root.clone();

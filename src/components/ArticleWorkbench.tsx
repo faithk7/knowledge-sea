@@ -141,7 +141,7 @@ function BubbleIcon({ children }: { children: ReactNode }) {
 }
 
 const REWRITE_PRESETS = ["图解化密集段落", "补充核心源码片段", "融入笔记与问答结论", "完善参考来源与延伸阅读", "精简重构"] as const;
-const REWRITE_GUIDANCE = "默认保留核心事实与结构，融合已选笔记/问答，补充图解与可复现源码片段，并按三分组完善文末「参考来源」（源码、高星相关仓库、深度文章/官方资料）。";
+const REWRITE_GUIDANCE = "默认保留核心事实与结构，融合已选笔记/问答，技术段落先图后文，长段单独配图，补充可复现源码片段，并按三分组完善文末「参考来源」（源码、高星相关仓库、深度文章/官方资料）。";
 
 function noteStatusLabel(status: Note["status"]): string | null {
   if (status === "queued") return "回答中…";

@@ -327,7 +327,7 @@ describe("configurable harness backends", () => {
     const profile = getProfile("deep-research-default");
     expect(profile.backend.type).toBe("dsh");
     expect(profile.backend.id).toBe("dsh-oneapi");
-    expect(profile.model).toBe("DeepSeek-V4.1-Flash-内部");
+    expect(profile.model).toBe("DeepSeek-V4.1-Flash-1214");
     expect(profile.timeoutSec).toBe(3600);
     expect(profile.contextBudgetChars).toBe(240000);
 
@@ -335,7 +335,7 @@ describe("configurable harness backends", () => {
     type PatchEntry = { id: string; disabled?: boolean; config?: Record<string, unknown> };
     const answerPatch = parseYaml(buildDshPatchYaml(profile.backend, profile.model, true, "answer_question")) as PatchEntry[];
     const retryPath = ["config", "providers", profile.backend.provider, "retryPolicy"];
-    expect(answerPatch[2]).not.toHaveProperty(retryPath);
+    expect(answerPatch[2]).toHaveProperty([...retryPath, "retryableCodes"], ["EMPTY_RESPONSE", "SERVER", "TIMEOUT", "TRANSPORT"]);
     expect(answerPatch.map((e) => e.id)).toEqual([
       "credentials",
       "agent-default-model",
@@ -370,7 +370,7 @@ describe("configurable harness backends", () => {
       ]);
       expect(entries[2]).toHaveProperty(retryPath, expect.objectContaining({
         mode: "normal", maxRetries: 3,
-        retryableCodes: expect.arrayContaining(["RATE_LIMIT", "MALFORMED_RESPONSE"]),
+        retryableCodes: ["EMPTY_RESPONSE", "SERVER", "TIMEOUT", "TRANSPORT", "MALFORMED_RESPONSE"],
         backoff: expect.objectContaining({ initialDelayMs: 15000, maxDelayMs: 90000 }),
       }));
       expect(entries.find((e) => e.id === "tool-fs-search")?.config).toMatchObject({ sampleOverCapGlobResults: false });
@@ -385,6 +385,7 @@ describe("configurable harness backends", () => {
     expect(kuProfile.backend.type).toBe("dsh");
     if (kuProfile.backend.type !== "dsh") throw new Error("Expected dsh backend");
     expect(kuProfile.backend.id).toBe("dsh-oneapi-publish");
+    expect(kuProfile.model).toBe(profile.model);
     expect(kuProfile.backend.permissionMode).toBe("danger-full-access");
     const kuPatch = parseYaml(buildDshPatchYaml(kuProfile.backend, kuProfile.model, true, "publish_baidu_ku")) as PatchEntry[];
     expect(kuPatch.map((e) => e.id)).toEqual([
@@ -614,6 +615,36 @@ process.stdin.on("end", () => {
     ]);
   });
 
+  it("recognizes structured DSH limits and flags a publish after tool execution", async () => {
+    const profile = getProfile("ku-publish-default");
+    if (profile.backend.type !== "dsh") throw new Error("Expected dsh backend");
+    const backend = { ...profile.backend, binary: join(process.cwd(), "tests/fixtures/dsh-rate-limit.cjs") };
+    const run = new DeepSeekHarnessAdapter().run({
+      jobId: "publish", jobType: "publish_baidu_ku", profile: { ...profile, backend }, workingDir: root,
+      systemPrompt: "sys", userPrompt: "usr", signal: new AbortController().signal, onLog: vi.fn(),
+    });
+    await expect(run).rejects.toMatchObject({ retryAfterMs: 47000, publishStarted: true });
+  });
+
+  it("respects HTTP Retry-After and treats exhausted quota as permanent", async () => {
+    process.env.KNOWLEDGE_SEA_BACKEND = "oneapi-http";
+    process.env.ONEAPI_COMATE_API_KEY = "test-key";
+    const run = () => new DeepSeekHarnessAdapter().run({
+      jobId: "limit", jobType: "answer_question", profile: getProfile("repo-qa-default"),
+      systemPrompt: "sys", userPrompt: "usr", signal: new AbortController().signal, onLog: vi.fn(),
+    });
+    const date = new Date(Date.now() + 90000).toUTCString();
+    vi.stubGlobal("fetch", vi.fn()
+      .mockResolvedValueOnce(new Response("busy", { status: 429, headers: { "retry-after": "75" } }))
+      .mockResolvedValueOnce(new Response("busy", { status: 429, headers: { "retry-after": date } }))
+      .mockResolvedValueOnce(new Response("busy", { status: 429, headers: { "retry-after": "bad" } }))
+      .mockResolvedValueOnce(new Response("insufficient_quota", { status: 429 })));
+    await expect(run()).rejects.toMatchObject({ retryAfterMs: 75000 });
+    await expect(run()).rejects.toMatchObject({ retryAfterMs: expect.closeTo(89000, -4) });
+    await expect(run()).rejects.toMatchObject({ retryAfterMs: null });
+    await expect(run()).rejects.toMatchObject({ retryable: false });
+  });
+
   it("sends clean OpenAI-compatible payload for openai-compatible backends", async () => {
     process.env.KNOWLEDGE_SEA_BACKEND = "oneapi-http";
     process.env.ONEAPI_COMATE_API_KEY = "test-key";
@@ -638,9 +669,27 @@ process.stdin.on("end", () => {
     });
     expect(res.outputText).toBe("oneapi-ok");
     expect(sentUrl).toBe("https://oneapi-comate.baidu-int.com/v1/chat/completions");
-    expect(sentBody.model).toBe("DeepSeek-V4.1-Flash-内部");
+    expect(sentBody.model).toBe("DeepSeek-V4.1-Flash-1214");
     expect(sentBody.thinking).toBeUndefined();
     expect(sentBody.tools).toBeUndefined();
+  });
+
+  it("skips throttled DeepWiki without delaying model calls", async () => {
+    process.env.KNOWLEDGE_SEA_BACKEND = "oneapi-http";
+    process.env.ONEAPI_COMATE_API_KEY = "test-key";
+    const profile = getProfile("deep-research-default");
+    profile.tools.mcpServers[0]!.url = "https://wiki.example.org/mcp";
+    const fetch = vi.fn(async (url: string) => url.endsWith("/mcp")
+      ? new Response("busy", { status: 429, headers: { "Retry-After": "60" } })
+      : Response.json({ choices: [{ message: { content: "article" } }] }));
+    vi.stubGlobal("fetch", fetch);
+    const run = () => new DeepSeekHarnessAdapter().run({
+      jobId: "wiki", jobType: "generate_article", profile, repos: ["https://github.com/org/repo"],
+      systemPrompt: "sys", userPrompt: "usr", signal: new AbortController().signal, onLog: vi.fn(),
+    });
+    expect((await run()).outputText).toBe("article");
+    expect((await run()).outputText).toBe("article");
+    expect(fetch).toHaveBeenCalledTimes(3);
   });
 
   it("asks DeepWiki for topic-specific diagram evidence before sending the article prompt", async () => {

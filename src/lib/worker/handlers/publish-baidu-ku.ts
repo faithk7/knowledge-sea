@@ -3,6 +3,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } fr
 import { join } from "node:path";
 import { z } from "zod";
 import { kuPublishSystemPrompt } from "../../harness/prompts";
+import { ProviderRateLimit } from "../../harness/rate-limit";
 import { getHarnessAdapter } from "../../harness/registry";
 import { isFullKuDocUrl, publishMarkdown, publishTargetFromResult, queryKuDocUrl, queryKuUserInfo, resolveKuBin, resolveUuapUsername, runKuPreflight } from "../../export/server";
 import type { JobHandler } from "../types";
@@ -204,6 +205,7 @@ export const publishBaiduKuHandler: JobHandler<z.infer<typeof payloadSchema>, Js
           onLog: ctx.log,
         });
       } catch (error) {
+        if (error instanceof ProviderRateLimit) throw error;
         const clean = redactSecrets((error as Error).message);
         if (authFailure(clean)) throw permanent("知识库认证失败（401/403）。请通过 ugate-auth 重新登录后重试。");
         const wrapped = new Error(clean) as Error & { retryable?: boolean };

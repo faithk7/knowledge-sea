@@ -86,3 +86,5 @@ tags:
     label: Ably
   - id: alternative
     label: Alternative
+  - id: store-and-forward
+    label: Store And Forward

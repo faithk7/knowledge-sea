@@ -78,7 +78,7 @@ pub(super) fn prose_parts(text: &str) -> Vec<(&str, Option<&str>)> {
     parts
 }
 
-fn text_of(node: &Node) -> String {
+pub(crate) fn text_of(node: &Node) -> String {
     match node {
         Node::Heading(_) | Node::Link(_) | Node::LinkReference(_) => node.to_string(),
         Node::Text(t) if t.value.contains("==") || t.value.contains("::") => prose_parts(&t.value)

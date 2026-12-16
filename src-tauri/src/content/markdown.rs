@@ -195,7 +195,7 @@ fn visit_nodes<'a>(node: &'a Node, out: &mut Vec<&'a Node>) {
     }
 }
 
-fn is_mechanism_diagram(code: &markdown::mdast::Code) -> bool {
+pub(crate) fn is_mechanism_diagram(code: &markdown::mdast::Code) -> bool {
     if code.lang.as_deref() == Some("mermaid") {
         return mermaid_title(&code.value).is_some()
             && prepare_mermaid(&code.value).is_some()

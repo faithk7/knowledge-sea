@@ -453,6 +453,60 @@ fn rewrite_honors_deepwiki_opt_out_from_queue() {
 }
 
 #[tokio::test]
+async fn rewrite_inserts_only_valid_diagrams_and_preserves_original_on_failure() {
+    for valid in [true, false] {
+        let root = setup_workspace();
+        let old = "旧章节的内容。".repeat(26);
+        common::write_article(root.path(), "existing", &old);
+        let file = root.path().join("content/articles/existing/index.md");
+        let before = std::fs::read_to_string(&file).unwrap();
+        let (_, state, queue) = stores();
+        let (job, _) = queue.enqueue_job(
+            "rewrite_article", &json!({"slug":"existing","instruction":"只补充写入机制"}),
+            "deep-research-default", None, None, None, None,
+        ).unwrap();
+        let repairs = Arc::new(Mutex::new(0));
+        let calls = repairs.clone();
+        let adapter = FakeAdapter::new(Duration::ZERO, move |req| {
+            let mut result = rewrite_output();
+            if req.job_type == "repair_diagrams" {
+                *calls.lock().unwrap() += 1;
+                assert!(req.draft_store.is_none() && req.repos.is_empty());
+                let gaps: Vec<serde_json::Value> = serde_json::from_str(&req.user_prompt).unwrap();
+                assert_eq!(gaps.len(), 1);
+                assert_eq!(gaps[0]["text"], "先校验版本再提交修改。");
+                result.output_text = json!([{
+                    "line": gaps[0]["line"], "kind":"activity", "title":"如何提交修改",
+                    "nodes":["校验版本","提交修改"], "edges":[[0, if valid {1} else {9}, "通过"]]
+                }]).to_string();
+            } else {
+                assert!(req.system_prompt.contains("先图后文"));
+                result.output_text = result.output_text.replace(
+                    "改写后的正文吸收了笔记结论。",
+                    &format!("{old}\n\n### 机制：写入\n\n先校验版本再提交修改。"),
+                );
+            }
+            result
+        });
+        let ok = run_job(
+            root.path().into(), queue.claim_next("w", None).unwrap().unwrap(),
+            queue.clone(), state, Arc::new(adapter), "w", CancellationToken::new(),
+        ).await;
+        let after = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(ok, valid, "{:?}", queue.get_job(&job.id).unwrap());
+        if valid {
+            assert_eq!(*repairs.lock().unwrap(), 1);
+            assert!(after.contains("accTitle: 如何提交修改"));
+            assert!(after.contains("```\n\n先校验版本再提交修改。"));
+        } else {
+            assert_eq!(*repairs.lock().unwrap(), 2);
+            assert_eq!(after, before);
+            assert_eq!(queue.get_job(&job.id).unwrap().unwrap().status, JobStatus::Failed);
+        }
+    }
+}
+
+#[tokio::test]
 async fn rewrite_article_preserves_identity_updates_time_backs_up_and_resolves_notes() {
     let root = setup_workspace();
     common::write_file(
@@ -1525,4 +1579,83 @@ async fn publish_baidu_ku_blocks_native_diagram_without_confirmation() {
     assert_eq!(failed.status, JobStatus::Failed);
     assert!(failed.error.as_deref().unwrap_or("").contains("原生流程图"));
     assert!(state.get_publish_target("existing", "baidu-ku").expect("target").is_none());
+}
+
+#[tokio::test]
+async fn dsh_rate_limit_releases_slot_and_recovers_on_next_attempt() {
+    let root = setup_workspace();
+    let config = root.path().join("config/profiles.yml");
+    let binary = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../tests/fixtures/dsh-rate-limit.cjs"
+    );
+    let profiles = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(
+        &config,
+        profiles.replace("binary: dsh", &format!("binary: {binary}")),
+    )
+    .unwrap();
+    let (db, state, queue) = stores();
+    let note = state
+        .create_note(
+            "existing",
+            NoteKind::Question,
+            "Q",
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+    let payload = json!({"noteId": note.id});
+    let (job, _) = queue
+        .enqueue_job(
+            "answer_question",
+            &payload,
+            "repo-qa-default",
+            None,
+            None,
+            Some(1),
+            None,
+        )
+        .unwrap();
+    let run = |adapter: Arc<dyn HarnessRunner>| {
+        run_job(
+            root.path().into(),
+            queue.claim_next("w", None).unwrap().unwrap(),
+            queue.clone(),
+            state.clone(),
+            adapter,
+            "w",
+            CancellationToken::new(),
+        )
+    };
+    assert!(!run(Arc::new(knowledge_sea_lib::harness::DeepSeekHarnessAdapter)).await);
+    let waiting = queue.get_job(&job.id).unwrap().unwrap();
+    assert_eq!(waiting.status, JobStatus::Queued);
+    assert_eq!(waiting.rate_limit_wait_ms, 47000);
+    assert_eq!(waiting.attempts, 0);
+    let sibling = queue
+        .enqueue_job(
+            "answer_question",
+            &payload,
+            "deep-research-default",
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap()
+        .0;
+    let adapter = Arc::new(FakeAdapter::simple(Duration::ZERO));
+    assert!(!run(adapter.clone()).await);
+    assert_eq!(adapter.counts(), (0, 0));
+    queue.cancel_job(&sibling.id).unwrap();
+    db.lock()
+        .unwrap()
+        .execute_batch("UPDATE jobs SET run_after = ''; UPDATE provider_cooldowns SET next_ms = 0")
+        .unwrap();
+    assert!(run(adapter).await);
+    assert_eq!(state.list_replies(&[note.id]).unwrap().len(), 1);
 }

@@ -1,7 +1,11 @@
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { getDb } from "../db";
 import type { Job, JobLog, JobStatus } from "./types";
+
+const [recordLimit, deferJob, reserveSlot] = readFileSync(join(process.cwd(), "src/lib/db/rate-limit.sql"), "utf8").split(";");
 
 type Row = Record<string, unknown>;
 const now = () => new Date().toISOString();
@@ -18,6 +22,8 @@ function jobRow(row: Row): Job {
     priority: Number(row.priority),
     attempts: Number(row.attempts),
     maxAttempts: Number(row.max_attempts),
+    rateLimitRetries: Number(row.rate_limit_retries),
+    rateLimitWaitMs: Number(row.rate_limit_wait_ms),
     runAfter: String(row.run_after),
     leaseOwner: row.lease_owner == null ? null : String(row.lease_owner),
     leaseExpiresAt: row.lease_expires_at == null ? null : String(row.lease_expires_at),
@@ -221,6 +227,25 @@ export class QueueStore {
     ) > 0;
   }
 
+  applyProviderLimit(job: Job, origin: string, rejection?: { retryAfterMs: number | null; publishStarted?: boolean }): Job | null {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const time = Date.now();
+      if (rejection) {
+        this.db.prepare(recordLimit!).run(origin, time, rejection.retryAfterMs, job.id, job.leaseOwner);
+      }
+      const deferred = this.db.prepare(deferJob!).get(
+        origin, time, Number(!!rejection), Number(!!rejection?.publishStarted), job.id, job.leaseOwner,
+      );
+      if (!deferred && !rejection) this.db.prepare(reserveSlot!).run(time, origin, time, time);
+      this.db.exec("COMMIT");
+      return deferred ? jobRow(deferred) : null;
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
   scheduleRetry(job: Job, error: string): void {
     const ownerClause = job.leaseOwner ? " AND lease_owner = ?" : "";
     const ownerArgs = job.leaseOwner ? [job.leaseOwner] : [];
@@ -260,7 +285,7 @@ export class QueueStore {
     if (!job || (job.status !== "failed" && job.status !== "cancelled")) return job;
     this.db
       .prepare(
-        `UPDATE jobs SET status = 'queued', attempts = 0, run_after = ?, lease_owner = NULL, lease_expires_at = NULL,
+        `UPDATE jobs SET status = 'queued', attempts = 0, rate_limit_retries = 0, rate_limit_wait_ms = 0, run_after = ?, lease_owner = NULL, lease_expires_at = NULL,
          cancel_requested = 0, error = NULL, result_json = NULL, started_at = NULL, finished_at = NULL,
          profile_id = ?, payload_json = ? WHERE id = ?`,
       )
