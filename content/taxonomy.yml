@@ -82,3 +82,7 @@ tags:
     label: Chat Application
   - id: apache
     label: Apache
+  - id: ably
+    label: Ably
+  - id: alternative
+    label: Alternative

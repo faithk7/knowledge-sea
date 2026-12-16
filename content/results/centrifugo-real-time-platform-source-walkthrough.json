@@ -1,0 +1,11 @@
+{
+  "topicId": "c14a8b0a-d56d-4493-9868-5e5f6ba6644e",
+  "topicCreatedAt": "2026-12-14T23:27:57.560Z",
+  "slug": "centrifugo-real-time-platform-source-walkthrough",
+  "jobId": "01c8ada0-268e-44ca-8d12-11e3d5ab971e",
+  "profileId": "deep-research-default",
+  "createdAt": "2026-12-14T23:27:57.560Z",
+  "startedAt": "2026-12-14T23:27:57.562Z",
+  "finishedAt": "2026-12-16T00:02:00.591Z",
+  "title": "Centrifugo 源码导读：实时消息平台的装配、传输与引擎边界"
+}
