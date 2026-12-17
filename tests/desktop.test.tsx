@@ -938,6 +938,49 @@ describe("export publish entry point", () => {
     expect(container.textContent).toContain("如流知识库 (Ku)");
   });
 
+  it("switches to X Articles, renders actions and media assets, and flags stale notes", async () => {
+    vi.stubEnv("NEXT_PUBLIC_LOCAL_SERVICE", "1");
+    const png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB";
+    const xMarkdown = "# 桌面文章\n\n正文\n\n![本地图](assets/pic.png)\n";
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/export/x-article/prepare/")) {
+        return json({ document: { slug: "article", title: "桌面文章", markdown: xMarkdown, assets: { "assets/pic.png": png } }, mermaidBlocks: [] });
+      }
+      if (url.includes("/export/wechat-mp/prepare/")) {
+        return json({ document: { slug: "article", title: "桌面文章", markdown: "正文", assets: {} }, mermaidBlocks: [] });
+      }
+      if (url.endsWith("/publish-targets/")) return json({ targets: [] });
+      if (url === "/api/publish-settings/") return json({ settings: {} });
+      return json({});
+    }));
+
+    const container = await render(<ExportPublishDrawer open onClose={() => {}} slug="article" articleTitle="桌面文章" notes={[noteFixture()]} replies={[]} local />);
+    await click(Array.from(container.querySelectorAll("button")).find((button) => button.textContent === "X Articles"));
+    await act(async () => { await settle(8); });
+
+    expect(container.textContent).toContain("X Articles 导出");
+    expect(container.textContent).toContain("打开 X Articles 编辑器 ↗");
+    expect(container.textContent).toContain("复制标题");
+    expect(container.textContent).toContain("复制正文到 X");
+    expect(container.textContent).toContain("下载 HTML");
+    expect(container.textContent).toContain("图片与图表资源（PNG）");
+    expect(container.textContent).toContain("01-pic.png");
+    expect(container.textContent).toContain("复制 PNG");
+    expect(container.textContent).toContain("下载 PNG");
+    expect(container.querySelectorAll('img[alt="本地图"]').length).toBeGreaterThanOrEqual(2);
+    expect(container.textContent).not.toContain("笔记选项已变更");
+
+    const includeNotes = Array.from(container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'))
+      .find((input) => input.parentElement?.textContent?.includes("附带文章笔记"));
+    expect(includeNotes).not.toBeNull();
+    await act(async () => {
+      includeNotes!.click();
+      await settle(4);
+    });
+    expect(container.textContent).toContain("笔记选项已变更；请重新生成后再复制或下载。");
+  });
+
   it("hides export/publish controls when local service is disabled", async () => {
     vi.stubEnv("NEXT_PUBLIC_LOCAL_SERVICE", "0");
     vi.stubGlobal("fetch", vi.fn(async () => json({})));

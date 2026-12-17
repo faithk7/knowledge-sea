@@ -189,6 +189,11 @@ pub fn router(state: AppState) -> Router {
     );
     router = pair(
         router,
+        "/api/articles/{slug}/export/x-article/prepare",
+        post(export::prepare_x_article),
+    );
+    router = pair(
+        router,
         "/api/articles/{slug}/publish/baidu-ku/preflight",
         post(export::preflight_baidu_ku),
     );

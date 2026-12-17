@@ -85,6 +85,9 @@ export async function prepareWechatDocument(slug: string, root = process.cwd()):
   };
 }
 
+// X Articles uses the same local document, asset, and Mermaid preparation pipeline as WeChat MP.
+export const prepareXArticleDocument = prepareWechatDocument;
+
 export function augmentedPath(): string {
   const existing = process.env.PATH ?? "";
   const parts: string[] = [];

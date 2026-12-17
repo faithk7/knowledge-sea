@@ -122,6 +122,15 @@ pub async fn prepare_wechat(
     })))
 }
 
+// X Articles intentionally uses the same local prepare payload as WeChat MP.
+pub async fn prepare_x_article(
+    state: State<AppState>,
+    slug: Path<String>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    prepare_wechat(state, slug, body).await
+}
+
 pub fn augmented_path() -> String {
     let existing = std::env::var("PATH").unwrap_or_default();
     let mut parts: Vec<String> = Vec::new();
@@ -369,6 +378,7 @@ pub async fn export_targets(State(state): State<AppState>) -> Result<Response, A
     Ok(json_response(StatusCode::OK, json!({
         "targets": [
             {"id":"wechat-mp","label":"微信公众号","description":"生成带内联样式的 HTML，可复制到微信公众号编辑器或下载存档。","modes":["copy-html","download-html"],"supportsNotes":true,"requiresBrowser":true,"writesRemote":false,"usesCredentials":false},
+            {"id":"x-article","label":"X Articles","description":"生成适配 X Articles 编辑器的富文本 HTML 与栅格化图表 PNG，可一键复制标题/正文并逐张复制或下载图片。","modes":["copy-html","download-html"],"supportsNotes":true,"requiresBrowser":true,"writesRemote":false,"usesCredentials":false},
             {"id":"baidu-ku","label":"如流知识库 (Ku)","description":"通过 DSH 按 ku-md-upload 规范自动修复格式隐患、发布并完成回读验证。","modes":["publish"],"supportsNotes":true,"requiresBrowser":false,"writesRemote":true,"usesCredentials":true}
         ],
         "capabilities": {"python3": python3, "kuCli": ku_cli, "authEnv": auth_env}

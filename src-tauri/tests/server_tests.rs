@@ -1327,6 +1327,27 @@ async fn export_publish_settings_targets_preflight_and_enqueue_contract() {
     let server = spawn_test_server().await;
     let client = reqwest::Client::new();
 
+    let export_targets = client
+        .get(format!("{}/api/export-targets/", server.url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(export_targets.status(), StatusCode::OK);
+    let export_targets = body_json(export_targets).await;
+    let target_ids = export_targets["targets"].as_array().unwrap().iter()
+        .filter_map(|target| target["id"].as_str())
+        .collect::<Vec<_>>();
+    assert!(target_ids.contains(&"wechat-mp"));
+    assert!(target_ids.contains(&"x-article"));
+    assert!(target_ids.contains(&"baidu-ku"));
+    let x_target = export_targets["targets"].as_array().unwrap().iter()
+        .find(|target| target["id"] == "x-article")
+        .expect("x-article target");
+    assert_eq!(x_target["label"], "X Articles");
+    assert_eq!(x_target["modes"], json!(["copy-html", "download-html"]));
+    assert_eq!(x_target["writesRemote"], false);
+    assert_eq!(x_target["usesCredentials"], false);
+
     let forbidden = client
         .put(format!("{}/api/publish-settings/", server.url))
         .json(&json!({"settings":{"uuapUsername":"alice"}}))
@@ -1384,6 +1405,17 @@ async fn export_publish_settings_targets_preflight_and_enqueue_contract() {
     let export = body_json(export).await;
     assert!(export["document"]["assets"]["assets/tiny.png"].as_str().unwrap().starts_with("data:image/png;base64,"));
     assert_eq!(export["mermaidBlocks"].as_array().unwrap().len(), 1);
+
+    let x_export = mutation(&client, Method::POST, format!("{}/api/articles/existing/export/x-article/prepare/", server.url))
+        .json(&json!({"slug":"existing"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(x_export.status(), StatusCode::OK);
+    let x_export = body_json(x_export).await;
+    assert!(x_export["document"]["assets"]["assets/tiny.png"].as_str().unwrap().starts_with("data:image/png;base64,"));
+    assert_eq!(x_export["document"]["markdown"], export["document"]["markdown"]);
+    assert_eq!(x_export["mermaidBlocks"].as_array().unwrap().len(), 1);
 
     let traversal = mutation(&client, Method::POST, format!("{}/api/articles/existing/export/wechat-mp/prepare/", server.url))
         .json(&json!({"slug":"existing"}))

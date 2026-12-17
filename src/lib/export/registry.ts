@@ -1,9 +1,18 @@
 import type { ExportAdapter, ExportTargetCapabilities, ExportTargetDescriptor, ExportTargetId } from "./types";
 
-export const EXPORT_TARGET_CAPABILITIES: Record<"wechat-mp" | "baidu-ku", ExportTargetCapabilities> = {
+export const EXPORT_TARGET_CAPABILITIES: Record<"wechat-mp" | "x-article" | "baidu-ku", ExportTargetCapabilities> = {
   "wechat-mp": {
     label: "微信公众号",
     description: "生成带内联样式的 HTML，可复制到微信公众号编辑器或下载存档。",
+    modes: ["copy-html", "download-html"],
+    supportsNotes: true,
+    requiresBrowser: true,
+    writesRemote: false,
+    usesCredentials: false,
+  },
+  "x-article": {
+    label: "X Articles",
+    description: "生成适配 X Articles 编辑器的富文本 HTML 与栅格化图表 PNG，可一键复制标题/正文并逐张复制或下载图片。",
     modes: ["copy-html", "download-html"],
     supportsNotes: true,
     requiresBrowser: true,
@@ -41,6 +50,16 @@ registerExportAdapter({
   async export(document, options) {
     const { exportWeChatMp } = await import("./wechat-mp");
     const result = await exportWeChatMp(document, options ?? {});
+    return { artifacts: result.artifacts, audit: result.audit };
+  },
+});
+
+registerExportAdapter({
+  id: "x-article",
+  capabilities: EXPORT_TARGET_CAPABILITIES["x-article"],
+  async export(document, options) {
+    const { exportXArticle } = await import("./x-article");
+    const result = await exportXArticle(document, options ?? {});
     return { artifacts: result.artifacts, audit: result.audit };
   },
 });

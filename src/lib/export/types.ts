@@ -1,4 +1,4 @@
-export type ExportTargetId = "wechat-mp" | "baidu-ku" | (string & {});
+export type ExportTargetId = "wechat-mp" | "x-article" | "baidu-ku" | (string & {});
 export type ExportMode = "copy-html" | "download-html" | "publish";
 
 export type ExportNoteReply = {
@@ -84,6 +84,27 @@ export type WeChatExportResult = {
   plainText: string;
   audit: AuditReport;
   references: string[];
+  artifacts: LocalArtifact[];
+};
+
+export type XArticleMediaAsset = {
+  index: number;
+  kind: "mermaid" | "image";
+  filename: string;
+  alt: string;
+  caption?: string;
+  dataUri: string;
+  mimeType: string;
+  bytes: number;
+};
+
+export type XArticleExportResult = {
+  title: string;
+  html: string;
+  clipboardHtml: string;
+  plainText: string;
+  mediaAssets: XArticleMediaAsset[];
+  audit: AuditReport;
   artifacts: LocalArtifact[];
 };
 

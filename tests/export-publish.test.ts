@@ -5,7 +5,9 @@ import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { migrate } from "../src/lib/db";
 import { composeNotesMarkdown } from "../src/lib/export/notes-markdown";
-import { prepareWechatDocument, runKuPreflight } from "../src/lib/export/server";
+import { GET as getExportTargets } from "../src/app/api/export-targets/route.local";
+import { POST as postXArticlePrepare } from "../src/app/api/articles/[slug]/export/x-article/prepare/route.local";
+import { prepareWechatDocument, prepareXArticleDocument, runKuPreflight } from "../src/lib/export/server";
 import { DeepSeekHarnessAdapter } from "../src/lib/harness/deepseek";
 import { kuPublishSystemPrompt } from "../src/lib/harness/prompts";
 import { registerHarnessAdapter } from "../src/lib/harness/registry";
@@ -123,6 +125,21 @@ describe("publish settings and targets", () => {
 });
 
 describe("export markdown", () => {
+  it("exposes x-article through the local export-targets API", async () => {
+    const response = await getExportTargets();
+    expect(response.status).toBe(200);
+    const body = await response.json() as { targets: Array<Record<string, unknown>> };
+    expect(body.targets).toContainEqual(expect.objectContaining({
+      id: "x-article",
+      label: "X Articles",
+      modes: ["copy-html", "download-html"],
+      supportsNotes: true,
+      requiresBrowser: true,
+      writesRemote: false,
+      usesCredentials: false,
+    }));
+  });
+
   it("keeps quoted code snippets as fenced code blocks", () => {
     const output = composeNotesMarkdown("正文", [{ id: "n1", body: "看这段实现", quoteExact: "const answer = 42;", quoteRaw: "const answer = 42;\nconsole.log(answer);", snippetLanguage: "ts" }]);
     expect(output).toContain("```ts\nconst answer = 42;\nconsole.log(answer);\n```");
@@ -140,6 +157,27 @@ describe("export markdown", () => {
     file("content/secret.png", "secret");
     setupWorkspace("![图](assets/../../secret.png)\n");
     await expect(prepareWechatDocument("existing", root)).rejects.toThrow(/assets\//);
+  });
+
+  it("serves the x-article prepare API with document, assets and mermaid blocks", async () => {
+    mkdirSync(join(root, "content/articles/existing/assets"), { recursive: true });
+    writeFileSync(join(root, "content/articles/existing/assets/tiny.png"), Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64"));
+    setupWorkspace("![图](assets/tiny.png)\n\n```mermaid\ngraph TD; A-->B\n```\n");
+
+    const direct = await prepareXArticleDocument("existing", root);
+    expect(direct.document.assets?.["assets/tiny.png"]).toMatch(/^data:image\/png;base64,/);
+    expect(direct.mermaidBlocks).toHaveLength(1);
+
+    const response = await postXArticlePrepare(new Request("http://127.0.0.1/api/articles/existing/export/x-article/prepare/", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-knowledge-sea-mutation": "1" },
+      body: JSON.stringify({ slug: "existing" }),
+    }), { params: Promise.resolve({ slug: "existing" }) });
+    expect(response.status).toBe(200);
+    const body = await response.json() as { document: { markdown: string; assets?: Record<string, string> }; mermaidBlocks: unknown[] };
+    expect(body.document.markdown).toContain("```mermaid");
+    expect(body.document.assets?.["assets/tiny.png"]).toMatch(/^data:image\/png;base64,/);
+    expect(body.mermaidBlocks).toHaveLength(1);
   });
 });
 
