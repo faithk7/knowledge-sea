@@ -152,6 +152,9 @@ pub async fn job_action(
                 input.prompt.as_deref(),
                 input.profile_id.as_deref(),
             )?;
+            if job.status == JobStatus::Queued {
+                sync_job_side_effects(&state.state, &job, job.status);
+            }
             job
         }
         JobAction::Up | JobAction::Down => {

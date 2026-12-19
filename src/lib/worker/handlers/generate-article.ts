@@ -30,6 +30,26 @@ function slugify(title: string): string {
 
 export type TaxonomyTerm = Taxonomy["topics"][number];
 
+export function stableJobFingerprint(profile: HarnessRequest["profile"], job: { type: string; payloadJson: string }, extra: string[] = []): string {
+  return createHash("sha256").update([profile.backend.id, profile.model, job.type, job.payloadJson, ...extra].join("\0")).digest("hex");
+}
+
+export function encodeRepairCheckpoint(markdown: string, newTerms: TaxonomyTerm[]): string {
+  return JSON.stringify({ markdown, newTerms });
+}
+
+export function decodeRepairCheckpoint(source: string): { markdown: string; newTerms: TaxonomyTerm[] } | null {
+  try {
+    const parsed = JSON.parse(source) as { markdown?: unknown; newTerms?: unknown };
+    if (typeof parsed.markdown !== "string" || !Array.isArray(parsed.newTerms)) return null;
+    if (!parsed.newTerms.every((term): term is TaxonomyTerm =>
+      Boolean(term && typeof term === "object" && typeof (term as TaxonomyTerm).id === "string" && typeof (term as TaxonomyTerm).label === "string"))) return null;
+    return { markdown: parsed.markdown, newTerms: parsed.newTerms };
+  } catch {
+    return null;
+  }
+}
+
 function normalizeLookupKey(value: string): string {
   return value.trim().toLowerCase().replace(/[\s_]+/g, "-");
 }
@@ -339,25 +359,36 @@ export const generateArticleHandler: JobHandler<z.infer<typeof payloadSchema>, {
     const staging = join(process.cwd(), ".data", "staging", ctx.job.id);
     rmSync(staging, { recursive: true, force: true });
     mkdirSync(staging, { recursive: true });
-    const githubTopics = await fetchGithubRepoTopics(payload.repos, ctx.signal);
-    const githubTopicLine = githubTopics.length > 0 ? `\nGitHub 仓库 Topics：${githubTopics.join(", ")}` : "";
+    const fingerprint = stableJobFingerprint(ctx.profile, ctx.job);
     const request: HarnessRequest = {
       jobId: ctx.job.id,
       jobType: ctx.job.type,
       profile: ctx.profile,
       systemPrompt: articleSystemPrompt(taxonomy),
-      userPrompt: `研究主题：${payload.title}\n\n研究要求：\n${payload.prompt}\n\n目标仓库：${payload.repos.join(", ") || "无"}\n建议主题：${payload.suggestedTopics.join(", ") || "无"}\n建议标签：${payload.suggestedTags.join(", ") || "无"}${githubTopicLine}`,
+      userPrompt: `研究主题：${payload.title}\n\n研究要求：\n${payload.prompt}\n\n目标仓库：${payload.repos.join(", ") || "无"}\n建议主题：${payload.suggestedTopics.join(", ") || "无"}\n建议标签：${payload.suggestedTags.join(", ") || "无"}`,
       articleTitle: payload.title,
       repos: payload.repos,
       workingDir: staging,
-      draftStore: { queue: ctx.queue, owner: ctx.job.leaseOwner ?? "" },
+      draftStore: { queue: ctx.queue, owner: ctx.job.leaseOwner ?? "", fingerprint },
       signal: ctx.signal,
       onLog: ctx.log,
+      onActivity: ctx.onActivity,
     };
-    const result = await adapter.run(request);
-    if (ctx.signal.aborted) throw new Error("任务已取消或超时");
-    const normalized = normalizeGeneratedMarkdownDetailed(result.outputText, payload, ctx.profile.id, taxonomy, result.citations ?? [], githubTopics);
-    const markdown = await illustrateParagraphs(adapter, request, normalized.markdown);
+    const checkpointDraft = ctx.queue.articleDraft(ctx.job.id, fingerprint)?.repairSource;
+    const restored = checkpointDraft ? decodeRepairCheckpoint(checkpointDraft) : null;
+    let normalized: { markdown: string; newTerms: TaxonomyTerm[] };
+    if (restored) {
+      ctx.log("info", "已恢复补图前的完整草稿");
+      normalized = restored;
+    } else {
+      const githubTopics = await fetchGithubRepoTopics(payload.repos, ctx.signal);
+      if (githubTopics.length > 0) request.userPrompt += `\nGitHub 仓库 Topics：${githubTopics.join(", ")}`;
+      const result = await adapter.run(request);
+      if (ctx.signal.aborted) throw new Error("任务已取消或超时");
+      normalized = normalizeGeneratedMarkdownDetailed(result.outputText, payload, ctx.profile.id, taxonomy, result.citations ?? [], githubTopics);
+    }
+    const checkpoint = encodeRepairCheckpoint(normalized.markdown, normalized.newTerms);
+    const markdown = await illustrateParagraphs(adapter, request, normalized.markdown, undefined, checkpoint);
     ctx.signal.throwIfAborted();
     writeFileSync(join(staging, "index.md"), markdown);
     const published = await withContentPublishLock(async () => {

@@ -42,7 +42,7 @@ fn pulled_results_restore_completed_history_once() {
             queue.get_job(&job).unwrap().unwrap().status,
             JobStatus::Done
         );
-        assert!(queue.claim_next_job("test", None).unwrap().is_none());
+        assert!(queue.claim_next("test", None).unwrap().is_none());
     }
     let queue = QueueStore::new(open_root_database(root.path()).unwrap());
     queue.append_log(&job, "info", "test").unwrap();
@@ -455,17 +455,22 @@ fn queue_distinct_claims_heartbeat_cancellation_and_terminal_retry() {
     assert!(queue.claim_next("pool", None).unwrap().is_none());
 
     assert!(queue
-        .heartbeat(&claimed_a.id, "wrong-owner", None)
+        .heartbeat(&claimed_a.id, "wrong-owner", None, None)
         .unwrap()
         .is_none());
+    assert!(queue.start_attempt(&claimed_a.id, "pool", 10, Some(5)).unwrap());
     assert_eq!(
         queue
-            .heartbeat(&claimed_a.id, "pool", None)
+            .heartbeat(&claimed_a.id, "pool", Some("2026-01-02T03:04:05.000Z"), None)
             .unwrap()
             .unwrap()
             .lease_owner
             .as_deref(),
         Some("pool")
+    );
+    assert_eq!(
+        queue.get_job(&claimed_a.id).unwrap().unwrap().last_activity_at.as_deref(),
+        Some("2026-01-02T03:04:05.000Z")
     );
     queue.cancel_job(&claimed_a.id).unwrap();
     assert!(queue.is_cancel_requested(&claimed_a.id).unwrap());
@@ -520,14 +525,15 @@ fn queue_backoff_retry_and_stale_lease_recovery() {
     assert_eq!(
         queue
             .recover_stale_jobs(Some(chrono::Utc::now().timestamp_millis() + 2_000), None)
-            .unwrap(),
+            .unwrap()
+            .len(),
         1
     );
     let recovered = queue.get_job(&one_shot.id).unwrap().unwrap();
     assert_eq!(recovered.status, JobStatus::Failed);
     assert!(recovered.error.unwrap().contains("租约过期"));
     assert!(queue
-        .list_job_logs(&one_shot.id)
+        .list_logs(&one_shot.id)
         .unwrap()
         .iter()
         .any(|log| log.level == "warn" && log.message.contains("租约过期")));
@@ -547,7 +553,8 @@ fn stale_recovery_ignores_explicitly_active_jobs() {
                 Some(chrono::Utc::now().timestamp_millis() + 2_000),
                 Some(&active)
             )
-            .unwrap(),
+            .unwrap()
+            .len(),
         0
     );
     assert_eq!(
@@ -572,7 +579,7 @@ fn copied_real_database_rows_load() {
     for job in &jobs {
         assert!(!job.job_type.is_empty());
         assert!(!job.payload_json.is_empty());
-        let logs = queue.list_job_logs(&job.id).expect("load real job logs");
+        let logs = queue.list_logs(&job.id).expect("load real job logs");
         assert!(logs.iter().all(|log| log.job_id == job.id));
     }
 

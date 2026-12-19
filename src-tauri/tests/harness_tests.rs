@@ -47,6 +47,7 @@ fn request(profile: HarnessProfile, cancellation: CancellationToken) -> HarnessR
         workspace_root: None,
         cancellation,
         on_log: noop_log(),
+        on_activity: None,
     }
 }
 
@@ -89,7 +90,7 @@ async fn resumes_truncated_section_after_retry_and_lost_session() {
     req.job_type = job.job_type;
     req.working_dir = Some(root.path().into());
     req.workspace_root = req.working_dir.clone();
-    req.draft_store = Some((queue.clone(), "worker".into()));
+    req.draft_store = Some((queue.clone(), "worker".into(), None));
     let err = DeepSeekHarnessAdapter.run(&req).await.unwrap_err();
     assert!(err.to_string().contains("续写未衔接"), "{err}");
     queue.finish_failed(&job.id, "worker", "failed").unwrap();
@@ -101,12 +102,69 @@ async fn resumes_truncated_section_after_retry_and_lost_session() {
         "---\nslug: test\n---\n\n## 已完成\n\n保留\n\n## 中断\n\n完整\n\n## 参考来源\n\n- 资料"
     );
     assert!(queue.complete_job(&job.id, "worker", &json!({})).unwrap());
+
+    let (checkpoint_job, _) = queue
+        .enqueue_job("rewrite_article", &json!({}), &req.profile.id, None, None, None, None)
+        .unwrap();
+    queue.claim_next("worker", None).unwrap().unwrap();
+    queue
+        .save_repair_source(
+            &checkpoint_job.id,
+            "worker",
+            "checkpoint-fingerprint",
+            r#"{"markdown":"draft","newTerms":[]}"#,
+        )
+        .unwrap();
+    queue
+        .save_repair_source(&checkpoint_job.id, "stale-owner", "checkpoint-fingerprint", "wrong")
+        .unwrap();
+    let checkpoint = queue
+        .article_draft(&checkpoint_job.id, "checkpoint-fingerprint")
+        .unwrap()
+        .expect("upserted checkpoint without prior draft");
+    assert_eq!(
+        checkpoint.repair_source.as_deref(),
+        Some(r#"{"markdown":"draft","newTerms":[]}"#)
+    );
+    assert!(queue.complete_job(&checkpoint_job.id, "worker", &json!({})).unwrap());
     let count: i64 = db
         .lock()
         .unwrap()
         .query_row("SELECT count(*) FROM article_drafts", [], |row| row.get(0))
         .unwrap();
     assert_eq!(count, 0);
+}
+
+#[tokio::test]
+async fn persists_cleared_stale_session_before_next_failure() {
+    use knowledge_sea_lib::store::{db::open_database, queue::{ArticleDraft, QueueStore}};
+    let _guard = env_lock().lock().await;
+    let root = tempfile::tempdir().unwrap();
+    write_profiles(root.path());
+    let mut profile = resolve_profile(root.path(), Some("deep-research-default"), ProfileKind::GenerateArticle).unwrap();
+    let BackendConfig::Dsh { binary, .. } = &mut profile.backend else { panic!("expected dsh") };
+    *binary = concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/fixtures/dsh-stale-session.cjs").into();
+    let db = open_database(":memory:").unwrap();
+    let queue = QueueStore::new(db);
+    let (job, _) = queue.enqueue_job("generate_article", &json!({}), &profile.id, None, None, None, None).unwrap();
+    queue.claim_next("worker", None).unwrap().unwrap();
+    let fingerprint = "stable-fingerprint";
+    queue.save_article_draft(&job.id, "worker", fingerprint, &ArticleDraft {
+        repair_source: None,
+        session_id: "dead".into(),
+        markdown: "## 中断\n\n截断".into(),
+        max_tokens: 32768,
+    }).unwrap();
+    let mut req = request(profile, CancellationToken::new());
+    req.job_id = job.id.clone();
+    req.job_type = job.job_type.clone();
+    req.working_dir = Some(root.path().into());
+    req.workspace_root = Some(root.path().into());
+    req.draft_store = Some((queue.clone(), "worker".into(), Some(fingerprint.into())));
+    let err = DeepSeekHarnessAdapter.run(&req).await.unwrap_err();
+    assert!(err.to_string().contains("dsh 退出码 1"), "{err}");
+    assert!(root.path().join(".data/research").join(&job.id).join(format!("ks-dsh-{fingerprint}")).join("fresh").exists());
+    assert_eq!(queue.article_draft(&job.id, fingerprint).unwrap().unwrap().session_id, "");
 }
 
 #[test]
@@ -256,7 +314,8 @@ fn profile_serializes_camel_case_for_api_consumers() {
     )
     .expect("profile");
     let json = serde_json::to_value(&profile).expect("serialize");
-    assert_eq!(json["timeoutSec"], json!(3600));
+    assert_eq!(json["timeoutSec"], json!(10800));
+    assert_eq!(json["idleTimeoutSec"], json!(900));
     assert_eq!(json["contextBudgetChars"], json!(240000));
     assert_eq!(json["backend"]["type"], json!("dsh"));
     assert_eq!(json["backend"]["dshProfile"], json!("headless"));
@@ -296,6 +355,9 @@ fn dsh_ndjson_parser_tracks_tools_progress_and_final() {
     assert!(parser
         .parse_line(r#"{"type":"tool_result","callId":"unknown","status":"error"}"#)
         .is_empty());
+    let ordinary = parser.parse_line(r#"{"type":"text","text":"普通正文片段"}"#);
+    assert!(ordinary.is_empty());
+    assert!(parser.last_progress);
     assert_eq!(
         parser.parse_line(r#"{"type":"text","text":"研究进度：核对源码\n细节"}"#)[0].1,
         "研究进度：核对源码"
@@ -748,6 +810,7 @@ fn http_profile(endpoint: String, model: &str) -> HarnessProfile {
         },
         model: model.into(),
         timeout_sec: 10,
+        idle_timeout_sec: None,
         thinking: false,
         context_budget_chars: 1000,
         tools: knowledge_sea_lib::harness::profiles::HarnessTools {

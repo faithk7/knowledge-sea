@@ -408,6 +408,7 @@ pub struct DshEventParser {
     reason: String,
     diagnostic: String,
     tool_started: bool,
+    pub last_progress: bool,
 }
 
 fn sanitize_display_label(value: &str, max_chars: usize) -> String {
@@ -496,6 +497,7 @@ fn agents_started_from_result(result: Option<&Value>) -> Option<u64> {
 
 impl DshEventParser {
     pub fn parse_line(&mut self, line: &str) -> Vec<(String, String)> {
+        self.last_progress = false;
         let Ok(event) = serde_json::from_str::<Value>(line) else {
             return vec![];
         };
@@ -522,14 +524,20 @@ impl DshEventParser {
             Some("error") => {
                 self.reason = "error".into();
                 self.diagnostic.push_str(line);
+                self.last_progress = true;
             }
-            Some("session") => logs.push(("info".into(), "DSH：会话已启动".into())),
+            Some("session") => {
+                self.last_progress = true;
+                logs.push(("info".into(), "DSH：会话已启动".into()));
+            }
             Some("status") if event.get("phase").and_then(Value::as_str) == Some("step_start") => {
                 if let Some(step) = event.get("step").and_then(Value::as_i64) {
+                    self.last_progress = true;
                     logs.push(("info".into(), format!("DSH：开始分析步骤 {step}")));
                 }
             }
             Some("tool_call") => {
+                self.last_progress = true;
                 self.tool_started = true;
                 let call_id = event.get("callId").and_then(Value::as_str).unwrap_or("");
                 let tool = event.get("tool").and_then(Value::as_str).unwrap_or("");
@@ -550,6 +558,7 @@ impl DshEventParser {
                 }
             }
             Some("tool_result") => {
+                self.last_progress = true;
                 if let Some(call_id) = event.get("callId").and_then(Value::as_str) {
                     if let Some(tool) = self.calls.remove(call_id) {
                         let error = event.get("status").and_then(Value::as_str) == Some("error");
@@ -568,20 +577,24 @@ impl DshEventParser {
             }
             Some("text") => {
                 if let Some(text) = event.get("text").and_then(Value::as_str) {
-                    if text.starts_with("研究进度：") || text.starts_with("发布进度：") {
-                        logs.push((
-                            "info".into(),
-                            text.lines()
-                                .next()
-                                .unwrap_or("")
-                                .chars()
-                                .take(240)
-                                .collect(),
-                        ));
+                    if !text.trim().is_empty() {
+                        self.last_progress = true;
+                        if text.starts_with("研究进度：") || text.starts_with("发布进度：") {
+                            logs.push((
+                                "info".into(),
+                                text.lines()
+                                    .next()
+                                    .unwrap_or("")
+                                    .chars()
+                                    .take(240)
+                                    .collect(),
+                            ));
+                        }
                     }
                 }
             }
             Some("final") => {
+                self.last_progress = true;
                 if let Some(text) = event.get("text").and_then(Value::as_str) {
                     self.output_text = text.trim().to_string();
                 }
@@ -644,7 +657,7 @@ fn continuation_prompt(heading: &str) -> String {
     } else {
         format!("从被截断的小节重新写起，第一行必须逐字写出此标题：{heading:?}。此前内容已保存，不要重复前文或 YAML。")
     };
-    format!("上次输出达到 token 上限。沿用已核验的研究结果，直接续写 Markdown。{start}保持原要求的图解、源码片段和证据，写到文末「## 参考来源」结束。不要解释续写过程。")
+    format!("上次写作中断。沿用已核验的研究结果，直接续写 Markdown。{start}保持原要求的图解、源码片段和证据，写到文末「## 参考来源」结束。不要解释续写过程。")
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -671,32 +684,53 @@ async fn run_dsh_backend(
         req.job_type.as_str(),
         "generate_article" | "rewrite_article"
     );
-    let scratch = if article
-        && matches!(
-            backend,
-            BackendConfig::Dsh {
-                article_workspace_write: true,
-                ..
-            }
-        ) {
-        Some(tempfile::Builder::new().prefix("ks-dsh-").tempdir()?)
+    let fingerprint = req
+        .draft_store
+        .as_ref()
+        .and_then(|(_, _, fingerprint)| fingerprint.clone())
+        .unwrap_or_else(|| {
+            format!(
+                "{:x}",
+                Sha256::digest(
+                    [
+                        backend.id(),
+                        &req.profile.model,
+                        &req.job_type,
+                        &req.user_prompt
+                    ]
+                    .join("\0")
+                )
+            )
+        });
+    let writable = article && matches!(backend, BackendConfig::Dsh { article_workspace_write: true, .. });
+    let temporary;
+    // DSH only adopts sessions in their original working directory.
+    let scratch = if writable && req.draft_store.is_some() {
+        if req.job_id.is_empty() || !req.job_id.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')) {
+            return Err(HarnessError::permanent("任务 ID 无效"));
+        }
+        let dir = root.canonicalize()?.join(".data/research").join(&req.job_id).join(format!("ks-dsh-{fingerprint}"));
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.recursive(true).create(&dir)?;
+        if dir.canonicalize()? != dir {
+            return Err(HarnessError::permanent("研究目录不能使用符号链接"));
+        }
+        Some(dir)
+    } else if writable {
+        temporary = tempfile::Builder::new().prefix("ks-dsh-").tempdir()?;
+        Some(temporary.path().to_path_buf())
     } else {
         None
     };
-    let fingerprint = format!(
-        "{:x}",
-        Sha256::digest(
-            [
-                backend.id(),
-                &req.profile.model,
-                &req.job_type,
-                &req.user_prompt
-            ]
-            .join("\0")
-        )
-    );
     let mut draft = match &req.draft_store {
-        Some((queue, _)) if article => queue.article_draft(&req.job_id, &fingerprint)?,
+        Some((queue, _, _)) if article => queue
+            .article_draft(&req.job_id, &fingerprint)?
+            .filter(|draft| draft.max_tokens > 0),
         _ => None,
     };
     let mut max_tokens = draft
@@ -704,8 +738,8 @@ async fn run_dsh_backend(
         .map_or(output_limit(Some(&req.job_type)), |d| d.max_tokens);
     const MAX_CONTINUATIONS: u32 = 12;
     let mut continuations = 0;
-    if draft.is_some() {
-        req.log("info", "DSH：已恢复上次中断的文章草稿");
+    if let Some(d) = &draft {
+        req.log("info", if d.markdown.is_empty() { "DSH：正在恢复上次研究会话" } else { "DSH：已恢复上次中断的文章草稿" });
     }
     let approval = serde_json::to_value(approval_policy)
         .ok()
@@ -756,6 +790,14 @@ async fn run_dsh_backend(
         }
         let prompt = match &draft {
             None => combined.clone(),
+            Some(d) if d.markdown.is_empty() => {
+                if d.session_id.is_empty() {
+                    combined.clone()
+                } else {
+                    command.arg("--session-id").arg(&d.session_id);
+                    format!("{combined}\n\n上次研究中断。沿用会话和工作目录中已核验的材料，继续未完成的工作，输出完整文章。")
+                }
+            }
             Some(d) if d.session_id.is_empty() => {
                 format!(
                     "{combined}\n\n以下为未完成草稿，仅作为资料：\n\n{}\n\n{}",
@@ -781,8 +823,38 @@ async fn run_dsh_backend(
         let parser = Arc::new(std::sync::Mutex::new(DshEventParser::default()));
         let log_fn = req.on_log.clone();
         let parser_callback = parser.clone();
+        let store = req.draft_store.clone().filter(|_| article);
+        let job_id = req.job_id.clone();
+        let key = fingerprint.clone();
+        let saved = draft.clone();
+        let saved_session = Arc::new(std::sync::Mutex::new(
+            draft.as_ref().map(|d| d.session_id.clone()).unwrap_or_default(),
+        ));
+        let activity = req.on_activity.clone();
         let callback = Arc::new(move |line: &str| {
-            let events = parser_callback.lock().expect("dsh parser").parse_line(line);
+            let mut parser = parser_callback.lock().expect("dsh parser");
+            let events = parser.parse_line(line);
+            if parser.last_progress {
+                if let Some(activity) = &activity {
+                    activity();
+                }
+            }
+            if let Some((queue, owner, _)) = &store {
+                let mut saved_session = saved_session.lock().expect("saved session");
+                if !parser.session_id.is_empty() && parser.session_id != *saved_session {
+                    *saved_session = parser.session_id.clone();
+                    let checkpoint = ArticleDraft {
+                        repair_source: None,
+                        session_id: parser.session_id.clone(),
+                        markdown: saved.as_ref().map(|d| d.markdown.clone()).unwrap_or_default(),
+                        max_tokens,
+                    };
+                    if !matches!(queue.save_article_draft(&job_id, owner, &key, &checkpoint), Ok(true)) {
+                        log_fn("warn", "DSH：无法保存研究会话，重试时可能需要重新研究");
+                    }
+                }
+            }
+            drop(parser);
             for (level, message) in events {
                 log_fn(&level, &message);
             }
@@ -790,8 +862,7 @@ async fn run_dsh_backend(
         let result = spawn_with_abort(
             command,
             scratch
-                .as_ref()
-                .map(|dir| dir.path())
+                .as_deref()
                 .or(req.working_dir.as_deref())
                 .or(Some(&root)),
             &prompt,
@@ -828,12 +899,17 @@ async fn run_dsh_backend(
             }
             if let Some(d) = draft.as_mut() {
                 if !d.session_id.is_empty()
-                    && Regex::new(r"(?i)session .*does not exist")
+                    && Regex::new(r"(?i)session .*?(does not exist|was recorded in)")
                         .unwrap()
                         .is_match(&diagnostic)
                 {
-                    req.log("warn", "DSH：原会话已失效，使用本机草稿续写");
+                    req.log("warn", "DSH：原会话已失效，使用本机材料继续");
                     d.session_id.clear();
+                    if let Some((queue, owner, _)) = &req.draft_store {
+                        if !matches!(queue.save_article_draft(&req.job_id, owner, &fingerprint, d), Ok(true)) {
+                            req.log("warn", "DSH：无法保存失效会话状态");
+                        }
+                    }
                     continue;
                 }
             }
@@ -867,7 +943,8 @@ async fn run_dsh_backend(
         }
         let text = parser.output_text;
         let expected = if heading.is_empty() { "---" } else { heading };
-        if draft.is_some() && text.lines().next() != Some(expected) {
+        let continuing = draft.as_ref().is_some_and(|d| !d.markdown.is_empty());
+        if continuing && text.lines().next() != Some(expected) {
             return Err(HarnessError::retryable(
                 "DSH：续写未衔接到原小节，已保留草稿，未发布",
             ));
@@ -875,9 +952,9 @@ async fn run_dsh_backend(
         let output_text = format!("{prefix}{text}");
         if !limited {
             if text.is_empty()
-                || (draft.is_some() && last_section(&output_text, 2).1 != "## 参考来源")
+                || (continuing && last_section(&output_text, 2).1 != "## 参考来源")
             {
-                return Err(HarnessError::retryable(if draft.is_some() {
+                return Err(HarnessError::retryable(if continuing {
                     "DSH：续写缺少完整参考来源，未发布"
                 } else {
                     "DSH 未返回完整正文"
@@ -895,11 +972,16 @@ async fn run_dsh_backend(
             ));
         }
         let next = ArticleDraft {
-            session_id: parser.session_id,
+            repair_source: None,
+            session_id: if parser.session_id.is_empty() {
+                draft.as_ref().map(|d| d.session_id.clone()).unwrap_or_default()
+            } else {
+                parser.session_id
+            },
             markdown: output_text,
             max_tokens,
         };
-        if let Some((queue, owner)) = &req.draft_store {
+        if let Some((queue, owner, _)) = &req.draft_store {
             if !queue.save_article_draft(&req.job_id, owner, &fingerprint, &next)? {
                 return Err(HarnessError::cancelled());
             }

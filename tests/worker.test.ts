@@ -17,6 +17,7 @@ import { POST as jobAction } from "../src/app/api/jobs/[id]/route.local";
 import * as database from "../src/lib/db";
 import { repoNameFromUrl } from "../src/lib/harness/mcp";
 import { registerHarnessAdapter } from "../src/lib/harness/registry";
+import { DeepSeekHarnessAdapter } from "../src/lib/harness/deepseek";
 import type { HarnessAdapter } from "../src/lib/harness/types";
 import { QueueStore } from "../src/lib/store/queue";
 import { StateStore } from "../src/lib/store/state";
@@ -558,6 +559,86 @@ describe("worker handlers", () => {
     await expect(running).resolves.toBe(false);
     expect(queue.getJob(job.id)?.status).toBe("cancelled");
     expect(state.getNote(note.id)?.status).toBe("open");
+  });
+
+  it.each([["pause", "无进展"], ["keep-progressing", "本次执行达到 2s"]])("resumes interrupted research after %s", async (instruction, reason) => {
+    const config = join(root, "config", "profiles.yml");
+    const binary = join(originalRoot, "tests/fixtures/dsh-checkpoint.cjs");
+    writeFileSync(config, readFileSync(config, "utf8").replace("binary: dsh", "binary: " + binary)
+      .replace("idle_timeout_sec: 900", "idle_timeout_sec: 1")
+      .replace("timeout_sec: 10800", "timeout_sec: 2"));
+    const { state, queue } = stores();
+    const { job } = queue.enqueueJob({ type: "rewrite_article", profileId: "deep-research-default", payload: { slug: "existing", instruction, useDeepWiki: false } });
+    const adapter = new DeepSeekHarnessAdapter();
+    vi.spyOn(MockAdapter.prototype, "run").mockImplementation(async req => ({ citations: [], ...await adapter.run(req) }));
+    const run = () => runJob(queue.claimNext("worker")!, queue, state);
+    expect(await run()).toBe(false);
+    expect(queue.getJob(job.id)).toMatchObject({ status: "queued", error: expect.stringContaining(reason), attemptStartedAt: null });
+    expect(queue.listLogs(job.id).filter(l => l.message.includes("任务超时"))).toHaveLength(1);
+    expect(JSON.stringify(queue.listLogs(job.id))).not.toContain("checkpoint-session");
+    expect(JSON.stringify(queue.listLogs(job.id))).not.toContain("DSH：收到正文片段");
+    state.db.prepare("UPDATE jobs SET run_after = created_at WHERE id = ?").run(job.id);
+    expect(await run()).toBe(true);
+    const done = queue.getJob(job.id)!;
+    expect(done.attempts).toBe(2);
+    expect(Date.parse(done.attemptStartedAt!)).toBeGreaterThan(Date.parse(done.startedAt!));
+    expect(queue.keepResearch(job.id)).toBe(false);
+  });
+
+  it("resumes diagram repair without repeating completed research or flaky GitHub topic fetches", async () => {
+    const config = join(root, "config", "profiles.yml");
+    const binary = join(originalRoot, "tests/fixtures/dsh-checkpoint.cjs");
+    writeFileSync(config, readFileSync(config, "utf8").replace("binary: dsh", "binary: " + binary));
+    process.env.KNOWLEDGE_SEA_SKIP_GITHUB_TOPICS = "0";
+    writeRepoArticle("existing", "已有文章", "https://github.com/org/repo");
+    let topicFetches = 0;
+    vi.stubGlobal("fetch", vi.fn(async () => {
+      topicFetches += 1;
+      if (topicFetches > 1) throw new Error("flaky GitHub topics");
+      return new Response(JSON.stringify({ topics: ["mcp-server"] }), { status: 200 });
+    }));
+    const { state, queue } = stores();
+    const { job } = queue.enqueueJob({ type: "rewrite_article", profileId: "deep-research-default", payload: { slug: "existing", instruction: "pause-repair", useDeepWiki: false } });
+    const adapter = new DeepSeekHarnessAdapter();
+    let repairs = 0;
+    vi.spyOn(MockAdapter.prototype, "run").mockImplementation(async req => {
+      if (req.jobType !== "repair_diagrams") return { citations: [], ...await adapter.run(req) };
+      if (++repairs === 1) throw new Error("interrupted");
+      const [{ line }] = JSON.parse(req.userPrompt);
+      return { citations: [], outputText: JSON.stringify([{ line, title: "提交", kind: "activity", nodes: ["校验", "提交"], edges: [[0, 1, "通过"]] }]) };
+    });
+    const run = () => runJob(queue.claimNext("worker")!, queue, state);
+    expect(await run()).toBe(false);
+    state.db.prepare("UPDATE jobs SET run_after = created_at WHERE id = ?").run(job.id);
+    expect(await run()).toBe(true);
+    expect(queue.listLogs(job.id).some(l => l.message.includes("已恢复补图前的完整草稿"))).toBe(true);
+    expect(topicFetches).toBe(1);
+    expect(queue.keepResearch(job.id)).toBe(false);
+  });
+
+  it("clears a repair checkpoint after permanent two-pass failure so manual retry is not trapped", async () => {
+    const config = join(root, "config", "profiles.yml");
+    const binary = join(originalRoot, "tests/fixtures/dsh-checkpoint.cjs");
+    writeFileSync(config, readFileSync(config, "utf8").replace("binary: dsh", "binary: " + binary));
+    const { state, queue } = stores();
+    const { job } = queue.enqueueJob({ type: "rewrite_article", profileId: "deep-research-default", payload: { slug: "existing", instruction: "pause-repair", useDeepWiki: false } });
+    const adapter = new DeepSeekHarnessAdapter();
+    let repairs = 0;
+    vi.spyOn(MockAdapter.prototype, "run").mockImplementation(async req => {
+      if (req.jobType !== "repair_diagrams") return { citations: [], ...await adapter.run(req) };
+      repairs += 1;
+      return { citations: [], outputText: "[]" };
+    });
+    const run = () => runJob(queue.claimNext("worker")!, queue, state);
+    expect(await run()).toBe(false);
+    expect(repairs).toBe(2);
+    expect(queue.getJob(job.id)?.status).toBe("failed");
+    const checkpoint = state.db.prepare("SELECT repair_source AS repairSource FROM article_drafts WHERE job_id = ?").get(job.id) as { repairSource: string | null } | undefined;
+    expect(checkpoint?.repairSource).toBeNull();
+    queue.retryJob(job.id);
+    expect(await run()).toBe(true);
+    expect(repairs).toBe(2);
+    expect(queue.getJob(job.id)?.status).toBe("done");
   });
 
   it("aborts an over-time job and schedules it for retry instead of blocking forever", async () => {

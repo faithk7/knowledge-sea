@@ -34,6 +34,7 @@ export type HarnessProfile = {
   backend: HarnessBackend;
   model: string;
   timeoutSec: number;
+  idleTimeoutSec?: number;
   thinking: boolean;
   contextBudgetChars: number;
   tools: {
@@ -53,9 +54,10 @@ export interface HarnessRequest {
   articleTitle?: string;
   repos?: string[];
   workingDir?: string;
-  draftStore?: { queue: import("../store/queue").QueueStore; owner: string };
+  draftStore?: { queue: import("../store/queue").QueueStore; owner: string; root?: string; fingerprint?: string };
   signal: AbortSignal;
   onLog: (level: "info" | "warn" | "error", msg: string) => void;
+  onActivity?: () => void;
 }
 
 export type HarnessCitation = { label: string; url?: string; source: string };

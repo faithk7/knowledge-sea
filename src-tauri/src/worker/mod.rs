@@ -28,6 +28,7 @@ pub struct JobContext {
     pub queue: QueueStore,
     pub adapter: Arc<dyn HarnessRunner>,
     pub on_log: LogCallback,
+    pub on_activity: crate::harness::ActivityCallback,
 }
 
 impl JobContext {
@@ -58,7 +59,6 @@ impl JobContext {
     }
 
     pub fn log(&self, level: &str, message: &str) {
-        let _ = self.queue.append_job_log(&self.job.id, level, message);
         (self.on_log)(level, message);
     }
 }

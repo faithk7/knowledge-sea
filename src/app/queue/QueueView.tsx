@@ -10,6 +10,25 @@ function parseJobData(json: string | null): Record<string, unknown> | null {
 
 type JobAction = "cancel" | "retry" | "up" | "down";
 
+function duration(seconds: number) {
+  const s = Math.max(0, Math.floor(seconds));
+  return [Math.floor(s / 3600), Math.floor(s / 60) % 60, s % 60].map(n => String(n).padStart(2, "0")).join(":");
+}
+
+function AttemptClock({ job, now }: { job: Job; now: number }) {
+  if (job.status !== "running" || !job.attemptStartedAt || !job.lastActivityAt || !job.timeoutSec) return null;
+  const elapsed = (now - Date.parse(job.attemptStartedAt)) / 1000;
+  const quiet = (now - Date.parse(job.lastActivityAt)) / 1000;
+  return (
+    <div className="meta">
+      <span>本次已运行 {duration(elapsed)}</span>
+      <time dateTime={job.lastActivityAt}>最近进展 {new Date(job.lastActivityAt).toLocaleTimeString()}</time>
+      {job.idleTimeoutSec && <span>无进展倒计时 {duration(job.idleTimeoutSec - quiet)}</span>}
+      <span>本次剩余 {duration(job.timeoutSec - elapsed)}</span>
+    </div>
+  );
+}
+
 export const QUEUE_UPDATED_EVENT = "knowledge-sea:queue-updated";
 
 export const jobLabels = { running: "进行中", queued: "排队中", done: "已完成", failed: "失败", cancelled: "已取消" };
@@ -26,6 +45,7 @@ export function QueueView({ articleTitles }: { articleTitles: Record<string, str
   const [filter, setFilter] = useState<JobStatus | "all">("all");
   const [loadError, setLoadError] = useState(false);
   const [jobs, setJobs] = useState<Job[]>([]);
+  const [now, setNow] = useState(0);
   const [logs, setLogs] = useState<Record<string, JobLog[]>>({});
   const [expanded, setExpanded] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
@@ -40,6 +60,7 @@ export function QueueView({ articleTitles }: { articleTitles: Record<string, str
       const response = await fetch("/api/jobs/");
       if (!response.ok) throw new Error();
       setJobs((await response.json()).jobs);
+      setNow(Date.now());
       setLoadError(false);
     } catch {
       setLoadError(true);
@@ -59,6 +80,13 @@ export function QueueView({ articleTitles }: { articleTitles: Record<string, str
       clearInterval(timer);
     };
   }, [load, local]);
+
+  const hasRunningJobs = jobs.some((job) => job.status === "running");
+  useEffect(() => {
+    if (!local || !hasRunningJobs) return;
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [hasRunningJobs, local]);
 
   const expandedStatus = jobs.find((job) => job.id === expanded)?.status;
   useEffect(() => {
@@ -229,6 +257,7 @@ export function QueueView({ articleTitles }: { articleTitles: Record<string, str
                 {job.startedAt ? <time>开始 {new Date(job.startedAt).toLocaleString()}</time> : null}
                 {job.finishedAt ? <time>结束 {new Date(job.finishedAt).toLocaleString()}</time> : null}
               </div>
+              <AttemptClock job={job} now={now} />
               {job.status === "queued" && job.rateLimitWaitMs > 0 && !job.error && (
                 <p className="hint" role="status">
                   模型服务限流（429），预计 <time dateTime={job.runAfter}>{new Date(job.runAfter).toLocaleString()}</time> 后{job.rateLimitRetries ? "重试" : "开始"}

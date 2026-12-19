@@ -104,6 +104,7 @@ pub struct HarnessProfile {
     pub backend: BackendConfig,
     pub model: String,
     pub timeout_sec: u64,
+    pub idle_timeout_sec: Option<u64>,
     pub thinking: bool,
     pub context_budget_chars: usize,
     pub tools: HarnessTools,
@@ -237,6 +238,7 @@ struct ProfileWire {
     model: String,
     #[serde(default = "default_timeout")]
     timeout_sec: u64,
+    idle_timeout_sec: Option<u64>,
     #[serde(default)]
     thinking: bool,
     #[serde(default = "default_budget")]
@@ -438,7 +440,8 @@ pub fn load_profiles(root: &Path) -> Result<ProfilesConfig> {
             bail!("profile「{id}」配置无效");
         }
         if p.timeout_sec == 0
-            || p.timeout_sec > 3600
+            || p.timeout_sec > 10800
+            || p.idle_timeout_sec.is_some_and(|s| !(1..=10800).contains(&s))
             || p.context_budget_chars == 0
             || p.context_budget_chars > 500_000
         {
@@ -460,6 +463,7 @@ pub fn load_profiles(root: &Path) -> Result<ProfilesConfig> {
                 backend,
                 model: env_model.clone().unwrap_or(p.model),
                 timeout_sec: p.timeout_sec,
+                idle_timeout_sec: p.idle_timeout_sec,
                 thinking: p.thinking,
                 context_budget_chars: p.context_budget_chars,
                 tools: HarnessTools {

@@ -328,7 +328,8 @@ describe("configurable harness backends", () => {
     expect(profile.backend.type).toBe("dsh");
     expect(profile.backend.id).toBe("dsh-oneapi");
     expect(profile.model).toBe("DeepSeek-V4.1-Flash-1214");
-    expect(profile.timeoutSec).toBe(3600);
+    expect(profile.timeoutSec).toBe(10800);
+    expect(profile.idleTimeoutSec).toBe(900);
     expect(profile.contextBudgetChars).toBe(240000);
 
     if (profile.backend.type !== "dsh") throw new Error("Expected dsh backend");
@@ -410,6 +411,8 @@ describe("configurable harness backends", () => {
     const parser = new DshEventParser();
     const line = (event: unknown) => JSON.stringify(event);
 
+    expect(parser.parseLine(line({ type: "text", text: "普通正文片段" }))).toEqual([]);
+    expect(parser.lastProgress).toBe(true);
     expect(parser.parseLine(line({
       type: "tool_call",
       callId: "w1",
@@ -517,7 +520,7 @@ describe("configurable harness backends", () => {
     const run = () => new DeepSeekHarnessAdapter().run({
       jobId: job.id, jobType: "rewrite_article", workingDir: root,
       profile: { ...profile, backend },
-      draftStore: { queue, owner: "worker" }, systemPrompt: "写文章", userPrompt: "改写",
+      draftStore: { queue, owner: "worker", root }, systemPrompt: "写文章", userPrompt: "改写",
       signal: new AbortController().signal, onLog,
     });
     await expect(run()).rejects.toThrow("续写未衔接");
@@ -571,7 +574,7 @@ process.exitCode = completed ? 0 : 1;`, { mode: 0o755 });
     const claimed = queue.claimNext("worker")!;
     queue.saveArticleDraft(job.id, "worker", "a", draft);
     queue.scheduleRetry(claimed, "timeout");
-    expect(queue.articleDraft(job.id, "a")).toEqual(draft);
+    expect(queue.articleDraft(job.id, "a")).toEqual({ ...draft, repairSource: null });
     queue.cancelJob(job.id);
     expect(queue.articleDraft(job.id, "a")).toBeUndefined();
     db.close();
@@ -613,6 +616,32 @@ process.stdin.on("end", () => {
       ["warn", "DSH：工具 web_search 失败"],
       ["info", "DSH：已收到最终结果"],
     ]);
+  });
+
+  it("persists a cleared stale DSH session before the next failure", async () => {
+    const profile = getProfile("deep-research-default");
+    if (profile.backend.type !== "dsh") throw new Error("Expected dsh backend");
+    const binary = join(process.cwd(), "tests/fixtures/dsh-stale-session.cjs");
+    const db = openDatabase(":memory:");
+    const queue = new QueueStore(db);
+    const { job } = queue.enqueueJob({ type: "generate_article", payload: {}, profileId: profile.id });
+    queue.claimNext("worker");
+    const fingerprint = "stable-fingerprint";
+    queue.saveArticleDraft(job.id, "worker", fingerprint, { sessionId: "dead", markdown: "## 中断\n\n截断", maxTokens: 32768 });
+    await expect(new DeepSeekHarnessAdapter().run({
+      jobId: job.id,
+      jobType: "generate_article",
+      profile: { ...profile, backend: { ...profile.backend, binary } },
+      systemPrompt: "写文章",
+      userPrompt: "研究主题",
+      workingDir: root,
+      draftStore: { queue, owner: "worker", root, fingerprint },
+      signal: new AbortController().signal,
+      onLog: vi.fn(),
+    })).rejects.toThrow("dsh 退出码 1");
+    expect(existsSync(join(root, ".data", "research", job.id, `ks-dsh-${fingerprint}`, "fresh"))).toBe(true);
+    expect(queue.articleDraft(job.id, fingerprint)?.sessionId).toBe("");
+    db.close();
   });
 
   it("recognizes structured DSH limits and flags a publish after tool execution", async () => {

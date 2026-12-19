@@ -32,7 +32,8 @@ const profileSchema = z.object({
   adapter: z.string().min(1),
   backend: z.string().min(1).optional(),
   model: z.string().min(1),
-  timeout_sec: z.number().int().positive().max(3600).default(300),
+  timeout_sec: z.number().int().positive().max(10800).default(300),
+  idle_timeout_sec: z.number().int().positive().max(10800).optional(),
   thinking: z.boolean().default(false),
   context_budget_chars: z.number().int().positive().max(500000).default(48000),
   tools: z.object({
@@ -109,6 +110,7 @@ export function loadProfiles(root = process.cwd()): Map<string, HarnessProfile> 
           backend,
           model: envModel || p.model,
           timeoutSec: p.timeout_sec,
+          idleTimeoutSec: p.idle_timeout_sec,
           thinking: p.thinking,
           contextBudgetChars: p.context_budget_chars,
           tools: {

@@ -4,6 +4,8 @@
 **日期：** 2026-12-05  
 **配套文档：** [产品需求文档（PRD）](./PRD.md)
 
+当前桌面应用内嵌 Rust 服务与 Worker（`src-tauri/`），直接托管 Vite SPA；本文同时描述与其保持行为一致的原版 Next.js/Node 运行时（`src/`）。
+
 ---
 
 ## 1. 核心设计原则
@@ -191,7 +193,7 @@ CREATE VIRTUAL TABLE search_fts USING fts5(
           │    │                     （attempts < max_attempts）
    取消   │    │ 事务原子领取（lease_expires_at = now + 60s）
           │    ▼
-          │ [running] ── 每 15s 心跳续约
+          │ [running] ── 每 1s 心跳续约
           │   │  │  │
    取消   │   │  │  └──► 失败（attempts >= max_attempts）或校验未通过
           ▼   │  │                     │
@@ -202,9 +204,10 @@ CREATE VIRTUAL TABLE search_fts USING fts5(
 ```
 
 ### 5.2 关键健壮性机制
-- **原子领取与并发控制**：Worker 默认串行消费（并发度 `1`，避免触发模型或 MCP 限流），通过单条 SQLite 事务（`UPDATE ... WHERE id = (SELECT ...) RETURNING *`）原子领任务，防止多实例重复执行。
-- **僵尸任务回收（Stale Lease Sweeper）**：Worker 启动时及每 30 秒扫描一次 `status = 'running' AND lease_expires_at < now` 的任务；未超重试上限则按指数退避（`30s`、`2m`、`10m`）重新放回 `queued`，超限则转入 `failed`。
-- **硬超时与进程组清理**：每个任务绑定 `AbortController` 与 Profile 级超时（如深度文章生成 10 分钟、问答 2 分钟）。心跳阶段同步检查数据库是否被标记为 `cancelled`，触发中止时对子进程组执行 `SIGTERM` -> 宽限期后 `SIGKILL`。
+- **原子领取与并发控制**：Worker 默认并发消费 5 个任务，通过单条 SQLite 事务（`UPDATE ... WHERE id = (SELECT ...) RETURNING *`）原子领任务，防止多实例重复执行；持久化 `provider_cooldowns` 在 429 时按服务协调退避，避免并发任务反复触发限流。
+- **僵尸任务回收（Stale Lease Sweeper）**：Worker 启动时及每 2 秒扫描一次 `status = 'running' AND lease_expires_at < now` 的任务；未超重试上限则按指数退避（`30s`、`2m`、`10m`）重新放回 `queued`，超限则转入 `failed`。
+- 默认深度研究配置下，生成和改写文章的每次尝试最多运行 3 小时（`timeout_sec`），连续 15 分钟无进展则提前停止（`idle_timeout_sec`）。分析步骤、工具调用、研究进度和正文输出会在内存中刷新空闲计时，并随每 1 秒的租约心跳同步到 `last_activity_at`；普通正文流不会写入冗余日志，超时或取消日志也不会伪装成进展。限流排队期间不计时。未设置 `idle_timeout_sec` 的配置只使用 `timeout_sec`。超时后向子进程组发送 `SIGTERM`，宽限期过后用 `SIGKILL` 清理。
+- DSH 将研究材料保存在 `.data/research/<任务 ID>/` 下，SQLite 私有草稿表记录会话、截断的正文及补图前的完整正文。检查点指纹由任务输入、文章正文与笔记内容计算，不受 GitHub Topics 等易变上下文影响。已进入补图的任务在处理器入口直接恢复正文并跳过重复研究；补图永久失败会清除该检查点，而超时、限流或网络中断仍保留它。完成、取消或删除任务后由 Worker 清理研究材料。
 - **幂等键去重**：同一 `(type, 目标标识)` 在存在 `queued` 或 `running` 任务时直接复用原任务，防止连点造成重复生成。
 
 ---

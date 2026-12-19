@@ -12,6 +12,7 @@ export type JobContext<TPayload> = {
   queue: QueueStore;
   state: StateStore;
   log: (level: "info" | "warn" | "error", message: string) => void;
+  onActivity: () => void;
 };
 
 export type JobHandler<TPayload = unknown, TResult = unknown> = {

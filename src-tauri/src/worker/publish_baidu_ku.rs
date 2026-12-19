@@ -531,6 +531,7 @@ pub async fn execute(ctx: &JobContext, payload: &PublishPayload) -> Result<Value
             workspace_root: Some(ctx.root.clone()),
             cancellation: ctx.cancellation.clone(),
             on_log: ctx.on_log.clone(),
+        on_activity: Some(ctx.on_activity.clone()),
         };
         let dsh_result = ctx.adapter.run(&request).await.map_err(|err| {
             let clean = redact_secrets(&err.message);

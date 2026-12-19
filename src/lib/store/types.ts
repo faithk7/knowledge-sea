@@ -62,6 +62,10 @@ export type Job = {
   maxAttempts: number;
   rateLimitRetries: number;
   rateLimitWaitMs: number;
+  attemptStartedAt?: string | null;
+  lastActivityAt?: string | null;
+  timeoutSec?: number | null;
+  idleTimeoutSec?: number | null;
   runAfter: string;
   leaseOwner: string | null;
   leaseExpiresAt: string | null;

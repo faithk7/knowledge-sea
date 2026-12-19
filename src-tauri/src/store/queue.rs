@@ -22,6 +22,10 @@ fn job_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Job> {
         max_attempts: row.get("max_attempts")?,
         rate_limit_retries: row.get("rate_limit_retries")?,
         rate_limit_wait_ms: row.get("rate_limit_wait_ms")?,
+        attempt_started_at: row.get("attempt_started_at")?,
+        last_activity_at: row.get("last_activity_at")?,
+        timeout_sec: row.get("timeout_sec")?,
+        idle_timeout_sec: row.get("idle_timeout_sec")?,
         run_after: row.get("run_after")?,
         lease_owner: row.get("lease_owner")?,
         lease_expires_at: row.get("lease_expires_at")?,
@@ -118,7 +122,9 @@ pub(crate) fn enqueue_job_conn(
     }
 }
 
+#[derive(Clone)]
 pub struct ArticleDraft {
+    pub repair_source: Option<String>,
     pub session_id: String,
     pub markdown: String,
     pub max_tokens: u32,
@@ -171,10 +177,30 @@ impl QueueStore {
     pub fn article_draft(&self, id: &str, fingerprint: &str) -> DomainResult<Option<ArticleDraft>> {
         let conn = lock_db(&self.db)?;
         Ok(conn.query_row(
-            "SELECT session_id, markdown, max_tokens FROM article_drafts WHERE job_id = ? AND fingerprint = ?",
+            "SELECT session_id, markdown, max_tokens, repair_source FROM article_drafts WHERE job_id = ? AND fingerprint = ?",
             params![id, fingerprint],
-            |row| Ok(ArticleDraft { session_id: row.get(0)?, markdown: row.get(1)?, max_tokens: row.get(2)? }),
+            |row| Ok(ArticleDraft { session_id: row.get(0)?, markdown: row.get(1)?, max_tokens: row.get(2)?, repair_source: row.get(3)? }),
         ).optional()?)
+    }
+
+    pub fn save_repair_source(&self, id: &str, owner: &str, fingerprint: &str, source: &str) -> DomainResult<()> {
+        lock_db(&self.db)?.execute(
+            "INSERT INTO article_drafts (job_id, fingerprint, session_id, markdown, max_tokens, repair_source)
+             SELECT id, ?, '', '', 0, ? FROM jobs
+             WHERE id = ? AND lease_owner = ? AND status = 'running' AND cancel_requested = 0
+             ON CONFLICT(job_id) DO UPDATE SET fingerprint = excluded.fingerprint, repair_source = excluded.repair_source",
+            params![fingerprint, source, id, owner],
+        )?;
+        Ok(())
+    }
+
+    pub fn clear_repair_source(&self, id: &str, owner: &str) -> DomainResult<()> {
+        lock_db(&self.db)?.execute(
+            "UPDATE article_drafts SET repair_source = NULL WHERE job_id = ? AND EXISTS
+             (SELECT 1 FROM jobs WHERE id = job_id AND lease_owner = ? AND status = 'running')",
+            params![id, owner],
+        )?;
+        Ok(())
     }
 
     pub fn save_article_draft(
@@ -215,6 +241,13 @@ impl QueueStore {
         Ok(rows)
     }
 
+    pub fn keep_research(&self, id: &str) -> DomainResult<bool> {
+        Ok(lock_db(&self.db)?.prepare(
+            "SELECT 1 FROM jobs WHERE id = ? AND
+             (status IN ('queued', 'running') OR EXISTS (SELECT 1 FROM article_drafts WHERE job_id = jobs.id))"
+        )?.exists([id])?)
+    }
+
     pub fn active_job_ids(&self) -> DomainResult<HashSet<String>> {
         let conn = lock_db(&self.db)?;
         let mut stmt = conn.prepare("SELECT id FROM jobs WHERE status IN ('queued', 'running')")?;
@@ -225,7 +258,7 @@ impl QueueStore {
         Ok(rows)
     }
 
-    pub fn list_job_logs(&self, job_id: &str) -> DomainResult<Vec<JobLog>> {
+    pub fn list_logs(&self, job_id: &str) -> DomainResult<Vec<JobLog>> {
         let conn = lock_db(&self.db)?;
         let mut stmt = conn.prepare("SELECT * FROM job_logs WHERE job_id = ? ORDER BY id ASC")?;
         let rows = stmt
@@ -235,11 +268,7 @@ impl QueueStore {
         Ok(rows)
     }
 
-    pub fn list_logs(&self, job_id: &str) -> DomainResult<Vec<JobLog>> {
-        self.list_job_logs(job_id)
-    }
-
-    pub fn append_job_log(&self, job_id: &str, level: &str, message: &str) -> DomainResult<()> {
+    pub fn append_log(&self, job_id: &str, level: &str, message: &str) -> DomainResult<()> {
         let truncated: String = message.chars().take(8000).collect();
         lock_db(&self.db)?.execute(
             "INSERT INTO job_logs (job_id, level, message, created_at) VALUES (?, ?, ?, ?)",
@@ -248,11 +277,7 @@ impl QueueStore {
         Ok(())
     }
 
-    pub fn append_log(&self, job_id: &str, level: &str, message: &str) -> DomainResult<()> {
-        self.append_job_log(job_id, level, message)
-    }
-
-    pub fn claim_next_job(&self, owner: &str, lease_ms: Option<i64>) -> DomainResult<Option<Job>> {
+    pub fn claim_next(&self, owner: &str, lease_ms: Option<i64>) -> DomainResult<Option<Job>> {
         let ts = now_iso();
         let lease_end = iso_after(lease_ms.unwrap_or(60_000));
         let conn = lock_db(&self.db)?;
@@ -261,32 +286,32 @@ impl QueueStore {
             params![owner, lease_end, ts, ts], job_from_row).optional()?)
     }
 
-    pub fn claim_next(&self, owner: &str, lease_ms: Option<i64>) -> DomainResult<Option<Job>> {
-        self.claim_next_job(owner, lease_ms)
-    }
-
-    pub fn heartbeat_job(
-        &self,
-        job_id: &str,
-        owner: &str,
-        lease_ms: Option<i64>,
-    ) -> DomainResult<Option<Job>> {
-        let lease_end = iso_after(lease_ms.unwrap_or(60_000));
-        let changed = lock_db(&self.db)?.execute("UPDATE jobs SET lease_expires_at = ? WHERE id = ? AND lease_owner = ? AND status = 'running'", params![lease_end, job_id, owner])?;
-        if changed == 0 {
-            Ok(None)
-        } else {
-            self.get_job(job_id)
-        }
+    pub fn start_attempt(&self, id: &str, owner: &str, hard: u64, idle: Option<u64>) -> DomainResult<bool> {
+        let start = now_iso();
+        Ok(lock_db(&self.db)?.execute(
+            "UPDATE jobs SET attempt_started_at = ?, last_activity_at = ?, timeout_sec = ?, idle_timeout_sec = ?
+             WHERE id = ? AND lease_owner = ? AND status = 'running'",
+            params![start, start, hard as i64, idle.map(|s| s as i64), id, owner],
+        )? == 1)
     }
 
     pub fn heartbeat(
         &self,
         job_id: &str,
         owner: &str,
+        activity_at: Option<&str>,
         lease_ms: Option<i64>,
     ) -> DomainResult<Option<Job>> {
-        self.heartbeat_job(job_id, owner, lease_ms)
+        let lease_end = iso_after(lease_ms.unwrap_or(60_000));
+        let changed = lock_db(&self.db)?.execute(
+            "UPDATE jobs SET lease_expires_at = ?, last_activity_at = COALESCE(?, last_activity_at) WHERE id = ? AND lease_owner = ? AND status = 'running'",
+            params![lease_end, activity_at, job_id, owner],
+        )?;
+        if changed == 0 {
+            Ok(None)
+        } else {
+            self.get_job(job_id)
+        }
     }
 
     pub fn is_cancel_requested(&self, job_id: &str) -> DomainResult<bool> {
@@ -426,10 +451,6 @@ impl QueueStore {
         self.get_job(id)
     }
 
-    pub fn request_cancel_job(&self, id: &str) -> DomainResult<Option<Job>> {
-        self.cancel_job(id)
-    }
-
     pub fn retry_job(
         &self,
         id: &str,
@@ -448,25 +469,8 @@ impl QueueStore {
         self.get_job(id)
     }
 
-    pub fn retry_terminal_job(
-        &self,
-        id: &str,
-        profile_id: Option<&str>,
-        payload_json: Option<&str>,
-    ) -> DomainResult<Option<Job>> {
-        self.retry_job(id, profile_id, payload_json)
-    }
-
     pub fn move_job(&self, id: &str, direction: &str) -> DomainResult<Option<Job>> {
         let delta = if direction == "up" { 1 } else { -1 };
-        lock_db(&self.db)?.execute(
-            "UPDATE jobs SET priority = priority + ? WHERE id = ? AND status = 'queued'",
-            params![delta, id],
-        )?;
-        self.get_job(id)
-    }
-
-    pub fn adjust_job_priority(&self, id: &str, delta: i64) -> DomainResult<Option<Job>> {
         lock_db(&self.db)?.execute(
             "UPDATE jobs SET priority = priority + ? WHERE id = ? AND status = 'queued'",
             params![delta, id],
@@ -478,7 +482,7 @@ impl QueueStore {
         &self,
         reference_time_ms: Option<i64>,
         exclude_job_ids: Option<&HashSet<String>>,
-    ) -> DomainResult<usize> {
+    ) -> DomainResult<Vec<Job>> {
         let reference = iso_at_epoch(
             reference_time_ms.unwrap_or_else(|| chrono::Utc::now().timestamp_millis()),
         );
@@ -493,6 +497,7 @@ impl QueueStore {
             rows.retain(|job| exclude_job_ids.is_none_or(|ids| !ids.contains(&job.id)));
             rows
         };
+        let mut recovered = Vec::with_capacity(jobs.len());
         for job in &jobs {
             let message = format!(
                 "Worker 租约过期，任务被自动回收（第 {} 次尝试）",
@@ -503,9 +508,12 @@ impl QueueStore {
             } else {
                 self.schedule_retry(job, &message)?;
             }
-            self.append_job_log(&job.id, "warn", &message)?;
+            self.append_log(&job.id, "warn", &message)?;
+            if let Some(job) = self.get_job(&job.id)? {
+                recovered.push(job);
+            }
         }
-        Ok(jobs.len())
+        Ok(recovered)
     }
 
     pub fn has_active_job_for_slug(&self, slug: &str) -> DomainResult<bool> {

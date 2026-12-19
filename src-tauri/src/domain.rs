@@ -291,6 +291,10 @@ pub struct Job {
     pub rate_limit_retries: i64,
     #[serde(default)]
     pub rate_limit_wait_ms: i64,
+    pub attempt_started_at: Option<String>,
+    pub last_activity_at: Option<String>,
+    pub timeout_sec: Option<i64>,
+    pub idle_timeout_sec: Option<i64>,
     pub run_after: String,
     pub lease_owner: Option<String>,
     #[serde(alias = "leaseUntil")]

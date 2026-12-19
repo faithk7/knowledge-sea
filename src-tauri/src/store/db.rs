@@ -39,6 +39,10 @@ pub fn migrate(conn: &Connection) -> DomainResult<()> {
             6,
             include_str!("../../../src/lib/db/migrations/0006_rate_limits.sql"),
         ),
+        (
+            7,
+            include_str!("../../../src/lib/db/migrations/0007_attempt_clocks.sql"),
+        ),
     ] {
         if conn
             .prepare("SELECT 1 FROM schema_migrations WHERE version = ?")?

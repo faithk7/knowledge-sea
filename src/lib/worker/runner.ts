@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { existsSync, readdirSync, rmSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { importResults } from "../db";
@@ -55,6 +55,13 @@ function workspaceRefresh(state: StateStore) {
 }
 
 function cleanOrphanStaging(queue: QueueStore, activeIds: ReadonlySet<string> = new Set()): void {
+  const research = join(process.cwd(), ".data", "research");
+  if (lstatSync(research, { throwIfNoEntry: false })?.isDirectory()) {
+    for (const entry of readdirSync(research, { withFileTypes: true })) {
+      if (!entry.isDirectory() || activeIds.has(entry.name) || !/^[a-f0-9-]{36}$/i.test(entry.name)) continue;
+      if (!queue.keepResearch(entry.name)) rmSync(join(research, entry.name), { recursive: true, force: true });
+    }
+  }
   const active = queue.activeJobIds();
   for (const id of activeIds) active.add(id);
   const dir = join(process.cwd(), ".data", "staging");
@@ -110,25 +117,42 @@ export async function runJob(job: Job, queue = new QueueStore(), state = new Sta
   if (profile.id !== "system" && deferIfLimited()) return false;
   const controller = new AbortController();
   let cancelled = false;
-  let timedOut = false;
+  let timeoutError = "";
   const owner = job.leaseOwner ?? "";
-  const log = (level: "info" | "warn" | "error", message: string) => queue.appendLog(job.id, level, message);
+  const hard = profile.timeoutSec;
+  const idle = profile.idleTimeoutSec;
+  if (!queue.startAttempt(job.id, owner, hard, idle)) return false;
+  const expire = (reason: string) => {
+    if (controller.signal.aborted) return;
+    timeoutError = reason;
+    queue.appendLog(job.id, "warn", reason);
+    controller.abort();
+  };
+  const timeout = setTimeout(() => expire(`任务超时（本次执行达到 ${hard}s 上限）`), hard * 1000);
+  const idleTimer = idle ? setTimeout(() => expire(`任务超时（连续 ${idle}s 无进展）`), idle * 1000) : undefined;
+  let activityAt: string | null = null;
+  const onActivity = () => {
+    if (controller.signal.aborted) return;
+    idleTimer?.refresh();
+    activityAt = new Date().toISOString();
+  };
+  const interruption = /^(?:任务超时|收到取消请求|任务租约已丢失|任务已取消)/;
+  const log = (level: "info" | "warn" | "error", message: string) => {
+    if ((level === "info" || (level === "warn" && !interruption.test(message))) && !controller.signal.aborted) onActivity();
+    queue.appendLog(job.id, level, message);
+  };
   const heartbeat = setInterval(async () => {
-    const latest = queue.heartbeat(job.id, owner);
+    const latest = queue.heartbeat(job.id, owner, activityAt ?? undefined);
+    activityAt = null;
     if ((!latest || latest.cancelRequested) && !cancelled) {
       cancelled = true;
-      log("warn", latest?.cancelRequested ? "收到取消请求，正在停止任务" : "任务租约已丢失，正在停止本地执行");
+      queue.appendLog(job.id, "warn", latest?.cancelRequested ? "收到取消请求，正在停止任务" : "任务租约已丢失，正在停止本地执行");
       controller.abort();
     }
   }, 1_000);
-  const timeout = setTimeout(() => {
-    timedOut = true;
-    log("error", `任务超过 ${profile.timeoutSec}s 超时上限`);
-    controller.abort();
-  }, profile.timeoutSec * 1000);
 
   try {
-    log("info", `开始执行 ${job.type}（profile=${job.profileId}，超时上限 ${profile.timeoutSec}s）`);
+    log("info", `开始执行 ${job.type}（profile=${job.profileId}，本次上限 ${hard}s${idle ? `，无进展上限 ${idle}s` : ""}）`);
     const result = await handler.execute({
       job,
       payload: parsed.data,
@@ -137,6 +161,7 @@ export async function runJob(job: Job, queue = new QueueStore(), state = new Sta
       queue,
       state,
       log,
+      onActivity,
     });
     if (!queue.completeJob(job.id, owner, result)) {
       queue.finishCancelled(job.id, owner);
@@ -147,18 +172,18 @@ export async function runJob(job: Job, queue = new QueueStore(), state = new Sta
     }
     log("info", "任务完成");
   } catch (error) {
-    const message = (error as Error).message;
+    const message = timeoutError || (error as Error).message;
     if (cancelled) {
       queue.finishCancelled(job.id, owner);
       syncJobSideEffects(state, job, "cancelled");
       log("warn", "任务已取消");
-    } else if (error instanceof ProviderRateLimit) {
+    } else if (!timeoutError && error instanceof ProviderRateLimit) {
       deferIfLimited(error);
     } else {
       const retryable = (error as { retryable?: boolean }).retryable !== false;
-      if (retryable) queue.scheduleRetry({ ...job, leaseOwner: owner }, timedOut ? `任务超时：${message}` : message);
+      if (timeoutError || retryable) queue.scheduleRetry({ ...job, leaseOwner: owner }, message);
       else queue.finishFailed(job.id, owner, message);
-      log("error", `任务失败：${message}`);
+      if (!timeoutError) log("error", `任务失败：${message}`);
       const latest = queue.getJob(job.id);
       if (latest?.status === "failed") syncJobSideEffects(state, job, "failed");
     }
@@ -169,6 +194,7 @@ export async function runJob(job: Job, queue = new QueueStore(), state = new Sta
   } finally {
     clearInterval(heartbeat);
     clearTimeout(timeout);
+    clearTimeout(idleTimer);
   }
 
   if (job.type === "generate_article" && existsSync(".git")) {

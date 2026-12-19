@@ -142,7 +142,9 @@ describe("QueueStore", () => {
     expect(claimed.id).toBe(first.id);
     expect(queue.activeJobIds()).toEqual(new Set([first.id, second.id]));
     expect(queue.heartbeat(claimed.id, "worker-b")).toBeNull();
-    expect(queue.heartbeat(claimed.id, "worker-a")?.leaseOwner).toBe("worker-a");
+    queue.startAttempt(claimed.id, "worker-a", 10, 5);
+    expect(queue.heartbeat(claimed.id, "worker-a", "2026-01-02T03:04:05.000Z")?.leaseOwner).toBe("worker-a");
+    expect(queue.getJob(claimed.id)?.lastActivityAt).toBe("2026-01-02T03:04:05.000Z");
     queue.completeJob(claimed.id, "worker-a", { ok: true });
     expect(queue.heartbeat(claimed.id, "worker-a")).toBeNull();
     expect(queue.activeJobIds()).toEqual(new Set([second.id]));

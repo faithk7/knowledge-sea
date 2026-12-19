@@ -42,7 +42,8 @@ profiles:
     adapter: deepseek-harness
     backend: dsh-oneapi
     model: DeepSeek-V4.1-Flash-1214
-    timeout_sec: 3600
+    timeout_sec: 10800
+    idle_timeout_sec: 900
     thinking: true
     tools:
       web_search:

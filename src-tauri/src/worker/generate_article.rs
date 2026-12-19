@@ -25,6 +25,32 @@ pub struct GenerateArticlePayload {
     pub suggested_tags: Vec<String>,
 }
 
+pub(crate) fn stable_job_fingerprint(
+    profile: &crate::harness::HarnessProfile,
+    job: &crate::domain::Job,
+    extra: &[String],
+) -> String {
+    let mut parts = vec![
+        profile.backend.id().to_string(),
+        profile.model.clone(),
+        job.job_type.clone(),
+        job.payload_json.clone(),
+    ];
+    parts.extend(extra.iter().cloned());
+    format!("{:x}", Sha256::digest(parts.join("\0")))
+}
+
+pub(crate) fn encode_repair_checkpoint(markdown: &str, new_terms: &[TaxonomyTerm]) -> Result<String, HarnessError> {
+    Ok(serde_json::to_string(&json!({ "markdown": markdown, "newTerms": new_terms }))?)
+}
+
+pub(crate) fn decode_repair_checkpoint(source: &str) -> Option<(String, Vec<TaxonomyTerm>)> {
+    let value: serde_json::Value = serde_json::from_str(source).ok()?;
+    let markdown = value.get("markdown")?.as_str()?.to_string();
+    let new_terms = serde_json::from_value(value.get("newTerms")?.clone()).ok()?;
+    Some((markdown, new_terms))
+}
+
 pub fn validate_payload(value: &serde_json::Value) -> Result<GenerateArticlePayload, HarnessError> {
     let payload: GenerateArticlePayload = serde_json::from_value(value.clone())
         .map_err(|e| HarnessError::permanent(format!("generate_article payload 无效：{e}")))?;
@@ -692,14 +718,9 @@ pub async fn execute(
         .map_err(domain_err)?;
     let taxonomy = ctx.load_for_job()?.taxonomy;
     let staging = prepare_staging(&ctx.root, &ctx.job.id)?;
-    let github_topics = fetch_github_repo_topics(&payload.repos, &ctx.cancellation).await;
-    let github_topic_line = if github_topics.is_empty() {
-        String::new()
-    } else {
-        format!("\nGitHub 仓库 Topics：{}", github_topics.join(", "))
-    };
+    let fingerprint = stable_job_fingerprint(&ctx.profile, &ctx.job, &[]);
     let prompt = format!(
-        "研究主题：{}\n\n研究要求：\n{}\n\n目标仓库：{}\n建议主题：{}\n建议标签：{}{}",
+        "研究主题：{}\n\n研究要求：\n{}\n\n目标仓库：{}\n建议主题：{}\n建议标签：{}",
         payload.title,
         payload.prompt,
         if payload.repos.is_empty() {
@@ -717,9 +738,8 @@ pub async fn execute(
         } else {
             payload.suggested_tags.join(", ")
         },
-        github_topic_line
     );
-    let request = HarnessRequest {
+    let mut request = HarnessRequest {
         job_id: ctx.job.id.clone(),
         job_type: ctx.job.job_type.clone(),
         profile: ctx.profile.clone(),
@@ -731,25 +751,45 @@ pub async fn execute(
         draft_store: Some((
             ctx.queue.clone(),
             ctx.job.lease_owner.clone().unwrap_or_default(),
+            Some(fingerprint.clone()),
         )),
         workspace_root: Some(ctx.root.clone()),
         cancellation: ctx.cancellation.clone(),
         on_log: ctx.on_log.clone(),
+        on_activity: Some(ctx.on_activity.clone()),
     };
-    let result = ctx.adapter.run(&request).await?;
-    if ctx.cancellation.is_cancelled() {
-        return Err(HarnessError::cancelled());
-    }
-    let normalized = normalize_generated_markdown_detailed(
-        &result.output_text,
-        payload,
-        &ctx.profile.id,
-        &taxonomy,
-        &result.citations,
-        &github_topics,
-    )?;
+    let restored = ctx
+        .queue
+        .article_draft(&ctx.job.id, &fingerprint)?
+        .and_then(|draft| draft.repair_source)
+        .and_then(|source| decode_repair_checkpoint(&source));
+    let normalized = if let Some((markdown, new_terms)) = restored {
+        ctx.log("info", "已恢复补图前的完整草稿");
+        NormalizedGeneratedMarkdown { markdown, new_terms }
+    } else {
+        let github_topics = fetch_github_repo_topics(&payload.repos, &ctx.cancellation).await;
+        if !github_topics.is_empty() {
+            request.user_prompt.push_str(&format!(
+                "\nGitHub 仓库 Topics：{}",
+                github_topics.join(", ")
+            ));
+        }
+        let result = ctx.adapter.run(&request).await?;
+        if ctx.cancellation.is_cancelled() {
+            return Err(HarnessError::cancelled());
+        }
+        normalize_generated_markdown_detailed(
+            &result.output_text,
+            payload,
+            &ctx.profile.id,
+            &taxonomy,
+            &result.citations,
+            &github_topics,
+        )?
+    };
+    let checkpoint = encode_repair_checkpoint(&normalized.markdown, &normalized.new_terms)?;
     let markdown = super::paragraph_diagrams::illustrate(
-        ctx.adapter.as_ref(), &request, normalized.markdown, None,
+        ctx.adapter.as_ref(), &request, normalized.markdown.clone(), None, &checkpoint,
     ).await?;
     if ctx.cancellation.is_cancelled() {
         return Err(HarnessError::cancelled());

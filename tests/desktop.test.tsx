@@ -991,6 +991,20 @@ describe("export publish entry point", () => {
   });
 });
 
+it("shows separate idle and hard deadlines for this attempt even after retries", async () => {
+  vi.stubEnv("NEXT_PUBLIC_LOCAL_SERVICE", "1");
+  const now = Date.now();
+  const job = { ...jobFixture(), status: "running", attempts: 3, error: null,
+    attemptStartedAt: new Date(now - 3700000).toISOString(), lastActivityAt: new Date(now - 30000).toISOString(),
+    timeoutSec: 10800, idleTimeoutSec: 900 };
+  vi.stubGlobal("fetch", vi.fn(async () => json({ jobs: [job] })));
+  const container = await render(<QueueView articleTitles={{}} />);
+  expect(container.textContent).toContain("本次已运行 01:01:40");
+  expect(container.textContent).toContain("无进展倒计时 00:14:");
+  expect(container.textContent).toContain("本次剩余 01:58:");
+  expect(container.querySelector("time[datetime]")?.getAttribute("datetime")).toBe(job.lastActivityAt);
+});
+
 it("shows a cancellable provider wait with retry count and local schedule", async () => {
   vi.stubEnv("NEXT_PUBLIC_LOCAL_SERVICE", "1");
   const job = { ...jobFixture(), status: "queued", error: null, rateLimitRetries: 2, rateLimitWaitMs: 90000 };

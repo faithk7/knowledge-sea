@@ -13,7 +13,8 @@ import { loadForJob, publishStagedArticle, withContentPublishLock } from "../../
 import { illustrateParagraphs } from "../paragraph-diagrams";
 import type { HarnessRequest } from "../../harness/types";
 import type { JobHandler } from "../types";
-import { registerNewTaxonomyTags, resolveTagsWithTiers, resolveTaxonomyTerms, taxonomyCorpus, type TaxonomyTerm } from "./generate-article";
+import type { Note, NoteReply } from "../../store/types";
+import { decodeRepairCheckpoint, encodeRepairCheckpoint, registerNewTaxonomyTags, resolveTagsWithTiers, resolveTaxonomyTerms, stableJobFingerprint, taxonomyCorpus, type TaxonomyTerm } from "./generate-article";
 
 const payloadSchema = z.object({
   slug: z.string().min(1),
@@ -24,6 +25,17 @@ const payloadSchema = z.object({
   markNotesResolved: z.boolean().default(false),
   clearNotes: z.boolean().default(false),
 });
+
+function notesAndRepliesFingerprint(notes: Note[], replies: NoteReply[]): string {
+  return JSON.stringify({
+    notes: notes.map((note) => [
+      note.id, note.kind, note.status, note.blockId, note.quoteExact, note.quotePrefix, note.quoteSuffix,
+      note.quoteRaw, note.snippetKind, note.snippetLanguage, note.blockIndex, note.anchorSection,
+      note.anchorArticleUpdatedAt, note.body, note.updatedAt,
+    ]),
+    replies: replies.map((reply) => [reply.id, reply.noteId, reply.author, reply.body, reply.sourcesJson, reply.createdAt]),
+  });
+}
 
 export function normalizeRewriteMarkdownDetailed(
   output: string,
@@ -95,36 +107,47 @@ export const rewriteArticleHandler: JobHandler<z.infer<typeof payloadSchema>, { 
     rmSync(staging, { recursive: true, force: true });
     mkdirSync(staging, { recursive: true });
     const sourceRepos = article.source?.repos ?? [];
-    const githubTopics = await fetchGithubRepoTopics(sourceRepos, ctx.signal);
-    let context = buildRewriteContext({
-      article,
-      instruction: payload.instruction,
-      notes,
-      replies,
-      budgetChars: ctx.profile.contextBudgetChars,
-      useDeepWiki: payload.useDeepWiki,
-      includeReplies: payload.includeReplies,
-    });
-    if (githubTopics.length > 0) context += `\n\nGitHub 仓库 Topics：${githubTopics.join(", ")}`;
+    const fingerprint = stableJobFingerprint(ctx.profile, ctx.job, [article.markdown, notesAndRepliesFingerprint(notes, replies)]);
     const request: HarnessRequest = {
       jobId: ctx.job.id,
       jobType: ctx.job.type,
       profile: ctx.profile,
       systemPrompt: rewriteSystemPrompt(taxonomy),
-      userPrompt: context,
+      userPrompt: "",
       articleTitle: article.title,
       repos: payload.useDeepWiki ? sourceRepos : [],
       workingDir: staging,
-      draftStore: { queue: ctx.queue, owner: ctx.job.leaseOwner ?? "" },
+      draftStore: { queue: ctx.queue, owner: ctx.job.leaseOwner ?? "", fingerprint },
       signal: ctx.signal,
       onLog: ctx.log,
+      onActivity: ctx.onActivity,
     };
-    const result = await adapter.run(request);
-    if (ctx.signal.aborted) throw new Error("任务已取消或超时");
-    const normalized = normalizeRewriteMarkdownDetailed(result.outputText, article, ctx.profile.id, taxonomy, result.citations ?? [], githubTopics);
+    const checkpointDraft = ctx.queue.articleDraft(ctx.job.id, fingerprint)?.repairSource;
+    const restored = checkpointDraft ? decodeRepairCheckpoint(checkpointDraft) : null;
+    let normalized: { markdown: string; newTerms: TaxonomyTerm[] };
+    if (restored) {
+      ctx.log("info", "已恢复补图前的完整草稿");
+      normalized = restored;
+    } else {
+      const githubTopics = await fetchGithubRepoTopics(sourceRepos, ctx.signal);
+      request.userPrompt = buildRewriteContext({
+        article,
+        instruction: payload.instruction,
+        notes,
+        replies,
+        budgetChars: ctx.profile.contextBudgetChars,
+        useDeepWiki: payload.useDeepWiki,
+        includeReplies: payload.includeReplies,
+      });
+      if (githubTopics.length > 0) request.userPrompt += `\n\nGitHub 仓库 Topics：${githubTopics.join(", ")}`;
+      const result = await adapter.run(request);
+      if (ctx.signal.aborted) throw new Error("任务已取消或超时");
+      normalized = normalizeRewriteMarkdownDetailed(result.outputText, article, ctx.profile.id, taxonomy, result.citations ?? [], githubTopics);
+    }
     const whole = (!payload.instruction && !notes.length) || /^(图解化密集段落)$|(?:全文|整篇|全篇)(?:改写|重写|补图)|(?:改写|重写)(?:全文|整篇|全篇)|(?:whole|entire|full) article/i.test(payload.instruction);
     const previous = whole ? undefined : article.markdown;
-    const markdown = await illustrateParagraphs(adapter, request, normalized.markdown, previous);
+    const checkpoint = encodeRepairCheckpoint(normalized.markdown, normalized.newTerms);
+    const markdown = await illustrateParagraphs(adapter, request, normalized.markdown, previous, checkpoint);
     ctx.signal.throwIfAborted();
     writeFileSync(join(staging, "index.md"), markdown);
     let resolvedCount = 0;

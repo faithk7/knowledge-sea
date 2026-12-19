@@ -1,11 +1,12 @@
 use super::generate_article::{
-    nonempty_or_none, register_new_taxonomy_tags, resolve_tags_with_tiers, resolve_taxonomy_terms,
-    split_frontmatter, strings_from_yaml, strip_fence, taxonomy_corpus, yaml_document,
+    decode_repair_checkpoint, encode_repair_checkpoint, nonempty_or_none,
+    register_new_taxonomy_tags, resolve_tags_with_tiers, resolve_taxonomy_terms, split_frontmatter,
+    stable_job_fingerprint, strings_from_yaml, strip_fence, taxonomy_corpus, yaml_document,
 };
 use super::{domain_err, io_err, prepare_staging, JobContext};
 use crate::content::load::load_content;
 use crate::content::publish::{publish_staged_article, with_content_publish_lock, PublishOptions};
-use crate::domain::{Article, ArticleOrigin, NoteStatus, Taxonomy, TaxonomyTerm};
+use crate::domain::{Article, ArticleOrigin, Note, NoteReply, NoteStatus, Taxonomy, TaxonomyTerm};
 use crate::harness::{github::fetch_github_repo_topics, prompts, HarnessError, HarnessRequest};
 use crate::rewrite::build_rewrite_context;
 use serde::{Deserialize, Serialize};
@@ -45,6 +46,21 @@ pub fn validate_payload(value: &serde_json::Value) -> Result<RewriteArticlePaylo
         return Err(HarnessError::permanent("rewrite_article payload 无效"));
     }
     Ok(payload)
+}
+
+fn notes_and_replies_fingerprint(notes: &[Note], replies: &[NoteReply]) -> String {
+    json!({
+        "notes": notes.iter().map(|note| json!([
+            &note.id, note.kind, note.status, &note.block_id, &note.quote_exact, &note.quote_prefix,
+            &note.quote_suffix, &note.quote_raw, &note.snippet_kind, &note.snippet_language,
+            &note.block_index, &note.anchor_section, &note.anchor_article_updated_at, &note.body,
+            &note.updated_at,
+        ])).collect::<Vec<_>>(),
+        "replies": replies.iter().map(|reply| json!([
+            &reply.id, &reply.note_id, reply.author, &reply.body, &reply.sources_json, &reply.created_at,
+        ])).collect::<Vec<_>>(),
+    })
+    .to_string()
 }
 
 fn valid_http_urls(values: impl IntoIterator<Item = String>) -> Vec<String> {
@@ -220,63 +236,81 @@ pub async fn execute(
         .as_ref()
         .map(|s| s.repos.clone())
         .unwrap_or_default();
-    let github_topics = fetch_github_repo_topics(&source_repos, &ctx.cancellation).await;
-    let mut context = build_rewrite_context(
-        &article,
-        &payload.instruction,
-        &notes,
-        &replies,
-        ctx.profile.context_budget_chars,
-        payload.use_deepwiki,
-        Some(payload.include_replies),
+    let fingerprint = stable_job_fingerprint(
+        &ctx.profile,
+        &ctx.job,
+        &[article.markdown.clone(), notes_and_replies_fingerprint(&notes, &replies)],
     );
-    if !github_topics.is_empty() {
-        context.push_str(&format!(
-            "\n\nGitHub 仓库 Topics：{}",
-            github_topics.join(", ")
-        ));
-    }
     let repos = if payload.use_deepwiki {
-        source_repos
+        source_repos.clone()
     } else {
         vec![]
     };
-    let request = HarnessRequest {
+    let mut request = HarnessRequest {
         job_id: ctx.job.id.clone(),
         job_type: ctx.job.job_type.clone(),
         profile: ctx.profile.clone(),
         system_prompt: prompts::rewrite_system_prompt_with_root(&taxonomy, Some(&ctx.root)),
-        user_prompt: context,
+        user_prompt: String::new(),
         article_title: Some(article.title.clone()),
         repos,
         working_dir: Some(staging.clone()),
         draft_store: Some((
             ctx.queue.clone(),
             ctx.job.lease_owner.clone().unwrap_or_default(),
+            Some(fingerprint.clone()),
         )),
         workspace_root: Some(ctx.root.clone()),
         cancellation: ctx.cancellation.clone(),
         on_log: ctx.on_log.clone(),
+        on_activity: Some(ctx.on_activity.clone()),
     };
-    let result = ctx.adapter.run(&request).await?;
-    if ctx.cancellation.is_cancelled() {
-        return Err(HarnessError::cancelled());
-    }
-    let normalized = normalize_rewrite_markdown_detailed(
-        &result.output_text,
-        &article,
-        &ctx.profile.id,
-        &taxonomy,
-        &result.citations,
-        &github_topics,
-    )?;
-    let new_terms = normalized.new_terms;
+    let restored = ctx
+        .queue
+        .article_draft(&ctx.job.id, &fingerprint)?
+        .and_then(|draft| draft.repair_source)
+        .and_then(|source| decode_repair_checkpoint(&source));
+    let (normalized_markdown, new_terms) = if let Some((markdown, new_terms)) = restored {
+        ctx.log("info", "已恢复补图前的完整草稿");
+        (markdown, new_terms)
+    } else {
+        let github_topics = fetch_github_repo_topics(&source_repos, &ctx.cancellation).await;
+        request.user_prompt = build_rewrite_context(
+            &article,
+            &payload.instruction,
+            &notes,
+            &replies,
+            ctx.profile.context_budget_chars,
+            payload.use_deepwiki,
+            Some(payload.include_replies),
+        );
+        if !github_topics.is_empty() {
+            request.user_prompt.push_str(&format!(
+                "\n\nGitHub 仓库 Topics：{}",
+                github_topics.join(", ")
+            ));
+        }
+        let result = ctx.adapter.run(&request).await?;
+        if ctx.cancellation.is_cancelled() {
+            return Err(HarnessError::cancelled());
+        }
+        let normalized = normalize_rewrite_markdown_detailed(
+            &result.output_text,
+            &article,
+            &ctx.profile.id,
+            &taxonomy,
+            &result.citations,
+            &github_topics,
+        )?;
+        (normalized.markdown, normalized.new_terms)
+    };
     let whole = (payload.instruction.trim().is_empty() && notes.is_empty())
         || regex::Regex::new("(?i)^图解化密集段落$|(?:全文|整篇|全篇)(?:改写|重写|补图)|(?:改写|重写)(?:全文|整篇|全篇)|(?:whole|entire|full) article")
             .unwrap().is_match(payload.instruction.trim());
     let previous = (!whole).then_some(article.markdown.as_str());
+    let checkpoint = encode_repair_checkpoint(&normalized_markdown, &new_terms)?;
     let markdown = super::paragraph_diagrams::illustrate(
-        ctx.adapter.as_ref(), &request, normalized.markdown, previous,
+        ctx.adapter.as_ref(), &request, normalized_markdown, previous, &checkpoint,
     ).await?;
     if ctx.cancellation.is_cancelled() {
         return Err(HarnessError::cancelled());

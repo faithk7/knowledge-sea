@@ -63,6 +63,7 @@ fn system_profile() -> HarnessProfile {
         },
         model: "system".to_string(),
         timeout_sec: 1800,
+        idle_timeout_sec: None,
         thinking: false,
         context_budget_chars: 1,
         tools: HarnessTools {
@@ -74,42 +75,31 @@ fn system_profile() -> HarnessProfile {
     }
 }
 
-fn validate_payload(job: &Job) -> Result<Value, HarnessError> {
+enum ParsedPayload {
+    Generate(generate_article::GenerateArticlePayload),
+    Answer(answer_question::AnswerQuestionPayload),
+    Rewrite(rewrite_article::RewriteArticlePayload),
+    Publish(publish_baidu_ku::PublishPayload),
+}
+
+fn validate_payload(job: &Job) -> Result<ParsedPayload, HarnessError> {
     let payload: Value = serde_json::from_str(&job.payload_json)
         .map_err(|e| HarnessError::permanent(format!("任务 payload 不是有效 JSON：{e}")))?;
     match job.job_type.as_str() {
-        "generate_article" => {
-            generate_article::validate_payload(&payload)?;
-        }
-        "answer_question" => {
-            answer_question::validate_payload(&payload)?;
-        }
-        "rewrite_article" => {
-            rewrite_article::validate_payload(&payload)?;
-        }
-        "publish_baidu_ku" => {
-            publish_baidu_ku::validate_payload(&payload)?;
-        }
-        other => return Err(HarnessError::permanent(format!("未知任务类型：{other}"))),
-    };
-    Ok(payload)
+        "generate_article" => Ok(ParsedPayload::Generate(generate_article::validate_payload(&payload)?)),
+        "answer_question" => Ok(ParsedPayload::Answer(answer_question::validate_payload(&payload)?)),
+        "rewrite_article" => Ok(ParsedPayload::Rewrite(rewrite_article::validate_payload(&payload)?)),
+        "publish_baidu_ku" => Ok(ParsedPayload::Publish(publish_baidu_ku::validate_payload(&payload)?)),
+        other => Err(HarnessError::permanent(format!("未知任务类型：{other}"))),
+    }
 }
 
-async fn execute_payload(ctx: &JobContext, payload: &Value) -> Result<Value, HarnessError> {
-    match ctx.job.job_type.as_str() {
-        "generate_article" => {
-            generate_article::execute(ctx, &generate_article::validate_payload(payload)?).await
-        }
-        "answer_question" => {
-            answer_question::execute(ctx, &answer_question::validate_payload(payload)?).await
-        }
-        "rewrite_article" => {
-            rewrite_article::execute(ctx, &rewrite_article::validate_payload(payload)?).await
-        }
-        "publish_baidu_ku" => {
-            publish_baidu_ku::execute(ctx, &publish_baidu_ku::validate_payload(payload)?).await
-        }
-        other => Err(HarnessError::permanent(format!("未知任务类型：{other}"))),
+async fn execute_payload(ctx: &JobContext, payload: &ParsedPayload) -> Result<Value, HarnessError> {
+    match payload {
+        ParsedPayload::Generate(payload) => generate_article::execute(ctx, payload).await,
+        ParsedPayload::Answer(payload) => answer_question::execute(ctx, payload).await,
+        ParsedPayload::Rewrite(payload) => rewrite_article::execute(ctx, payload).await,
+        ParsedPayload::Publish(payload) => publish_baidu_ku::execute(ctx, payload).await,
     }
 }
 
@@ -217,7 +207,33 @@ pub async fn run_job(
     if !system_job && defer_if_limited(None) {
         return false;
     }
+    let hard = profile.timeout_sec;
+    let idle = profile.idle_timeout_sec;
+    match queue.start_attempt(&job.id, owner, hard, idle) {
+        Ok(true) => {}
+        Ok(false) => return false,
+        Err(error) => {
+            let _ = queue.schedule_retry(&job, &error.to_string());
+            return false;
+        }
+    }
+    let started = tokio::time::Instant::now();
+    let deadline = started + Duration::from_secs(hard);
+    let activity = Arc::new(Mutex::new(started));
+    let pending_activity = Arc::new(Mutex::new(None::<String>));
     let cancellation = CancellationToken::new();
+    let mark_activity: crate::harness::ActivityCallback = {
+        let activity = activity.clone();
+        let pending_activity = pending_activity.clone();
+        let stopped = cancellation.clone();
+        Arc::new(move || {
+            if stopped.is_cancelled() {
+                return;
+            }
+            *activity.lock().expect("activity clock") = tokio::time::Instant::now();
+            *pending_activity.lock().expect("pending activity") = Some(crate::store::db::now_iso());
+        })
+    };
     let queue_cancelled = Arc::new(AtomicBool::new(false));
     let heartbeat_stop = CancellationToken::new();
 
@@ -228,24 +244,24 @@ pub async fn run_job(
         let cancellation = cancellation.clone();
         let queue_cancelled = queue_cancelled.clone();
         let stop = heartbeat_stop.clone();
+        let pending_activity = pending_activity.clone();
         tokio::spawn(async move {
             let mut interval = tokio::time::interval(Duration::from_secs(1));
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 tokio::select! {
                     _ = interval.tick() => {
-                        match queue.heartbeat_job(&job_id, &owner, Some(60_000)) {
-                            Ok(Some(current)) if !current.cancel_requested => {}
-                            Ok(_) => {
-                                queue_cancelled.store(true, Ordering::SeqCst);
-                                cancellation.cancel();
-                                break;
-                            }
-                            Err(_) => {
-                                queue_cancelled.store(true, Ordering::SeqCst);
-                                cancellation.cancel();
-                                break;
-                            }
+                        let activity_at = pending_activity.lock().expect("pending activity").take();
+                        let warning = match queue.heartbeat(&job_id, &owner, activity_at.as_deref(), Some(60_000)) {
+                            Ok(Some(current)) if !current.cancel_requested => None,
+                            Ok(Some(_)) => Some("收到取消请求，正在停止任务"),
+                            Ok(None) | Err(_) => Some("任务租约已丢失，正在停止本地执行"),
+                        };
+                        if let Some(message) = warning {
+                            let _ = queue.append_log(&job_id, "warn", message);
+                            queue_cancelled.store(true, Ordering::SeqCst);
+                            cancellation.cancel();
+                            break;
                         }
                     }
                     _ = stop.cancelled() => break,
@@ -266,8 +282,17 @@ pub async fn run_job(
 
     let log_queue = queue.clone();
     let log_job = job.id.clone();
+    let stopped = cancellation.clone();
+    let log_activity = mark_activity.clone();
     let on_log: crate::harness::LogCallback = Arc::new(move |level, message| {
-        let _ = log_queue.append_job_log(&log_job, level, message);
+        let interruption = message.starts_with("任务超时")
+            || message.starts_with("收到取消请求")
+            || message.starts_with("任务租约已丢失")
+            || message.starts_with("任务已取消");
+        if (level == "info" || (level == "warn" && !interruption)) && !stopped.is_cancelled() {
+            log_activity();
+        }
+        let _ = log_queue.append_log(&log_job, level, message);
     });
     let ctx = JobContext {
         root: root.clone(),
@@ -278,19 +303,30 @@ pub async fn run_job(
         queue: queue.clone(),
         adapter,
         on_log,
+        on_activity: mark_activity,
     };
-    ctx.log("info", &format!("任务开始执行（profile={}）", profile.id));
+    let idle_hint = idle.map(|s| format!("，无进展上限 {s}s")).unwrap_or_default();
+    ctx.log("info", &format!("任务开始执行（profile={}，本次上限 {hard}s{idle_hint}）", profile.id));
 
-    let timeout = Duration::from_secs(profile.timeout_sec);
     let mut execution = Box::pin(execute_payload(&ctx, &payload));
-    let mut timed_out = false;
-    let outcome = tokio::select! {
-        result = &mut execution => result,
-        _ = tokio::time::sleep(timeout) => {
-            timed_out = true;
-            ctx.log("warn", &format!("任务超时（超过 {}s）", profile.timeout_sec));
+    let mut timeout_error = None;
+    let outcome = loop {
+        let now = tokio::time::Instant::now();
+        let idle_deadline = idle.map(|s| *activity.lock().expect("activity clock") + Duration::from_secs(s));
+        if now >= deadline || idle_deadline.is_some_and(|end| now >= end) {
+            let reason = if now >= deadline {
+                format!("任务超时（本次执行达到 {hard}s 上限）")
+            } else {
+                format!("任务超时（连续 {}s 无进展）", idle.unwrap())
+            };
+            let _ = queue.append_log(&job.id, "warn", &reason);
+            timeout_error = Some(reason);
             cancellation.cancel();
-            execution.await
+            break execution.await;
+        }
+        tokio::select! {
+            result = &mut execution => break result,
+            _ = tokio::time::sleep_until(idle_deadline.unwrap_or(deadline).min(deadline)) => {}
         }
     };
     heartbeat_stop.cancel();
@@ -317,21 +353,21 @@ pub async fn run_job(
         Err(error) => {
             let cancelled = queue_cancelled.load(Ordering::SeqCst)
                 || queue.is_cancel_requested(&job.id).unwrap_or(false);
-            let message = if timed_out && error.message == "任务已取消或超时" {
-                format!("任务超时（超过 {}s）", profile.timeout_sec)
-            } else {
-                error.message.clone()
-            };
+            let message = timeout_error.as_deref().unwrap_or(&error.message);
             if cancelled {
                 let _ = queue.finish_cancelled(&job.id, owner);
+                let _ = queue.append_log(&job.id, "warn", "任务已取消");
                 if let Ok(Some(latest)) = queue.get_job(&job.id) {
                     sync_job_side_effects(&state, &latest, latest.status);
                 }
             } else {
-                if let Some(limit) = error.rate_limit {
+                if let Some(limit) = error.rate_limit.filter(|_| timeout_error.is_none()) {
                     defer_if_limited(Some(limit));
                 } else {
-                    let _ = queue.fail_or_retry_job(&job.id, owner, &message, error.retryable);
+                    if timeout_error.is_none() {
+                        ctx.log("error", &format!("任务失败：{message}"));
+                    }
+                    let _ = queue.fail_or_retry_job(&job.id, owner, message, timeout_error.is_some() || error.retryable);
                     if let Ok(Some(latest)) = queue.get_job(&job.id) {
                         if matches!(latest.status, JobStatus::Failed | JobStatus::Cancelled) {
                             sync_job_side_effects(&state, &latest, latest.status);
@@ -376,25 +412,8 @@ fn recover_stale_jobs_with_side_effects(
     state: &StateStore,
     active: &HashSet<String>,
 ) {
-    let reference = crate::store::db::now_iso();
-    let stale_ids = crate::store::db::lock_db(&queue.db)
-        .ok()
-        .and_then(|conn| {
-            conn.prepare("SELECT id FROM jobs WHERE status = 'running' AND lease_expires_at < ?")
-                .ok()
-                .and_then(|mut stmt| {
-                    stmt.query_map([&reference], |row| row.get::<_, String>(0))
-                        .ok()
-                        .map(|rows| rows.filter_map(Result::ok).collect::<Vec<_>>())
-                })
-        })
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|id| !active.contains(id))
-        .collect::<Vec<_>>();
-    let _ = queue.recover_stale_jobs(None, Some(active));
-    for id in stale_ids {
-        if let Ok(Some(job)) = queue.get_job(&id) {
+    if let Ok(jobs) = queue.recover_stale_jobs(None, Some(active)) {
+        for job in jobs {
             if matches!(job.status, JobStatus::Failed | JobStatus::Cancelled) {
                 sync_job_side_effects(state, &job, job.status);
             }
@@ -403,6 +422,20 @@ fn recover_stale_jobs_with_side_effects(
 }
 
 fn cleanup_orphan_staging(root: &std::path::Path, queue: &QueueStore, active: &HashSet<String>) {
+    let research = root.join(".data/research");
+    if !research.is_symlink() {
+        if let Ok(entries) = std::fs::read_dir(research) {
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().to_string();
+                if uuid::Uuid::parse_str(&name).is_ok() && !active.contains(&name)
+                    && entry.file_type().is_ok_and(|t| t.is_dir())
+                    && matches!(queue.keep_research(&name), Ok(false))
+                {
+                    let _ = std::fs::remove_dir_all(entry.path());
+                }
+            }
+        }
+    }
     let staging_root = root.join(".data/staging");
     let Ok(entries) = std::fs::read_dir(&staging_root) else {
         return;
@@ -460,7 +493,7 @@ pub fn start_worker_with_adapter(
             cleanup_orphan_staging(&root, &queue, &active_snapshot);
             let active_count = active_ids.lock().expect("active").len();
             if active_count < concurrency {
-                match queue.claim_next_job(&owner, Some(60_000)) {
+                match queue.claim_next(&owner, Some(60_000)) {
                     Ok(Some(job)) => {
                         let id = job.id.clone();
                         active_ids.lock().expect("active").insert(id.clone());

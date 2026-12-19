@@ -74,6 +74,7 @@ pub async fn execute(
         workspace_root: Some(ctx.root.clone()),
         cancellation: ctx.cancellation.clone(),
         on_log: ctx.on_log.clone(),
+        on_activity: Some(ctx.on_activity.clone()),
     };
     let result = ctx.adapter.run(&request).await;
     let _ = fs::remove_dir_all(&staging);

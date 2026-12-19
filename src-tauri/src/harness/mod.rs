@@ -98,6 +98,7 @@ impl From<serde_json::Error> for HarnessError {
 }
 
 pub type LogCallback = Arc<dyn Fn(&str, &str) + Send + Sync>;
+pub type ActivityCallback = Arc<dyn Fn() + Send + Sync>;
 
 #[derive(Clone)]
 pub struct HarnessRequest {
@@ -109,10 +110,11 @@ pub struct HarnessRequest {
     pub article_title: Option<String>,
     pub repos: Vec<String>,
     pub working_dir: Option<PathBuf>,
-    pub draft_store: Option<(crate::store::queue::QueueStore, String)>,
+    pub draft_store: Option<(crate::store::queue::QueueStore, String, Option<String>)>,
     pub workspace_root: Option<PathBuf>,
     pub cancellation: CancellationToken,
     pub on_log: LogCallback,
+    pub on_activity: Option<ActivityCallback>,
 }
 
 impl HarnessRequest {

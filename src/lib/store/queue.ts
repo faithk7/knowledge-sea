@@ -24,6 +24,10 @@ function jobRow(row: Row): Job {
     maxAttempts: Number(row.max_attempts),
     rateLimitRetries: Number(row.rate_limit_retries),
     rateLimitWaitMs: Number(row.rate_limit_wait_ms),
+    attemptStartedAt: row.attempt_started_at == null ? null : String(row.attempt_started_at),
+    lastActivityAt: row.last_activity_at == null ? null : String(row.last_activity_at),
+    timeoutSec: row.timeout_sec == null ? null : Number(row.timeout_sec),
+    idleTimeoutSec: row.idle_timeout_sec == null ? null : Number(row.idle_timeout_sec),
     runAfter: String(row.run_after),
     leaseOwner: row.lease_owner == null ? null : String(row.lease_owner),
     leaseExpiresAt: row.lease_expires_at == null ? null : String(row.lease_expires_at),
@@ -49,7 +53,7 @@ export function backoffMs(attempts: number): number {
   return [30_000, 120_000, 600_000][Math.min(Math.max(attempts, 1), 3) - 1]!;
 }
 
-export type ArticleDraft = { sessionId: string; markdown: string; maxTokens: number };
+export type ArticleDraft = { sessionId: string; markdown: string; maxTokens: number; repairSource?: string | null };
 
 export class QueueStore {
   constructor(readonly db: DatabaseSync = getDb()) {}
@@ -114,8 +118,22 @@ export class QueueStore {
   }
 
   articleDraft(id: string, fingerprint: string): ArticleDraft | undefined {
-    return this.db.prepare("SELECT session_id AS sessionId, markdown, max_tokens AS maxTokens FROM article_drafts WHERE job_id = ? AND fingerprint = ?")
+    return this.db.prepare("SELECT session_id AS sessionId, markdown, max_tokens AS maxTokens, repair_source AS repairSource FROM article_drafts WHERE job_id = ? AND fingerprint = ?")
       .get(id, fingerprint) as ArticleDraft | undefined;
+  }
+
+  saveRepairSource(id: string, owner: string, fingerprint: string, source: string) {
+    this.db.prepare(`INSERT INTO article_drafts (job_id, fingerprint, session_id, markdown, max_tokens, repair_source)
+      SELECT id, ?, '', '', 0, ? FROM jobs
+      WHERE id = ? AND lease_owner = ? AND status = 'running' AND cancel_requested = 0
+      ON CONFLICT(job_id) DO UPDATE SET fingerprint = excluded.fingerprint, repair_source = excluded.repair_source`)
+      .run(fingerprint, source, id, owner);
+  }
+
+  clearRepairSource(id: string, owner: string) {
+    this.db.prepare(`UPDATE article_drafts SET repair_source = NULL WHERE job_id = ? AND EXISTS
+      (SELECT 1 FROM jobs WHERE id = job_id AND lease_owner = ? AND status = 'running')`)
+      .run(id, owner);
   }
 
   saveArticleDraft(id: string, owner: string, fingerprint: string, draft: ArticleDraft) {
@@ -141,6 +159,11 @@ export class QueueStore {
       .prepare("SELECT * FROM jobs WHERE status IN ('queued', 'running') ORDER BY created_at DESC")
       .all()
       .map((r) => jobRow(r as Row));
+  }
+
+  keepResearch(id: string) {
+    return !!this.db.prepare(`SELECT 1 FROM jobs WHERE id = ? AND
+      (status IN ('queued', 'running') OR EXISTS (SELECT 1 FROM article_drafts WHERE job_id = jobs.id))`).get(id);
   }
 
   activeJobIds(): Set<string> {
@@ -185,11 +208,17 @@ export class QueueStore {
     return row ? jobRow(row) : null;
   }
 
-  heartbeat(jobId: string, owner: string, leaseMs = 60_000): Job | null {
+  startAttempt(id: string, owner: string, hard: number, idle?: number) {
+    const start = now();
+    return this.db.prepare(`UPDATE jobs SET attempt_started_at = ?, last_activity_at = ?, timeout_sec = ?, idle_timeout_sec = ?
+      WHERE id = ? AND lease_owner = ? AND status = 'running'`).run(start, start, hard, idle ?? null, id, owner).changes === 1;
+  }
+
+  heartbeat(jobId: string, owner: string, activityAt?: string, leaseMs = 60_000): Job | null {
     const leaseEnd = new Date(Date.now() + leaseMs).toISOString();
     const result = this.db
-      .prepare("UPDATE jobs SET lease_expires_at = ? WHERE id = ? AND lease_owner = ? AND status = 'running'")
-      .run(leaseEnd, jobId, owner);
+      .prepare("UPDATE jobs SET lease_expires_at = ?, last_activity_at = COALESCE(?, last_activity_at) WHERE id = ? AND lease_owner = ? AND status = 'running'")
+      .run(leaseEnd, activityAt ?? null, jobId, owner);
     if (Number(result.changes) === 0) return null;
     return this.getJob(jobId);
   }

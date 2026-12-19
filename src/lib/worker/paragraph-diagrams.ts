@@ -95,7 +95,7 @@ export function renderDiagram(input: unknown) {
   if (prepareMermaid(source)) return { line, source };
 }
 
-export async function illustrateParagraphs(adapter: HarnessAdapter, request: HarnessRequest, markdown: string, previous?: string) {
+export async function illustrateParagraphs(adapter: HarnessAdapter, request: HarnessRequest, markdown: string, previous?: string, source?: string) {
   const boundary = markdown.indexOf("\n---\n");
   if (boundary < 0) throw Object.assign(new Error("缺少正文边界"), { retryable: false });
   const start = boundary + 5;
@@ -113,6 +113,7 @@ export async function illustrateParagraphs(adapter: HarnessAdapter, request: Har
   };
   let gaps = missing();
   if (!gaps.length) return markdown;
+  if (source && request.draftStore?.fingerprint) request.draftStore.queue.saveRepairSource(request.jobId, request.draftStore.owner, request.draftStore.fingerprint, source);
   const repairPrompt = readFileSync(new URL("../../../config/prompts/paragraph-diagrams.md", import.meta.url), "utf8");
   const seen = new Set<string>();
   for (let pass = 1; gaps.length && pass <= 2; pass++) {
@@ -140,6 +141,9 @@ export async function illustrateParagraphs(adapter: HarnessAdapter, request: Har
     body = lines.join("\n");
     gaps = missing();
   }
-  if (gaps.length) throw Object.assign(new Error(`补图后正文第 ${gaps.map(g => g.line).join("、")} 行仍缺少图解，未发布`), { retryable: false });
+  if (gaps.length) {
+    if (request.draftStore) request.draftStore.queue.clearRepairSource(request.jobId, request.draftStore.owner);
+    throw Object.assign(new Error(`补图后正文第 ${gaps.map(g => g.line).join("、")} 行仍缺少图解，未发布`), { retryable: false });
+  }
   return header + body;
 }

@@ -176,6 +176,7 @@ pub(super) async fn illustrate(
     request: &HarnessRequest,
     markdown: String,
     previous: Option<&str>,
+    source: &str,
 ) -> Result<String, HarnessError> {
     let (header, body) = markdown
         .split_once("\n---\n")
@@ -203,6 +204,9 @@ pub(super) async fn illustrate(
     let mut gaps = missing(body)?;
     if gaps.is_empty() {
         return Ok(markdown);
+    }
+    if let Some((queue, owner, Some(fingerprint))) = &request.draft_store {
+        queue.save_repair_source(&request.job_id, owner, fingerprint, source)?;
     }
     let mut body = body.to_string();
     let mut repair = request.clone();
@@ -257,6 +261,9 @@ pub(super) async fn illustrate(
         if gaps.is_empty() {
             return Ok(format!("{header}\n---\n{body}"));
         }
+    }
+    if let Some((queue, owner, _)) = &request.draft_store {
+        queue.clear_repair_source(&request.job_id, owner)?;
     }
     let lines = gaps
         .iter()

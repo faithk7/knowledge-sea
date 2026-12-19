@@ -92,6 +92,77 @@ impl HarnessRunner for FakeAdapter {
     }
 }
 
+#[derive(Clone, Copy)]
+enum RepairMode {
+    InterruptThenFix,
+    AlwaysEmpty,
+}
+
+struct RepairAdapter {
+    inner: knowledge_sea_lib::harness::DeepSeekHarnessAdapter,
+    mode: RepairMode,
+    research_calls: Arc<Mutex<usize>>,
+    repair_calls: Arc<Mutex<usize>>,
+}
+
+impl RepairAdapter {
+    fn new(mode: RepairMode) -> Self {
+        Self {
+            inner: knowledge_sea_lib::harness::DeepSeekHarnessAdapter,
+            mode,
+            research_calls: Arc::new(Mutex::new(0)),
+            repair_calls: Arc::new(Mutex::new(0)),
+        }
+    }
+    fn counts(&self) -> (usize, usize) {
+        (
+            *self.research_calls.lock().expect("research calls"),
+            *self.repair_calls.lock().expect("repair calls"),
+        )
+    }
+}
+
+impl HarnessRunner for RepairAdapter {
+    fn id(&self) -> &str {
+        "deepseek-harness"
+    }
+    fn run<'a>(
+        &'a self,
+        req: &'a HarnessRequest,
+    ) -> Pin<Box<dyn Future<Output = Result<HarnessResult, HarnessError>> + Send + 'a>> {
+        Box::pin(async move {
+            if req.job_type != "repair_diagrams" {
+                *self.research_calls.lock().expect("research calls") += 1;
+                return self.inner.run(req).await;
+            }
+            let call = {
+                let mut calls = self.repair_calls.lock().expect("repair calls");
+                *calls += 1;
+                *calls
+            };
+            match self.mode {
+                RepairMode::InterruptThenFix if call == 1 => {
+                    Err(HarnessError::retryable("interrupted"))
+                }
+                RepairMode::InterruptThenFix => {
+                    let line = serde_json::from_str::<Vec<serde_json::Value>>(&req.user_prompt)
+                        .ok()
+                        .and_then(|gaps| gaps.first()?.get("line")?.as_u64())
+                        .unwrap_or(1);
+                    Ok(HarnessResult {
+                        output_text: json!([{ "line": line, "title": "提交", "kind": "activity", "nodes": ["校验", "提交"], "edges": [[0, 1, "通过"]] }]).to_string(),
+                        ..Default::default()
+                    })
+                }
+                RepairMode::AlwaysEmpty => Ok(HarnessResult {
+                    output_text: "[]".into(),
+                    ..Default::default()
+                }),
+            }
+        })
+    }
+}
+
 fn generated_output() -> HarnessResult {
     HarnessResult {
         output_text: r#"```markdown
@@ -264,7 +335,7 @@ async fn answer_question_writes_reply_and_marks_note_answered() {
         )
         .expect("enqueue");
     let claimed = queue
-        .claim_next_job("test-worker", Some(60_000))
+        .claim_next("test-worker", Some(60_000))
         .expect("claim")
         .expect("job");
     assert_eq!(claimed.id, job.id);
@@ -325,7 +396,7 @@ async fn generate_article_normalizes_frontmatter_publishes_and_updates_topic() {
         )
         .expect("enqueue");
     let claimed = queue
-        .claim_next_job("test-worker", Some(60_000))
+        .claim_next("test-worker", Some(60_000))
         .expect("claim")
         .expect("job");
     let adapter = Arc::new(FakeAdapter::new(Duration::ZERO, |_| generated_output()));
@@ -395,7 +466,7 @@ async fn rewrite_recovers_generated_header_but_leaves_manual_articles_alone() {
             )
             .unwrap();
         let claimed = queue
-            .claim_next_job("worker", Some(60_000))
+            .claim_next("worker", Some(60_000))
             .unwrap()
             .unwrap();
         let adapter = Arc::new(FakeAdapter::new(Duration::ZERO, |_| rewrite_output()));
@@ -540,7 +611,7 @@ async fn rewrite_article_preserves_identity_updates_time_backs_up_and_resolves_n
         )
         .expect("enqueue");
     let claimed = queue
-        .claim_next_job("test-worker", Some(60_000))
+        .claim_next("test-worker", Some(60_000))
         .expect("claim")
         .expect("job");
     let adapter = Arc::new(FakeAdapter::new(Duration::ZERO, |_| rewrite_output()));
@@ -621,7 +692,7 @@ async fn rewrite_article_preserves_included_notes_even_if_clear_notes_is_true() 
         )
         .expect("enqueue");
     let claimed = queue
-        .claim_next_job("test-worker", Some(60_000))
+        .claim_next("test-worker", Some(60_000))
         .expect("claim")
         .expect("job");
     let adapter = Arc::new(FakeAdapter::new(Duration::ZERO, |_| rewrite_output()));
@@ -687,7 +758,7 @@ async fn answer_question_code_commentary_uses_commentary_prompt_and_detached_quo
         .enqueue_job("answer_question", &payload, "repo-qa-default", None, None, Some(1), None)
         .expect("enqueue");
     let claimed = queue
-        .claim_next_job("test-worker", Some(60_000))
+        .claim_next("test-worker", Some(60_000))
         .expect("claim")
         .expect("job");
     let adapter = Arc::new(FakeAdapter::new(Duration::ZERO, |req| {
@@ -872,6 +943,9 @@ async fn cancelling_one_running_job_does_not_cancel_sibling() {
     .await;
     worker.shutdown().await;
     assert!(finished);
+    let logs = queue.list_logs(&first.id).expect("logs");
+    assert!(logs.iter().any(|log| log.message == "收到取消请求，正在停止任务"));
+    assert!(logs.iter().any(|log| log.message == "任务已取消"));
     assert_eq!(
         state
             .get_note(&note_a.id)
@@ -924,7 +998,7 @@ async fn over_time_job_is_aborted_and_scheduled_for_retry() {
         )
         .expect("enqueue");
     let claimed = queue
-        .claim_next_job("test-worker", Some(60_000))
+        .claim_next("test-worker", Some(60_000))
         .expect("claim")
         .expect("job");
     let adapter = Arc::new(FakeAdapter::simple(Duration::from_secs(5)));
@@ -963,7 +1037,7 @@ async fn unknown_type_and_bad_payload_fail_permanently() {
         )
         .expect("enqueue");
     let claimed = queue
-        .claim_next_job("test-worker", Some(60_000))
+        .claim_next("test-worker", Some(60_000))
         .expect("claim")
         .expect("job");
     let adapter = Arc::new(FakeAdapter::simple(Duration::ZERO));
@@ -995,7 +1069,7 @@ async fn unknown_type_and_bad_payload_fail_permanently() {
         )
         .expect("enqueue");
     let claimed = queue
-        .claim_next_job("test-worker", Some(60_000))
+        .claim_next("test-worker", Some(60_000))
         .expect("claim")
         .expect("job");
     assert!(
@@ -1420,7 +1494,7 @@ async fn publish_baidu_ku_dsh_job_end_to_end_persists_target() {
     let (job, _) = queue
         .enqueue_job("publish_baidu_ku", &payload, "ku-publish-default", None, None, None, None)
         .expect("enqueue");
-    let claimed = queue.claim_next_job("test-worker", Some(60_000)).expect("claim").expect("job");
+    let claimed = queue.claim_next("test-worker", Some(60_000)).expect("claim").expect("job");
     let adapter = FakeAdapter::new(Duration::ZERO, |req| {
         assert_eq!(req.job_type, "publish_baidu_ku");
         assert_eq!(req.profile.id, "ku-publish-default");
@@ -1499,7 +1573,7 @@ async fn publish_baidu_ku_create_resolves_full_doc_url_and_persists_target() {
     let (job, _) = queue
         .enqueue_job("publish_baidu_ku", &payload, "ku-publish-default", None, None, None, None)
         .expect("enqueue");
-    let claimed = queue.claim_next_job("test-worker", Some(60_000)).expect("claim").expect("job");
+    let claimed = queue.claim_next("test-worker", Some(60_000)).expect("claim").expect("job");
     let adapter = FakeAdapter::new(Duration::ZERO, |req| {
         assert!(req.system_prompt.contains("mermaid-diagram-specialist"));
         assert!(req.system_prompt.contains("erDiagram"));
@@ -1565,7 +1639,7 @@ async fn publish_baidu_ku_blocks_native_diagram_without_confirmation() {
     let (job, _) = queue
         .enqueue_job("publish_baidu_ku", &payload, "ku-publish-default", None, None, None, None)
         .expect("enqueue");
-    let claimed = queue.claim_next_job("test-worker", Some(60_000)).expect("claim").expect("job");
+    let claimed = queue.claim_next("test-worker", Some(60_000)).expect("claim").expect("job");
     assert!(!run_job(
         root.path().to_path_buf(),
         claimed,
@@ -1579,6 +1653,113 @@ async fn publish_baidu_ku_blocks_native_diagram_without_confirmation() {
     assert_eq!(failed.status, JobStatus::Failed);
     assert!(failed.error.as_deref().unwrap_or("").contains("原生流程图"));
     assert!(state.get_publish_target("existing", "baidu-ku").expect("target").is_none());
+}
+
+#[tokio::test]
+async fn article_clocks_distinguish_progress_from_heartbeats_and_resume_research() {
+    let root = setup_workspace();
+    common::write_article(root.path(), "existing", "原文");
+    let config = root.path().join("config/profiles.yml");
+    let binary = concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/fixtures/dsh-checkpoint.cjs");
+    let profiles = std::fs::read_to_string(&config).unwrap()
+        .replace("binary: dsh", &format!("binary: {binary}"))
+        .replace("idle_timeout_sec: 900", "idle_timeout_sec: 1")
+        .replace("timeout_sec: 10800", "timeout_sec: 2");
+    std::fs::write(config, profiles).unwrap();
+    let (db, state, queue) = stores();
+    for (instruction, reason) in [("pause", "无进展"), ("keep-progressing", "本次执行达到 2s")] {
+        let (job, _) = queue.enqueue_job(
+            "rewrite_article", &json!({"slug":"existing","instruction":instruction,"useDeepWiki":false}),
+            "deep-research-default", None, None, Some(2), None,
+        ).unwrap();
+        let run = || run_job(
+            root.path().into(), queue.claim_next("worker", None).unwrap().unwrap(),
+            queue.clone(), state.clone(), Arc::new(knowledge_sea_lib::harness::DeepSeekHarnessAdapter),
+            "worker", CancellationToken::new(),
+        );
+        assert!(!run().await);
+        let waiting = queue.get_job(&job.id).unwrap().unwrap();
+        assert_eq!(waiting.status, JobStatus::Queued);
+        assert!(waiting.error.as_ref().unwrap().contains(reason), "{waiting:?}");
+        assert!(waiting.attempt_started_at.is_none());
+        let logs = queue.list_logs(&job.id).unwrap();
+        assert_eq!(logs.iter().filter(|l| l.message.contains("任务超时")).count(), 1);
+        assert!(logs.iter().all(|l| !l.message.contains("checkpoint-session")));
+        assert!(logs.iter().all(|l| !l.message.contains("DSH：收到正文片段")));
+        db.lock().unwrap().execute("UPDATE jobs SET run_after = created_at WHERE id = ?", [&job.id]).unwrap();
+        assert!(run().await, "{:?}", queue.get_job(&job.id));
+        let done = queue.get_job(&job.id).unwrap().unwrap();
+        assert_eq!(done.attempts, 2);
+        assert!(done.attempt_started_at > done.started_at);
+        assert!(!queue.keep_research(&job.id).unwrap());
+    }
+}
+
+#[tokio::test]
+async fn resumes_diagram_repair_without_repeating_completed_research() {
+    let root = setup_workspace();
+    let config = root.path().join("config/profiles.yml");
+    let binary = concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/fixtures/dsh-checkpoint.cjs");
+    let profiles = std::fs::read_to_string(&config)
+        .unwrap()
+        .replace("binary: dsh", &format!("binary: {binary}"));
+    std::fs::write(config, profiles).unwrap();
+    let (db, state, queue) = stores();
+    let (job, _) = queue.enqueue_job(
+        "rewrite_article",
+        &json!({"slug":"existing","instruction":"pause-repair","useDeepWiki":false}),
+        "deep-research-default", None, None, None, None,
+    ).unwrap();
+    let adapter = Arc::new(RepairAdapter::new(RepairMode::InterruptThenFix));
+    let run = || run_job(
+        root.path().into(), queue.claim_next("worker", None).unwrap().unwrap(),
+        queue.clone(), state.clone(), adapter.clone(), "worker", CancellationToken::new(),
+    );
+    assert!(!run().await);
+    let repair_source: Option<String> = db.lock().unwrap()
+        .query_row("SELECT repair_source FROM article_drafts WHERE job_id = ?", [&job.id], |row| row.get(0))
+        .unwrap();
+    assert!(repair_source.as_deref().is_some_and(|source| source.contains("机制：提交")));
+    db.lock().unwrap().execute("UPDATE jobs SET run_after = created_at WHERE id = ?", [&job.id]).unwrap();
+    assert!(run().await, "{:?}", queue.get_job(&job.id));
+    assert_eq!(adapter.counts(), (1, 2));
+    assert!(queue.list_logs(&job.id).unwrap().iter().any(|log| log.message == "已恢复补图前的完整草稿"));
+    assert!(!queue.keep_research(&job.id).unwrap());
+}
+
+#[tokio::test]
+async fn permanent_repair_failure_clears_checkpoint_and_manual_retry_researches_again() {
+    let root = setup_workspace();
+    let config = root.path().join("config/profiles.yml");
+    let binary = concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/fixtures/dsh-checkpoint.cjs");
+    let profiles = std::fs::read_to_string(&config)
+        .unwrap()
+        .replace("binary: dsh", &format!("binary: {binary}"));
+    std::fs::write(config, profiles).unwrap();
+    let (db, state, queue) = stores();
+    let (job, _) = queue.enqueue_job(
+        "rewrite_article",
+        &json!({"slug":"existing","instruction":"pause-repair","useDeepWiki":false}),
+        "deep-research-default", None, None, None, None,
+    ).unwrap();
+    let adapter = Arc::new(RepairAdapter::new(RepairMode::AlwaysEmpty));
+    let run = || run_job(
+        root.path().into(), queue.claim_next("worker", None).unwrap().unwrap(),
+        queue.clone(), state.clone(), adapter.clone(), "worker", CancellationToken::new(),
+    );
+    assert!(!run().await);
+    assert_eq!(adapter.counts(), (1, 2));
+    let failed = queue.get_job(&job.id).unwrap().unwrap();
+    assert_eq!(failed.status, JobStatus::Failed);
+    assert!(failed.error.as_deref().unwrap_or("").contains("仍缺少图解"));
+    let repair_source: Option<String> = db.lock().unwrap()
+        .query_row("SELECT repair_source FROM article_drafts WHERE job_id = ?", [&job.id], |row| row.get(0))
+        .unwrap();
+    assert_eq!(repair_source, None);
+    queue.retry_job(&job.id, None, None).unwrap();
+    assert!(run().await, "{:?}", queue.get_job(&job.id));
+    assert_eq!(adapter.counts(), (2, 2));
+    assert_eq!(queue.get_job(&job.id).unwrap().unwrap().status, JobStatus::Done);
 }
 
 #[tokio::test]

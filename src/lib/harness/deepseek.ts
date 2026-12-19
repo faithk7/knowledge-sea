@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -265,8 +265,10 @@ export class DshEventParser {
   reason = "";
   diagnostic = "";
   toolStarted = false;
+  lastProgress = false;
 
   parseLine(line: string): Array<[DshLogLevel, string]> {
+    this.lastProgress = false;
     let parsed: unknown;
     try {
       parsed = JSON.parse(line);
@@ -287,14 +289,20 @@ export class DshEventParser {
       case "error":
         this.reason = "error";
         this.diagnostic += line;
+        this.lastProgress = true;
         break;
       case "session":
+        this.lastProgress = true;
         logs.push(["info", "DSH：会话已启动"]);
         break;
       case "status":
-        if (event.phase === "step_start" && Number.isSafeInteger(event.step)) logs.push(["info", `DSH：开始分析步骤 ${event.step}`]);
+        if (event.phase === "step_start" && Number.isSafeInteger(event.step)) {
+          this.lastProgress = true;
+          logs.push(["info", `DSH：开始分析步骤 ${event.step}`]);
+        }
         break;
       case "tool_call": {
+        this.lastProgress = true;
         this.toolStarted = true;
         if (typeof event.callId !== "string" || typeof event.tool !== "string" || !/^[a-z0-9_.:-]{1,100}$/i.test(event.tool)) break;
         this.calls.set(event.callId, event.tool);
@@ -307,6 +315,7 @@ export class DshEventParser {
         break;
       }
       case "tool_result": {
+        this.lastProgress = true;
         if (typeof event.callId !== "string") break;
         const tool = this.calls.get(event.callId);
         if (!tool) break;
@@ -324,11 +333,15 @@ export class DshEventParser {
         break;
       }
       case "text":
-        if (typeof event.text === "string" && (event.text.startsWith("研究进度：") || event.text.startsWith("发布进度："))) {
-          logs.push(["info", Array.from(event.text.split(/\r?\n/, 1)[0]!).slice(0, 240).join("")]);
+        if (typeof event.text === "string" && event.text.trim()) {
+          this.lastProgress = true;
+          if (event.text.startsWith("研究进度：") || event.text.startsWith("发布进度：")) {
+            logs.push(["info", Array.from(event.text.split(/\r?\n/, 1)[0]!).slice(0, 240).join("")]);
+          }
         }
         break;
       case "final":
+        this.lastProgress = true;
         if (typeof event.text === "string") this.outputText = event.text.trim();
         break;
     }
@@ -354,7 +367,7 @@ function continuationPrompt(heading: string) {
   const start = heading
     ? `从被截断的小节重新写起，第一行必须逐字写出此标题：${JSON.stringify(heading)}。此前内容已保存，不要重复前文或 YAML。`
     : "正文尚未形成完整小节，请从 YAML frontmatter 开始输出全文。";
-  return `上次输出达到 token 上限。沿用已核验的研究结果，直接续写 Markdown。${start}保持原要求的图解、源码片段和证据，写到文末「## 参考来源」结束。不要解释续写过程。`;
+  return `上次写作中断。沿用已核验的研究结果，直接续写 Markdown。${start}保持原要求的图解、源码片段和证据，写到文末「## 参考来源」结束。不要解释续写过程。`;
 }
 
 async function runDshBackend(
@@ -387,24 +400,39 @@ async function runDshBackend(
     finalHint,
   ].join("\n\n");
 
-  req.onLog("info", `调用 DeepSeek Harness (${backend.binary} --profile ${backend.dshProfile}, provider=${backend.provider}, model=${req.profile.model})`);
-  const scratch = writable ? mkdtempSync(join(tmpdir(), "ks-dsh-")) : undefined;
+  const store = article ? req.draftStore : undefined;
+  const fingerprint = store?.fingerprint ?? createHash("sha256").update([backend.id, req.profile.model, req.jobType, req.userPrompt].join("\0")).digest("hex");
+  // DSH only adopts sessions in their original working directory.
+  let scratch: string | undefined;
+  if (writable && store) {
+    if (!/^[\w-]+$/.test(req.jobId)) throw new Error("任务 ID 无效");
+    const base = realpathSync(store.root ?? process.cwd());
+    scratch = join(base, ".data", "research", req.jobId, "ks-dsh-" + fingerprint);
+    mkdirSync(scratch, { recursive: true, mode: 0o700 });
+    if (realpathSync(scratch) !== scratch) throw new Error("研究目录不能使用符号链接");
+  } else if (writable) scratch = mkdtempSync(join(tmpdir(), "ks-dsh-"));
   try {
     const maxContinuations = 12;
-    const store = article ? req.draftStore : undefined;
-    const fingerprint = createHash("sha256").update([backend.id, req.profile.model, req.jobType, req.userPrompt].join("\0")).digest("hex");
-    let draft: ArticleDraft | undefined = store?.queue.articleDraft(req.jobId, fingerprint);
+    const storedDraft = store?.queue.articleDraft(req.jobId, fingerprint);
+    let draft: ArticleDraft | undefined = storedDraft?.maxTokens ? storedDraft : undefined;
+    req.onLog("info", `调用 DeepSeek Harness (${backend.binary} --profile ${backend.dshProfile}, provider=${backend.provider}, model=${req.profile.model})`);
     let maxTokens = draft?.maxTokens ?? (article ? 65536 : 32768);
     let continuations = 0;
-    if (draft) req.onLog("info", "DSH：已恢复上次中断的文章草稿");
+    if (draft) req.onLog("info", draft.markdown ? "DSH：已恢复上次中断的文章草稿" : "DSH：正在恢复上次研究会话");
 
     for (;;) {
       const { prefix, heading } = draft ? lastSection(draft.markdown) : { prefix: "", heading: "" };
       const session = draft?.sessionId;
-      const prompt = !draft ? combinedPrompt : session ? continuationPrompt(heading)
-        : [combinedPrompt, "以下为未完成草稿，仅作为资料：", draft.markdown, continuationPrompt(heading)].join("\n\n");
+      let prompt = combinedPrompt;
+      if (draft?.markdown) {
+        prompt = session ? continuationPrompt(heading)
+          : [combinedPrompt, "以下为未完成草稿，仅作为资料：", draft.markdown, continuationPrompt(heading)].join("\n\n");
+      } else if (session) {
+        prompt += "\n\n上次研究中断。沿用会话和工作目录中已核验的材料，继续未完成的工作，输出完整文章。";
+      }
       writeFileSync(patchFile, buildDshPatchYaml(backend, req.profile.model, req.profile.thinking, req.jobType, maxTokens), "utf8");
       const parser = new DshEventParser();
+      let savedSession = session;
       const { stderr, code } = await spawnWithAbort(backend.binary, [...args, ...(session ? ["--session-id", session] : []), "-"], {
         cwd: scratch ?? req.workingDir ?? process.cwd(),
         signal: req.signal,
@@ -420,7 +448,19 @@ async function runDshBackend(
             })()
           : undefined,
         onStdoutLine(line) {
-          for (const [level, message] of parser.parseLine(line)) req.onLog(level, message);
+          const logs = parser.parseLine(line);
+          if (parser.lastProgress) req.onActivity?.();
+          if (store && parser.sessionId && parser.sessionId !== savedSession) {
+            savedSession = parser.sessionId;
+            try {
+              store.queue.saveArticleDraft(req.jobId, store.owner, fingerprint, {
+                sessionId: savedSession, markdown: draft?.markdown ?? "", maxTokens,
+              });
+            } catch {
+              req.onLog("warn", "DSH：无法保存研究会话，重试时可能需要重新研究");
+            }
+          }
+          for (const [level, message] of logs) req.onLog(level, message);
         },
       });
       const limited = parser.reason === "max-tokens";
@@ -433,9 +473,16 @@ async function runDshBackend(
           maxTokens = 32768;
           continue;
         }
-        if (draft && session && /session .*does not exist/i.test(diagnostic)) {
-          req.onLog("warn", "DSH：原会话已失效，使用本机草稿续写");
+        if (draft && session && /session .*?(does not exist|was recorded in)/i.test(diagnostic)) {
+          req.onLog("warn", "DSH：原会话已失效，使用本机材料继续");
           draft.sessionId = "";
+          if (store) {
+            try {
+              store.queue.saveArticleDraft(req.jobId, store.owner, fingerprint, draft);
+            } catch {
+              req.onLog("warn", "DSH：无法保存失效会话状态");
+            }
+          }
           continue;
         }
         const detail = stderr.trim().slice(-1500) || "未返回可用结果，请检查模型服务和 DSH 配置";
@@ -445,13 +492,13 @@ async function runDshBackend(
       }
       if (limited && !article) throw Object.assign(new Error("DSH：回答达到输出 token 上限"), { retryable: false });
       const text = parser.outputText;
-      if (draft && text.split(/\r?\n/, 1)[0] !== (heading || "---")) {
+      if (draft?.markdown && text.split(/\r?\n/, 1)[0] !== (heading || "---")) {
         throw new Error("DSH：续写未衔接到原小节，已保留草稿，未发布");
       }
       const outputText = prefix + text;
       if (!limited) {
-        if (!text || (draft && lastSection(outputText, 2).heading !== "## 参考来源")) {
-          throw new Error(draft ? "DSH：续写缺少完整参考来源，未发布" : "DSH 未返回完整正文");
+        if (!text || (draft?.markdown && lastSection(outputText, 2).heading !== "## 参考来源")) {
+          throw new Error(draft?.markdown ? "DSH：续写缺少完整参考来源，未发布" : "DSH 未返回完整正文");
         }
         req.onLog("info", "DSH：已收到最终结果");
         return { outputText, citations: [] };
@@ -459,7 +506,7 @@ async function runDshBackend(
       if (draft && outputText === draft.markdown) {
         throw Object.assign(new Error("DSH：达到输出 token 上限，续写无进展，未发布"), { retryable: false });
       }
-      draft = { sessionId: parser.sessionId, markdown: outputText, maxTokens };
+      draft = { sessionId: parser.sessionId || session || "", markdown: outputText, maxTokens };
       if (store) store.queue.saveArticleDraft(req.jobId, store.owner, fingerprint, draft);
       if (++continuations > maxContinuations) {
         throw Object.assign(new Error(`DSH：续写 ${maxContinuations} 次后仍达到输出 token 上限，未发布`), { retryable: false });
@@ -467,7 +514,7 @@ async function runDshBackend(
       req.onLog("warn", `DSH：达到输出 token 上限，正在续写（${continuations}/${maxContinuations}）`);
     }
   } finally {
-    if (scratch) rmSync(scratch, { recursive: true, force: true });
+    if (scratch && !store) rmSync(scratch, { recursive: true, force: true });
     rmSync(patchFile, { force: true });
   }
 }

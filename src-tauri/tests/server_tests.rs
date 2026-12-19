@@ -791,7 +791,7 @@ async fn duplicate_github_repo_generation_is_rejected_but_terminal_jobs_can_be_r
     let claimed = server
         .state
         .queue
-        .claim_next_job("test-worker", None)
+        .claim_next("test-worker", None)
         .unwrap()
         .unwrap();
     assert!(server
@@ -1030,6 +1030,9 @@ async fn topics_jobs_and_actions_round_trip() {
         .unwrap();
     assert_eq!(retried.status(), StatusCode::OK);
     assert_eq!(body_json(retried).await["job"]["status"], "queued");
+    let topic = server.state.state.get_topic(&topic_id).unwrap().unwrap();
+    assert_eq!(topic.status, knowledge_sea_lib::domain::TopicStatus::Queued);
+    assert_eq!(topic.latest_job_id.as_deref(), Some(job_id.as_str()));
 
     for (action, expected) in [
         ("delete", StatusCode::CONFLICT),

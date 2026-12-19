@@ -32,6 +32,7 @@ if (patch.includes("maxTokens: 65536")) {
     assert.equal(args[args.indexOf("--session-id") + 1], "session-test");
     assert.match(prompt, /## 中断/);
     if (fs.existsSync("interrupted")) {
+      fs.unlinkSync("interrupted");
       send({ type: "final", reason: { kind: "completed" }, text: "## 错误小节" }, 0);
     } else {
       send({ type: "error", message: 'session "session-test" does not exist' });
