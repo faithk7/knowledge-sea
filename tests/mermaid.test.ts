@@ -9,6 +9,7 @@ import { detectDiagramTheme } from "../src/components/article-diagrams";
 type RendererApi = {
   withSemanticClassDefs(source: string, theme: string): string;
   diagramCss(kind: string, theme: string): string;
+  fixSequenceSvgLayout(svg: string): string;
   decorateSvg(svg: string, source: string, theme: string): string;
   postRendererReady(win: { setTimeout: typeof setTimeout; parent: { postMessage(message: unknown, targetOrigin: string): void } }): void;
 };
@@ -208,6 +209,43 @@ describe("prepareMermaid", () => {
     expect(decorated).toContain("<style>");
     expect(decorated).toContain("svg{background:#131b22}");
     expect(decorated).toContain(".classGroup rect");
+  });
+
+  it("clamps unterminated sequence lifelines inside participant boxes while preserving destroyed lifelines and rect highlights", () => {
+    const api = rendererApi();
+    const withBoxSvg = [
+      '<svg id="m1" width="853" height="368" viewBox="-50 -10 853 368">',
+      '<g><rect x="-20" y="-5" width="793" height="323" fill="transparent" stroke="rgb(0,0,0, 0.5)" class="rect"></rect><text class="text">本机</text></g>',
+      '<g><rect x="20" y="140" width="220" height="80" fill="rgb(30,50,70)" class="rect"></rect></g>',
+      '<g><line id="actor0" x1="80" y1="108" x2="80" y2="2000" class="actor-line 200" data-et="life-line"></line><rect x="5" y="29" width="150" height="79" class="actor"></rect></g>',
+      '<g><line id="actor1" x1="275" y1="108" x2="275" y2="212" class="actor-line 200" data-et="life-line"></line><rect x="200" y="29" width="150" height="79" class="actor"></rect></g>',
+      '<line x1="80" y1="308" x2="673" y2="308" class="messageLine0"></line>',
+      "</svg>",
+    ].join("");
+    const fixed = api.decorateSvg(withBoxSvg, "sequenceDiagram\nbox 本机\nparticipant C\nend\nC->>S: hi", "dark");
+    // Unterminated lifeline is clamped to 308 + 24 = 332 (inside box bottom 346)
+    expect(fixed).toContain('id="actor0" x1="80" y1="108" x2="80" y2="332"');
+    // Destroyed actor lifeline stays untouched at y2="212"
+    expect(fixed).toContain('id="actor1" x1="275" y1="108" x2="275" y2="212"');
+    // Participant group box extends to 346 (-5 + 351 = 346), cleanly enclosing lifelines
+    expect(fixed).toContain('x="-20" y="-5" width="793" height="351"');
+    // Message highlight rect stays untouched at height="80"
+    expect(fixed).toContain('x="20" y="140" width="220" height="80"');
+    // SVG viewBox and height match bottom padding (346 + 10 - (-10) = 366)
+    expect(fixed).toContain('viewBox="-50 -10 853 366"');
+    expect(fixed).toContain('height="366"');
+
+    // Sequence diagram without participant box still trims placeholder y2="2000"
+    const noBoxSvg = [
+      '<svg id="m2" width="634" height="273" viewBox="-50 -10 634 273">',
+      '<g><line id="actor0" x1="75" y1="79" x2="75" y2="2000" class="actor-line 200" data-et="life-line"></line><rect x="0" y="0" width="150" height="79" class="actor"></rect></g>',
+      '<line x1="75" y1="223" x2="459" y2="223" class="messageLine0"></line>',
+      "</svg>",
+    ].join("");
+    const fixedNoBox = api.fixSequenceSvgLayout(noBoxSvg);
+    expect(fixedNoBox).toContain('y2="247"');
+    expect(fixedNoBox).toContain('viewBox="-50 -10 634 271"');
+    expect(fixedNoBox).toContain('height="271"');
   });
 
   it("detects externally darkened diagram surfaces even when documentTheme resolves to light", () => {
