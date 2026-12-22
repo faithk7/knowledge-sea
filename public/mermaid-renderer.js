@@ -118,167 +118,12 @@ function diagramCss(kind, theme) {
     .node text,.node tspan{fill:${accent.text}!important}`;
 }
 
-function svgAttr(tag, name) {
-  const match = new RegExp(String.raw`(?:^|\s)${name}="([^"]*)"`).exec(tag);
-  return match ? match[1] : null;
-}
-
-function svgNumAttr(tag, name) {
-  const raw = svgAttr(tag, name);
-  if (raw === null) return NaN;
-  const value = Number.parseFloat(raw);
-  return Number.isFinite(value) ? value : NaN;
-}
-
-function setSvgAttr(tag, name, value) {
-  return tag.replace(new RegExp(String.raw`(^|\s)(${name})="[^"]*"`), `$1$2="${value}"`);
-}
-
-function formatCoord(value) {
-  return String(Math.round(value * 10) / 10);
-}
-
-// Mermaid 12 leaves sequence actor lifelines at placeholder y2="2000" when
-// mirrorActors is false, which makes them pierce past participant `box` frames
-// and run into the bottom margin of the SVG.
-function fixSequenceSvgLayout(svg) {
-  const svgOpenMatch = /<svg\b[^>]*>/.exec(svg);
-  if (!svgOpenMatch) return svg;
-  const svgOpen = svgOpenMatch[0];
-  const viewBoxRaw = svgAttr(svgOpen, "viewBox");
-  if (!viewBoxRaw) return svg;
-  const vb = viewBoxRaw.trim().split(/[\s,]+/).map(Number);
-  if (vb.length !== 4 || vb.some((n) => !Number.isFinite(n))) return svg;
-  const [vbX, vbY, vbW, vbH] = vb;
-  const vbBottom = vbY + vbH;
-
-  const body = svg
-    .replace(/<defs\b[^>]*>[\s\S]*?<\/defs>/gi, "")
-    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, "");
-
-  let minLifelineY1 = Infinity;
-  let unterminatedCount = 0;
-  let contentBottom = -Infinity;
-
-  for (const match of body.matchAll(/<line\b[^>]*>/gi)) {
-    const tag = match[0];
-    const y1 = svgNumAttr(tag, "y1");
-    const y2 = svgNumAttr(tag, "y2");
-    if (!Number.isFinite(y1) || !Number.isFinite(y2)) continue;
-    const cls = svgAttr(tag, "class") || "";
-    const isLifeline = /\bactor-line\b/.test(cls) || svgAttr(tag, "data-et") === "life-line";
-    if (isLifeline) {
-      minLifelineY1 = Math.min(minLifelineY1, y1);
-      if (y2 >= 1999 || y2 > vbBottom) unterminatedCount += 1;
-      else contentBottom = Math.max(contentBottom, y2);
-    } else {
-      contentBottom = Math.max(contentBottom, y1, y2);
-    }
-  }
-  if (unterminatedCount === 0 || !Number.isFinite(minLifelineY1)) return svg;
-  contentBottom = Math.max(contentBottom, minLifelineY1);
-
-  let hasGroupBoxes = false;
-  let maxGroupBoxBottom = -Infinity;
-  const isParticipantBoxRect = (tag) => {
-    const cls = svgAttr(tag, "class") || "";
-    if (!/(?:^|\s)rect(?:\s|$)/.test(cls)) return false;
-    const y = svgNumAttr(tag, "y");
-    const h = svgNumAttr(tag, "height");
-    return Number.isFinite(y) && Number.isFinite(h) && y < minLifelineY1 && y + h >= minLifelineY1;
-  };
-
-  for (const match of body.matchAll(/<rect\b[^>]*>/gi)) {
-    const tag = match[0];
-    const cls = svgAttr(tag, "class") || "";
-    if (/\bactorPopupMenuPanel\b/.test(cls)) continue;
-    const y = svgNumAttr(tag, "y");
-    const h = svgNumAttr(tag, "height");
-    if (!Number.isFinite(y) || !Number.isFinite(h)) continue;
-    if (isParticipantBoxRect(tag)) {
-      hasGroupBoxes = true;
-      maxGroupBoxBottom = Math.max(maxGroupBoxBottom, y + h);
-    } else {
-      contentBottom = Math.max(contentBottom, y + h);
-    }
-  }
-
-  for (const match of body.matchAll(/<path\b[^>]*>/gi)) {
-    const tag = match[0];
-    const cls = svgAttr(tag, "class") || "";
-    if (!/\bmessageLine[01]\b/.test(cls)) continue;
-    const d = svgAttr(tag, "d") || "";
-    for (const pair of d.matchAll(/,(-?\d+(?:\.\d+)?)/g)) {
-      const y = Number(pair[1]);
-      if (Number.isFinite(y)) contentBottom = Math.max(contentBottom, y);
-    }
-    for (const vert of d.matchAll(/\bV\s*(-?\d+(?:\.\d+)?)/g)) {
-      const y = Number(vert[1]);
-      if (Number.isFinite(y)) contentBottom = Math.max(contentBottom, y);
-    }
-  }
-
-  for (const match of body.matchAll(/<polygon\b[^>]*>/gi)) {
-    const points = svgAttr(match[0], "points") || "";
-    for (const pair of points.matchAll(/,(-?\d+(?:\.\d+)?)/g)) {
-      const y = Number(pair[1]);
-      if (Number.isFinite(y)) contentBottom = Math.max(contentBottom, y);
-    }
-  }
-
-  for (const match of body.matchAll(/<circle\b[^>]*>/gi)) {
-    const cy = svgNumAttr(match[0], "cy");
-    const r = svgNumAttr(match[0], "r");
-    if (Number.isFinite(cy) && Number.isFinite(r)) contentBottom = Math.max(contentBottom, cy + r);
-  }
-
-  if (hasGroupBoxes) {
-    // Mermaid sets participant box bottom to bounds.getVerticalPos() + conf.boxMargin (10).
-    contentBottom = Math.max(contentBottom, maxGroupBoxBottom - 10);
-  }
-
-  const lifelineBottom = Math.round((contentBottom + 24) * 10) / 10;
-  const boxBottom = hasGroupBoxes ? Math.round((lifelineBottom + 14) * 10) / 10 : NaN;
-  const targetVbBottom = hasGroupBoxes ? boxBottom + 10 : lifelineBottom + 14;
-  const newVbH = Math.round((targetVbBottom - vbY) * 10) / 10;
-
-  let fixed = svg.replace(/<line\b[^>]*>/gi, (tag) => {
-    const cls = svgAttr(tag, "class") || "";
-    const isLifeline = /\bactor-line\b/.test(cls) || svgAttr(tag, "data-et") === "life-line";
-    if (!isLifeline) return tag;
-    const y2 = svgNumAttr(tag, "y2");
-    if (!Number.isFinite(y2) || (y2 < 1999 && y2 <= vbBottom)) return tag;
-    return setSvgAttr(tag, "y2", formatCoord(lifelineBottom));
-  });
-
-  if (hasGroupBoxes) {
-    fixed = fixed.replace(/<rect\b[^>]*>/gi, (tag) => {
-      if (!isParticipantBoxRect(tag)) return tag;
-      const y = svgNumAttr(tag, "y");
-      return setSvgAttr(tag, "height", formatCoord(boxBottom - y));
-    });
-  }
-
-  let updatedOpen = setSvgAttr(
-    svgOpen,
-    "viewBox",
-    `${formatCoord(vbX)} ${formatCoord(vbY)} ${formatCoord(vbW)} ${formatCoord(newVbH)}`,
-  );
-  updatedOpen = updatedOpen.replace(
-    /(^|\s)height="(-?\d+(?:\.\d+)?)(px)?"/,
-    `$1height="${formatCoord(newVbH)}$3"`,
-  );
-  return fixed.replace(svgOpen, () => updatedOpen);
-}
-
 function decorateSvg(svg, source, theme) {
-  const kind = diagramKind(source);
-  const normalized = kind === "sequence" ? fixSequenceSvgLayout(svg) : svg;
-  const css = diagramCss(kind, theme);
-  return normalized.replace(/<svg([^>]*)>/, `<svg$1><style>${css}</style>`);
+  const css = diagramCss(diagramKind(source), theme);
+  return svg.replace(/<svg([^>]*)>/, `<svg$1><style>${css}</style>`);
 }
 
-globalThis.KnowledgeSeaMermaid = { semanticClassDefs, withSemanticClassDefs, diagramCss, fixSequenceSvgLayout, decorateSvg, postRendererReady };
+globalThis.KnowledgeSeaMermaid = { semanticClassDefs, withSemanticClassDefs, diagramCss, decorateSvg, postRendererReady };
 
 const shared = {
   fontFamily: 'system-ui, "PingFang SC", "Microsoft YaHei", sans-serif',
@@ -325,7 +170,7 @@ if (typeof window !== "undefined") {
           suppressErrorRendering: true, maxTextSize: maxSize, maxEdges: 40,
           themeVariables: theme === "dark" ? darkPalette : lightPalette,
           flowchart: { useMaxWidth: false, nodeSpacing: 50, rankSpacing: 56, wrappingWidth: 180, diagramPadding: 12 },
-          sequence: { useMaxWidth: false, actorMargin: 42, messageMargin: 32, mirrorActors: false },
+          sequence: { useMaxWidth: false, actorMargin: 42, messageMargin: 32, mirrorActors: true },
           state: { useMaxWidth: false, nodeSpacing: 44, rankSpacing: 56 },
           er: { useMaxWidth: false, nodeSpacing: 48, rankSpacing: 60 },
           class: { useMaxWidth: false, nodeSpacing: 44, rankSpacing: 60, hideEmptyMembersBox: true },
