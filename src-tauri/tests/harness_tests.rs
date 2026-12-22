@@ -3,7 +3,8 @@ mod common;
 use axum::{extract::State, http::HeaderMap, routing::post, Json, Router};
 use knowledge_sea_lib::domain::{Note, NoteKind, NoteReply, NoteStatus, ReplyAuthor};
 use knowledge_sea_lib::harness::deepseek::{
-    build_dsh_patch_yaml, DeepSeekHarnessAdapter, DshEventParser,
+    build_dsh_patch_yaml, resolve_dsh_candidates_with, select_healthy_dsh_candidates,
+    DeepSeekHarnessAdapter, DshEventParser,
 };
 use knowledge_sea_lib::harness::mcp::{call_mcp_tool, parse_rpc_payload, repo_name_from_url};
 use knowledge_sea_lib::harness::profiles::{resolve_profile, BackendConfig, ProfileKind};
@@ -1029,4 +1030,245 @@ fn rewrite_context_groups_by_section_and_can_omit_replies() {
     assert!(context.contains("……（已裁剪）"));
     assert!(context.contains("# 基础改写指引（始终遵守）"));
     assert!(context.ends_with(knowledge_sea_lib::rewrite::DEFAULT_REWRITE_INSTRUCTION));
+}
+
+#[cfg(unix)]
+fn write_executable_script(path: &std::path::Path, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::write(path, body).expect("write script");
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).expect("chmod script");
+}
+
+#[tokio::test]
+async fn missing_explicit_dsh_binary_fails_fast_and_is_permanent() {
+    let _guard = env_lock().lock().await;
+    let root = tempfile::tempdir().unwrap();
+    write_profiles(root.path());
+    let missing = root.path().join("does-not-exist-dsh");
+    let mut profile = resolve_profile(
+        root.path(),
+        Some("repo-qa-default"),
+        ProfileKind::AnswerQuestion,
+    )
+    .expect("profile");
+    let BackendConfig::Dsh { binary, .. } = &mut profile.backend else {
+        panic!("expected dsh backend");
+    };
+    *binary = missing.to_string_lossy().into_owned();
+    std::env::remove_var("KNOWLEDGE_SEA_DSH");
+    std::env::remove_var("DEEPSEEK_HARNESS_COMMAND");
+
+    let req = request(profile, CancellationToken::new());
+    let err = DeepSeekHarnessAdapter
+        .run(&req)
+        .await
+        .expect_err("missing explicit binary should fail");
+    assert!(!err.retryable, "missing binary must be permanent");
+    assert!(
+        err.message.contains(&missing.display().to_string()),
+        "error should include missing path: {}",
+        err.message
+    );
+
+    // Also verify KNOWLEDGE_SEA_DSH override fails fast as non-retryable.
+    let env_missing = root.path().join("env-missing-dsh");
+    std::env::set_var("KNOWLEDGE_SEA_DSH", &env_missing);
+    let profile2 = resolve_profile(
+        root.path(),
+        Some("repo-qa-default"),
+        ProfileKind::AnswerQuestion,
+    )
+    .expect("profile2");
+    let err2 = DeepSeekHarnessAdapter
+        .run(&request(profile2, CancellationToken::new()))
+        .await
+        .expect_err("missing KNOWLEDGE_SEA_DSH should fail");
+    std::env::remove_var("KNOWLEDGE_SEA_DSH");
+    assert!(!err2.retryable, "missing KNOWLEDGE_SEA_DSH must be permanent");
+    assert!(
+        err2.message.contains(&env_missing.display().to_string()),
+        "error should include env override path: {}",
+        err2.message
+    );
+}
+
+#[tokio::test]
+async fn missing_working_dir_fails_permanently_and_names_cwd() {
+    let _guard = env_lock().lock().await;
+    let root = tempfile::tempdir().unwrap();
+    write_profiles(root.path());
+    let missing_cwd = root.path().join("missing-workdir");
+    let mut profile = resolve_profile(
+        root.path(),
+        Some("repo-qa-default"),
+        ProfileKind::AnswerQuestion,
+    )
+    .expect("profile");
+    let BackendConfig::Dsh { binary, .. } = &mut profile.backend else {
+        panic!("expected dsh backend");
+    };
+    *binary = "/bin/sh".into();
+    std::env::remove_var("KNOWLEDGE_SEA_DSH");
+    std::env::remove_var("DEEPSEEK_HARNESS_COMMAND");
+
+    let mut req = request(profile, CancellationToken::new());
+    req.working_dir = Some(missing_cwd.clone());
+    let err = DeepSeekHarnessAdapter
+        .run(&req)
+        .await
+        .expect_err("missing cwd should fail");
+    assert!(!err.retryable, "missing cwd must be permanent");
+    assert!(
+        err.message.contains("工作目录不存在")
+            && err.message.contains(&missing_cwd.display().to_string()),
+        "unexpected error: {}",
+        err.message
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn dangling_symlink_is_skipped_and_valid_fallback_is_selected() {
+    let root = tempfile::tempdir().unwrap();
+    write_profiles(root.path());
+    let primary_dir = root.path().join("primary");
+    let fallback_dir = root.path().join("fallback");
+    std::fs::create_dir_all(&primary_dir).unwrap();
+    std::fs::create_dir_all(&fallback_dir).unwrap();
+    let dangling = primary_dir.join("dsh");
+    std::os::unix::fs::symlink(root.path().join("missing-target"), &dangling).unwrap();
+    let valid = fallback_dir.join("dsh");
+    write_executable_script(&valid, "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 1.0.0; exit 0; fi\nexit 0\n");
+
+    let path_env = format!("{}:{}", primary_dir.display(), fallback_dir.display());
+    let list = resolve_dsh_candidates_with("dsh", None, &path_env, None, &[]);
+    assert!(!list.explicit);
+    assert_eq!(list.candidates.first(), Some(&valid));
+    assert!(
+        list.skipped
+            .iter()
+            .any(|(p, reason)| p == &dangling && reason.contains("符号链接")),
+        "expected dangling symlink in skipped: {:?}",
+        list.skipped
+    );
+
+    let profile = resolve_profile(
+        root.path(),
+        Some("repo-qa-default"),
+        ProfileKind::AnswerQuestion,
+    )
+    .expect("profile");
+    let logs = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+    let logs_ref = logs.clone();
+    let mut req = request(profile, CancellationToken::new());
+    req.on_log = Arc::new(move |level, message| {
+        logs_ref
+            .lock()
+            .unwrap()
+            .push((level.to_string(), message.to_string()));
+    });
+    let selected = select_healthy_dsh_candidates("dsh", list, &req)
+        .await
+        .expect("should select fallback");
+    assert_eq!(selected.first(), Some(&valid));
+    let recorded = logs.lock().unwrap();
+    assert!(
+        recorded
+            .iter()
+            .any(|(lvl, msg)| lvl == "warn" && msg.contains(&valid.display().to_string())),
+        "expected warn fallback log: {:?}",
+        *recorded
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn corrupted_primary_candidate_recovers_to_healthy_secondary() {
+    let root = tempfile::tempdir().unwrap();
+    write_profiles(root.path());
+    let primary_dir = root.path().join("primary");
+    let secondary_dir = root.path().join("secondary");
+    std::fs::create_dir_all(&primary_dir).unwrap();
+    std::fs::create_dir_all(&secondary_dir).unwrap();
+    let broken = primary_dir.join("dsh");
+    write_executable_script(
+        &broken,
+        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"Error: ERR_MODULE_NOT_FOUND\" >&2; exit 1; fi\nexit 1\n",
+    );
+    let healthy = secondary_dir.join("dsh");
+    write_executable_script(
+        &healthy,
+        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"0.3.0-rc.4\"; exit 0; fi\nexit 0\n",
+    );
+
+    let list = resolve_dsh_candidates_with(
+        "dsh",
+        None,
+        &primary_dir.to_string_lossy(),
+        None,
+        &[healthy.clone()],
+    );
+    let profile = resolve_profile(
+        root.path(),
+        Some("repo-qa-default"),
+        ProfileKind::AnswerQuestion,
+    )
+    .expect("profile");
+    let logs = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+    let logs_ref = logs.clone();
+    let mut req = request(profile, CancellationToken::new());
+    req.on_log = Arc::new(move |level, message| {
+        logs_ref
+            .lock()
+            .unwrap()
+            .push((level.to_string(), message.to_string()));
+    });
+    let selected = select_healthy_dsh_candidates("dsh", list, &req)
+        .await
+        .expect("should recover to healthy secondary");
+    assert_eq!(selected.first(), Some(&healthy));
+    let recorded = logs.lock().unwrap();
+    assert!(
+        recorded.iter().any(|(lvl, msg)| lvl == "warn"
+            && msg.contains(&broken.display().to_string())
+            && msg.contains(&healthy.display().to_string())),
+        "expected fallback warning mentioning both paths: {:?}",
+        *recorded
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn all_broken_candidates_return_permanent_error_with_diagnostics() {
+    let root = tempfile::tempdir().unwrap();
+    write_profiles(root.path());
+    let primary_dir = root.path().join("primary");
+    std::fs::create_dir_all(&primary_dir).unwrap();
+    let broken1 = primary_dir.join("dsh");
+    write_executable_script(
+        &broken1,
+        "#!/bin/sh\necho \"ERR_MODULE_NOT_FOUND commander\" >&2\nexit 1\n",
+    );
+    let broken2 = root.path().join("app-dsh");
+    write_executable_script(&broken2, "#!/bin/sh\necho \"boom\" >&2\nexit 2\n");
+
+    let list = knowledge_sea_lib::harness::deepseek::DshCandidateList {
+        explicit: false,
+        candidates: vec![broken1.clone(), broken2.clone()],
+        skipped: vec![],
+    };
+    let profile = resolve_profile(
+        root.path(),
+        Some("repo-qa-default"),
+        ProfileKind::AnswerQuestion,
+    )
+    .expect("profile");
+    let err = select_healthy_dsh_candidates("dsh", list, &request(profile, CancellationToken::new()))
+        .await
+        .expect_err("all broken candidates should fail");
+    assert!(!err.retryable, "no healthy candidate must be permanent");
+    assert!(err.message.contains(&broken1.display().to_string()));
+    assert!(err.message.contains(&broken2.display().to_string()));
+    assert!(err.message.contains("ERR_MODULE_NOT_FOUND"));
+    assert!(err.message.contains("KNOWLEDGE_SEA_DSH"));
 }

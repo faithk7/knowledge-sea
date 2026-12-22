@@ -6,7 +6,7 @@ import { parse as parseYaml } from "yaml";
 import type { Article } from "../src/lib/content/load";
 import { openDatabase } from "../src/lib/db";
 import { QueueStore } from "../src/lib/store/queue";
-import { DeepSeekHarnessAdapter, DshEventParser, buildDshPatchYaml } from "../src/lib/harness/deepseek";
+import { DeepSeekHarnessAdapter, DshEventParser, buildDshPatchYaml, resolveDshCandidatesWith } from "../src/lib/harness/deepseek";
 import { answerSystemPrompt, articleSystemPrompt, rewriteSystemPrompt } from "../src/lib/harness/prompts";
 import { callMcpTool } from "../src/lib/harness/mcp";
 import { getProfile } from "../src/lib/harness/profiles";
@@ -578,6 +578,39 @@ process.exitCode = completed ? 0 : 1;`, { mode: 0o755 });
     queue.cancelJob(job.id);
     expect(queue.articleDraft(job.id, "a")).toBeUndefined();
     db.close();
+  });
+
+  it("classifies missing explicit DSH binary as permanent and skips dangling symlinks", async () => {
+    const profile = getProfile("repo-qa-default");
+    if (profile.backend.type !== "dsh") throw new Error("Expected dsh backend");
+    const missing = join(root, "does-not-exist-dsh");
+    await expect(new DeepSeekHarnessAdapter().run({
+      jobId: "missing", jobType: "answer_question", workingDir: root,
+      profile: { ...profile, backend: { ...profile.backend, binary: missing } },
+      systemPrompt: "sys", userPrompt: "usr", signal: new AbortController().signal, onLog: vi.fn(),
+    })).rejects.toMatchObject({ retryable: false, message: expect.stringContaining(missing) });
+
+    const { symlinkSync } = await import("node:fs");
+    const primaryDir = join(root, "dsh-primary");
+    const fallbackDir = join(root, "dsh-fallback");
+    mkdirSync(primaryDir, { recursive: true });
+    mkdirSync(fallbackDir, { recursive: true });
+    const dangling = join(primaryDir, "dsh");
+    symlinkSync(join(root, "missing-target"), dangling);
+    const healthy = join(fallbackDir, "dsh");
+    writeFileSync(healthy, "#!/bin/sh\necho 1.0.0\n", { mode: 0o755 });
+    const list = resolveDshCandidatesWith("dsh", { pathEnv: `${primaryDir}:${fallbackDir}`, appFallbacks: [] });
+    expect(list.explicit).toBe(false);
+    expect(list.candidates[0]).toBe(healthy);
+    expect(list.skipped.some((item) => item.path === dangling)).toBe(true);
+
+    const startupBroken = join(root, "dsh-startup-broken");
+    writeFileSync(startupBroken, "#!/bin/sh\ncat >/dev/null\necho \"Error: ERR_MODULE_NOT_FOUND commander\" >&2\nexit 1\n", { mode: 0o755 });
+    await expect(new DeepSeekHarnessAdapter().run({
+      jobId: "startup-broken", jobType: "answer_question", workingDir: root,
+      profile: { ...profile, backend: { ...profile.backend, binary: startupBroken } },
+      systemPrompt: "sys", userPrompt: "usr", signal: new AbortController().signal, onLog: vi.fn(),
+    })).rejects.toMatchObject({ retryable: false, message: expect.stringContaining("ERR_MODULE_NOT_FOUND") });
   });
 
   it("uses DSH structured progress without logging internal text or tool payloads, and returns the final answer", async () => {

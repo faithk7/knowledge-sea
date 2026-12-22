@@ -31,20 +31,29 @@ impl HarnessRunner for DeepSeekHarnessAdapter {
     fn run<'a>(&'a self, req: &'a HarnessRequest) -> super::HarnessFuture<'a> {
         Box::pin(async move {
             let started = Instant::now();
+            let override_command = std::env::var("DEEPSEEK_HARNESS_COMMAND")
+                .ok()
+                .filter(|c| !c.trim().is_empty());
+            let preflight_candidates = if override_command.is_none() {
+                if let BackendConfig::Dsh { binary, .. } = &req.profile.backend {
+                    let list = resolve_dsh_candidates(binary);
+                    Some(select_healthy_dsh_candidates(binary, list, req).await?)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
             let wiki = deepwiki_context(req).await?;
             let user_prompt = if wiki.0.is_empty() {
                 req.user_prompt.clone()
             } else {
                 format!("{}\n\n## DeepWiki 仓库上下文\n{}", req.user_prompt, wiki.0)
             };
-            let mut result = if let Ok(command) = std::env::var("DEEPSEEK_HARNESS_COMMAND") {
-                if command.trim().is_empty() {
-                    run_backend(req, &user_prompt).await?
-                } else {
-                    run_harness_command(&command, req, &user_prompt).await?
-                }
+            let mut result = if let Some(command) = override_command {
+                run_harness_command(&command, req, &user_prompt).await?
             } else {
-                run_backend(req, &user_prompt).await?
+                run_backend(req, &user_prompt, preflight_candidates).await?
             };
             let mut seen = HashSet::new();
             result.citations = wiki
@@ -143,19 +152,54 @@ fn direct_command(program: &str, args: &[String]) -> tokio::process::Command {
 
 type LineCallback = Arc<dyn Fn(&str) + Send + Sync>;
 
-async fn spawn_with_abort(
+enum SpawnError {
+    NotFound {
+        error: HarnessError,
+        missing_cwd: bool,
+    },
+    PermissionDenied(HarnessError),
+    Other(HarnessError),
+}
+
+impl SpawnError {
+    fn into_harness_error(self) -> HarnessError {
+        match self {
+            Self::NotFound { error, .. } | Self::PermissionDenied(error) | Self::Other(error) => {
+                error
+            }
+        }
+    }
+    fn can_failover_binary(&self) -> bool {
+        matches!(
+            self,
+            Self::NotFound {
+                missing_cwd: false,
+                ..
+            } | Self::PermissionDenied(_)
+        )
+    }
+}
+
+fn format_cwd(cwd: Option<&Path>) -> String {
+    cwd.map(|dir| dir.display().to_string())
+        .unwrap_or_else(|| "未指定".to_string())
+}
+
+async fn spawn_with_abort_inner(
     mut command: tokio::process::Command,
     cwd: Option<&Path>,
     stdin_text: &str,
     cancellation: &CancellationToken,
     on_stdout_line: Option<LineCallback>,
-) -> Result<ChildOutput, HarnessError> {
+) -> Result<ChildOutput, SpawnError> {
     if cancellation.is_cancelled() {
-        return Err(HarnessError::cancelled());
+        return Err(SpawnError::Other(HarnessError::cancelled()));
     }
     if let Some(cwd) = cwd {
         command.current_dir(cwd);
     }
+    let program = command.as_std().get_program().to_string_lossy().into_owned();
+    let cwd_label = format_cwd(cwd);
     command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -169,9 +213,31 @@ async fn spawn_with_abort(
             Ok(())
         });
     }
-    let mut child = command
-        .spawn()
-        .map_err(|e| HarnessError::retryable(format!("启动进程失败：{e}")))?;
+    let mut child = command.spawn().map_err(|e| match e.kind() {
+        io::ErrorKind::NotFound => {
+            if cwd.is_some_and(|dir| !dir.exists()) {
+                SpawnError::NotFound {
+                    missing_cwd: true,
+                    error: HarnessError::permanent(format!(
+                        "启动进程失败：工作目录不存在（cwd={cwd_label}, program={program}）：{e}"
+                    )),
+                }
+            } else {
+                SpawnError::NotFound {
+                    missing_cwd: false,
+                    error: HarnessError::permanent(format!(
+                        "启动进程失败：找不到可执行文件（program={program}, cwd={cwd_label}）：{e}。请确认已安装 dsh 或设置 KNOWLEDGE_SEA_DSH"
+                    )),
+                }
+            }
+        }
+        io::ErrorKind::PermissionDenied => SpawnError::PermissionDenied(HarnessError::permanent(
+            format!("启动进程失败：无执行权限（program={program}, cwd={cwd_label}）：{e}"),
+        )),
+        _ => SpawnError::Other(HarnessError::retryable(format!(
+            "启动进程失败（program={program}, cwd={cwd_label}）：{e}"
+        ))),
+    })?;
     let pid = child.id().unwrap_or_default() as i32;
     if let Some(mut stdin) = child.stdin.take() {
         let text = stdin_text.to_string();
@@ -201,7 +267,7 @@ async fn spawn_with_abort(
         String::from_utf8_lossy(&buf).to_string()
     });
     let status = tokio::select! {
-        status = child.wait() => status.map_err(|e| HarnessError::retryable(format!("等待进程失败：{e}")))?,
+        status = child.wait() => status.map_err(|e| SpawnError::Other(HarnessError::retryable(format!("等待进程失败：{e}"))))?,
         _ = cancellation.cancelled() => {
             #[cfg(unix)]
             unsafe {
@@ -215,7 +281,7 @@ async fn spawn_with_abort(
             let _ = child.wait().await;
             let _ = stdout_task.await;
             let _ = stderr_task.await;
-            return Err(HarnessError::cancelled());
+            return Err(SpawnError::Other(HarnessError::cancelled()));
         }
     };
     let stdout = stdout_task.await.unwrap_or_default();
@@ -225,6 +291,18 @@ async fn spawn_with_abort(
         stderr,
         code: status.code(),
     })
+}
+
+async fn spawn_with_abort(
+    command: tokio::process::Command,
+    cwd: Option<&Path>,
+    stdin_text: &str,
+    cancellation: &CancellationToken,
+    on_stdout_line: Option<LineCallback>,
+) -> Result<ChildOutput, HarnessError> {
+    spawn_with_abort_inner(command, cwd, stdin_text, cancellation, on_stdout_line)
+        .await
+        .map_err(SpawnError::into_harness_error)
 }
 
 async fn run_harness_command(
@@ -612,22 +690,284 @@ fn backend_provider(backend: &BackendConfig) -> &str {
     }
 }
 
-fn resolve_dsh_binary(binary: &str) -> String {
-    if let Ok(env) = std::env::var("KNOWLEDGE_SEA_DSH") {
-        if !env.trim().is_empty() {
-            return env;
+const DSH_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DshCandidateList {
+    pub explicit: bool,
+    pub candidates: Vec<PathBuf>,
+    pub skipped: Vec<(PathBuf, String)>,
+}
+
+fn check_executable_file(path: &Path) -> Result<(), String> {
+    match std::fs::metadata(path) {
+        Ok(meta) => {
+            if !meta.is_file() {
+                return Err("不是常规文件".to_string());
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if meta.permissions().mode() & 0o111 == 0 {
+                    return Err("文件缺少可执行权限".to_string());
+                }
+            }
+            Ok(())
+        }
+        Err(err) => {
+            if err.kind() == io::ErrorKind::NotFound {
+                if std::fs::symlink_metadata(path).is_ok() {
+                    return Err("符号链接目标不存在".to_string());
+                }
+                return Err("文件不存在".to_string());
+            }
+            Err(err.to_string())
         }
     }
-    let configured = PathBuf::from(binary);
+}
+
+fn default_dsh_app_fallbacks(home: Option<&Path>) -> Vec<PathBuf> {
+    let mut paths = vec![PathBuf::from(
+        "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh",
+    )];
+    if let Some(home) = home {
+        paths.push(home.join(
+            "Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh",
+        ));
+    }
+    paths
+}
+
+fn push_unique_path(out: &mut Vec<PathBuf>, seen: &mut HashSet<PathBuf>, path: PathBuf) {
+    if seen.insert(path.clone()) {
+        out.push(path);
+    }
+}
+
+pub fn resolve_dsh_candidates_with(
+    binary: &str,
+    env_override: Option<&str>,
+    path_env: &str,
+    home: Option<&Path>,
+    app_fallbacks: &[PathBuf],
+) -> DshCandidateList {
+    if let Some(env) = env_override.map(str::trim).filter(|s| !s.is_empty()) {
+        return DshCandidateList {
+            explicit: true,
+            candidates: vec![PathBuf::from(env)],
+            skipped: vec![],
+        };
+    }
+    let configured_text = binary.trim();
+    let configured = PathBuf::from(configured_text);
     if configured.is_absolute() {
-        return binary.to_string();
+        return DshCandidateList {
+            explicit: true,
+            candidates: vec![configured],
+            skipped: vec![],
+        };
     }
-    for candidate in ["/opt/homebrew/bin/dsh", "/usr/local/bin/dsh"] {
-        if Path::new(candidate).exists() {
-            return candidate.to_string();
+
+    let mut raw_candidates = Vec::new();
+    let mut seen = HashSet::new();
+    for dir in std::env::split_paths(path_env) {
+        if !dir.as_os_str().is_empty() {
+            push_unique_path(&mut raw_candidates, &mut seen, dir.join(&configured));
         }
     }
-    "dsh".to_string()
+    if let Some(home) = home {
+        push_unique_path(
+            &mut raw_candidates,
+            &mut seen,
+            home.join(".local/bin").join(&configured),
+        );
+    }
+    let is_dsh_name = configured_text == "dsh"
+        || configured
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n == "dsh");
+    if is_dsh_name {
+        for fallback in app_fallbacks {
+            push_unique_path(&mut raw_candidates, &mut seen, fallback.clone());
+        }
+    }
+
+    let mut candidates = Vec::new();
+    let mut skipped = Vec::new();
+    for path in raw_candidates {
+        match check_executable_file(&path) {
+            Ok(()) => candidates.push(path),
+            Err(reason) => {
+                if std::fs::symlink_metadata(&path).is_ok() {
+                    skipped.push((path, reason));
+                }
+            }
+        }
+    }
+    DshCandidateList {
+        explicit: false,
+        candidates,
+        skipped,
+    }
+}
+
+pub fn resolve_dsh_candidates(binary: &str) -> DshCandidateList {
+    let env_override = std::env::var("KNOWLEDGE_SEA_DSH").ok();
+    let path_env = crate::server::export::augmented_path();
+    let home = std::env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    let fallbacks = default_dsh_app_fallbacks(home.as_deref());
+    resolve_dsh_candidates_with(
+        binary,
+        env_override.as_deref(),
+        &path_env,
+        home.as_deref(),
+        &fallbacks,
+    )
+}
+
+pub fn resolve_dsh_binary(binary: &str) -> String {
+    resolve_dsh_candidates(binary)
+        .candidates
+        .first()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|| binary.to_string())
+}
+
+fn compact_probe_reason(stdout: &str, stderr: &str, code: Option<i32>) -> String {
+    let text = if stderr.trim().is_empty() {
+        stdout.trim()
+    } else {
+        stderr.trim()
+    };
+    let line = text
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("");
+    let code_text = code.map_or("null".to_string(), |c| c.to_string());
+    if line.is_empty() {
+        format!("退出码 {code_text}")
+    } else {
+        let short: String = line.chars().take(240).collect();
+        format!("退出码 {code_text}: {short}")
+    }
+}
+
+enum ProbeOutcome {
+    Healthy,
+    Failed(String),
+    Cancelled,
+}
+
+async fn probe_dsh_candidate(candidate: &Path, cancellation: &CancellationToken) -> ProbeOutcome {
+    if cancellation.is_cancelled() {
+        return ProbeOutcome::Cancelled;
+    }
+    let mut cmd = tokio::process::Command::new(candidate);
+    cmd.arg("--version")
+        .env("PATH", crate::server::export::augmented_path())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(err) => return ProbeOutcome::Failed(format!("启动失败：{err}")),
+    };
+    tokio::select! {
+        res = child.wait_with_output() => match res {
+            Ok(out) if out.status.success() => ProbeOutcome::Healthy,
+            Ok(out) => {
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                ProbeOutcome::Failed(compact_probe_reason(&stdout, &stderr, out.status.code()))
+            }
+            Err(err) => ProbeOutcome::Failed(format!("等待退出失败：{err}")),
+        },
+        _ = tokio::time::sleep(DSH_PROBE_TIMEOUT) => {
+            ProbeOutcome::Failed("执行 --version 超时（5s）".to_string())
+        }
+        _ = cancellation.cancelled() => ProbeOutcome::Cancelled,
+    }
+}
+
+fn format_probe_failures(failures: &[(PathBuf, String)]) -> String {
+    if failures.is_empty() {
+        return "（未在常见目录或 DeepSeek Harness.app 中找到任何候选）".to_string();
+    }
+    failures
+        .iter()
+        .map(|(path, reason)| format!("  - {}: {reason}", path.display()))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+pub async fn select_healthy_dsh_candidates(
+    binary: &str,
+    list: DshCandidateList,
+    req: &HarnessRequest,
+) -> Result<Vec<PathBuf>, HarnessError> {
+    if req.cancellation.is_cancelled() {
+        return Err(HarnessError::cancelled());
+    }
+    if list.explicit {
+        let Some(path) = list.candidates.first() else {
+            return Err(HarnessError::permanent(format!(
+                "找不到指定的 DSH 可执行文件：{binary}（请检查 KNOWLEDGE_SEA_DSH 或 backend.binary 配置）"
+            )));
+        };
+        if let Err(reason) = check_executable_file(path) {
+            return Err(HarnessError::permanent(format!(
+                "指定的 DSH 可执行文件不可用（{}）：{reason}。请检查 KNOWLEDGE_SEA_DSH 或 backend.binary 配置",
+                path.display()
+            )));
+        }
+        return Ok(vec![path.clone()]);
+    }
+
+    let mut failures = list.skipped;
+    let total = list.candidates.len();
+    for (idx, candidate) in list.candidates.iter().enumerate() {
+        match probe_dsh_candidate(candidate, &req.cancellation).await {
+            ProbeOutcome::Healthy => {
+                if !failures.is_empty() {
+                    let details = format_probe_failures(&failures);
+                    req.log(
+                        "warn",
+                        &format!(
+                            "DSH：高优先级候选不可用，已自动切换到 {}\n已跳过/失败的候选：\n{details}",
+                            candidate.display()
+                        ),
+                    );
+                }
+                let mut ordered = Vec::with_capacity(total - idx);
+                ordered.extend(list.candidates[idx..].iter().cloned());
+                return Ok(ordered);
+            }
+            ProbeOutcome::Failed(reason) => {
+                failures.push((candidate.clone(), reason));
+            }
+            ProbeOutcome::Cancelled => return Err(HarnessError::cancelled()),
+        }
+    }
+
+    let details = format_probe_failures(&failures);
+    Err(HarnessError::permanent(format!(
+        "未找到可用的 DSH 可执行文件（请求：{binary}）。已检查：\n{details}\n请重新安装 @deepseek-ai/dsh（npm install -g @deepseek-ai/dsh）、安装 DeepSeek Harness.app，或通过环境变量 KNOWLEDGE_SEA_DSH 指定可用路径。"
+    )))
+}
+
+fn is_dsh_startup_failure(code: Option<i32>, stderr: &str, diagnostic: &str) -> bool {
+    if matches!(code, Some(126 | 127)) {
+        return true;
+    }
+    let combined = format!("{stderr}\n{diagnostic}");
+    Regex::new(r"(?i)ERR_MODULE_NOT_FOUND|Cannot find (?:module|package)|bad interpreter")
+        .expect("startup failure regex")
+        .is_match(&combined)
 }
 
 // Rebuild the interrupted section so a split diagram or code fence cannot straddle the join.
@@ -670,6 +1010,7 @@ async fn run_dsh_backend(
     backend: &BackendConfig,
     req: &HarnessRequest,
     user_prompt: &str,
+    preflight_candidates: Option<Vec<PathBuf>>,
 ) -> Result<HarnessResult, HarnessError> {
     let root = req
         .workspace_root
@@ -775,13 +1116,21 @@ async fn run_dsh_backend(
         "请直接输出最终结果正文，不要附加过程性寒暄或解释。"
     };
     let combined = [req.system_prompt.trim(), "---", user_prompt.trim(), "---", progress_hint, final_hint].join("\n\n");
-    let resolved_binary = resolve_dsh_binary(binary);
-    req.log("info", &format!("调用 DeepSeek Harness ({resolved_binary} --profile {dsh_profile}, provider={}, model={})", backend_provider(backend), req.profile.model));
+    let candidates = match preflight_candidates {
+        Some(list) if !list.is_empty() => list,
+        _ => {
+            let list = resolve_dsh_candidates(binary);
+            select_healthy_dsh_candidates(binary, list, req).await?
+        }
+    };
+    let mut candidate_index = 0usize;
+    req.log("info", &format!("调用 DeepSeek Harness ({} --profile {dsh_profile}, provider={}, model={})", candidates[candidate_index].display(), backend_provider(backend), req.profile.model));
     loop {
+        let resolved_binary = &candidates[candidate_index];
         let (prefix, heading) = draft
             .as_ref()
             .map_or(("", ""), |d| last_section(&d.markdown, 6));
-        let mut command = direct_command(&resolved_binary, &args);
+        let mut command = direct_command(&resolved_binary.to_string_lossy(), &args);
         command.env("PATH", crate::server::export::augmented_path());
         if req.job_type == "publish_baidu_ku" && std::env::var_os("SANDBOX_USERNAME").is_none() {
             if let Some(user) = crate::server::export::detect_local_uuap_username() {
@@ -859,7 +1208,7 @@ async fn run_dsh_backend(
                 log_fn(&level, &message);
             }
         });
-        let result = spawn_with_abort(
+        let result = spawn_with_abort_inner(
             command,
             scratch
                 .as_deref()
@@ -871,12 +1220,57 @@ async fn run_dsh_backend(
         )
         .await;
         let _ = std::fs::remove_file(&patch_file);
-        let output = result?;
+        let output = match result {
+            Ok(output) => output,
+            Err(err) => {
+                if err.can_failover_binary() && candidate_index + 1 < candidates.len() {
+                    let next = &candidates[candidate_index + 1];
+                    let harness_err = err.into_harness_error();
+                    req.log(
+                        "warn",
+                        &format!(
+                            "DSH：{} 启动失败（{}），自动切换到备用二进制 {}",
+                            resolved_binary.display(),
+                            harness_err.message,
+                            next.display()
+                        ),
+                    );
+                    candidate_index += 1;
+                    continue;
+                }
+                return Err(err.into_harness_error());
+            }
+        };
         let parser = std::mem::take(&mut *parser.lock().expect("dsh parser"));
         let limited = parser.reason == "max-tokens";
         if !limited
             && (output.code != Some(0) || !matches!(parser.reason.as_str(), "" | "completed"))
         {
+            let startup_failure = !parser.tool_started
+                && parser.session_id.is_empty()
+                && parser.output_text.is_empty()
+                && is_dsh_startup_failure(output.code, &output.stderr, &parser.diagnostic);
+            if startup_failure && candidate_index + 1 < candidates.len() {
+                let next = &candidates[candidate_index + 1];
+                let reason = compact_probe_reason(&output.stdout, &output.stderr, output.code);
+                req.log(
+                    "warn",
+                    &format!(
+                        "DSH：{} 启动阶段异常（{reason}），自动切换到备用二进制 {}",
+                        resolved_binary.display(),
+                        next.display()
+                    ),
+                );
+                candidate_index += 1;
+                continue;
+            }
+            if startup_failure {
+                let reason = compact_probe_reason(&output.stdout, &output.stderr, output.code);
+                return Err(HarnessError::permanent(format!(
+                    "DSH 启动失败（{}）：{reason}。请检查 DSH 安装或 KNOWLEDGE_SEA_DSH 配置",
+                    resolved_binary.display()
+                )));
+            }
             let diagnostic = format!("{} {}", output.stderr, parser.diagnostic);
             if let Some(mut error) = provider_failure(&diagnostic, None, None) {
                 if let Some(limit) = &mut error.rate_limit {
@@ -1115,6 +1509,7 @@ async fn run_http_backend(
 async fn run_backend(
     req: &HarnessRequest,
     user_prompt: &str,
+    preflight_candidates: Option<Vec<PathBuf>>,
 ) -> Result<HarnessResult, HarnessError> {
     match &req.profile.backend {
         BackendConfig::Dsh {
@@ -1134,6 +1529,7 @@ async fn run_backend(
                 &req.profile.backend,
                 req,
                 user_prompt,
+                preflight_candidates,
             )
             .await
         }
@@ -1229,4 +1625,278 @@ async fn deepwiki_context(
         }
     }
     Ok((chunks.join("\n\n"), citations))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::harness::profiles::{
+        ApprovalPolicy, DshApi, HarnessDefaults, HarnessProfile, HarnessTools, ReadUrlTool,
+        WebSearchTool,
+    };
+
+    #[cfg(unix)]
+    fn make_script(path: &Path, body: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(path, body).expect("write script");
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn runtime_startup_failover_switches_candidate_before_session_start() {
+        let root = tempfile::tempdir().unwrap();
+        let flaky = root.path().join("dsh-flaky");
+        make_script(
+            &flaky,
+            "#!/bin/sh\ncat >/dev/null\necho \"Error: ERR_MODULE_NOT_FOUND commander\" >&2\nexit 1\n",
+        );
+        let healthy = root.path().join("dsh-healthy");
+        make_script(
+            &healthy,
+            "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' '{\"type\":\"final\",\"text\":\"recovered-ok\"}'\n",
+        );
+        let backend = BackendConfig::Dsh {
+            id: "test-dsh".into(),
+            binary: "dsh".into(),
+            dsh_profile: "headless".into(),
+            approval_policy: ApprovalPolicy::Never,
+            permission_mode: Some("read-only".into()),
+            article_workspace_write: false,
+            provider: "test".into(),
+            api: DshApi::AnthropicMessages,
+            base_url: "https://example.com".into(),
+            api_key_env: "TEST_KEY".into(),
+            use_dsh_credentials: false,
+            reasoning: None,
+            patch_path: None,
+        };
+        let profile = HarnessProfile {
+            id: "test".into(),
+            adapter: "deepseek-harness".into(),
+            backend: backend.clone(),
+            model: "test-model".into(),
+            timeout_sec: 30,
+            idle_timeout_sec: None,
+            thinking: false,
+            context_budget_chars: 1000,
+            tools: HarnessTools {
+                web_search: WebSearchTool {
+                    enabled: false,
+                    provider: "dsh".into(),
+                },
+                read_url: ReadUrlTool { enabled: false },
+                mcp_servers: vec![],
+            },
+            defaults: HarnessDefaults {
+                language: "zh".into(),
+                output_format: "test".into(),
+            },
+        };
+        let logs = Arc::new(std::sync::Mutex::new(Vec::<(String, String)>::new()));
+        let logs_ref = logs.clone();
+        let req = HarnessRequest {
+            job_id: "job-failover".into(),
+            job_type: "answer_question".into(),
+            profile,
+            system_prompt: "sys".into(),
+            user_prompt: "usr".into(),
+            article_title: None,
+            repos: vec![],
+            working_dir: Some(root.path().to_path_buf()),
+            draft_store: None,
+            workspace_root: Some(root.path().to_path_buf()),
+            cancellation: CancellationToken::new(),
+            on_log: Arc::new(move |level, message| {
+                logs_ref
+                    .lock()
+                    .unwrap()
+                    .push((level.to_string(), message.to_string()));
+            }),
+            on_activity: None,
+        };
+        let result = run_dsh_backend(
+            "dsh",
+            "headless",
+            ApprovalPolicy::Never,
+            Some("read-only"),
+            None,
+            &backend,
+            &req,
+            "usr",
+            Some(vec![flaky.clone(), healthy.clone()]),
+        )
+        .await
+        .expect("should fail over to healthy candidate");
+        assert_eq!(result.output_text, "recovered-ok");
+        let recorded = logs.lock().unwrap();
+        assert!(
+            recorded.iter().any(|(lvl, msg)| lvl == "warn"
+                && msg.contains(&flaky.display().to_string())
+                && msg.contains(&healthy.display().to_string())),
+            "expected runtime failover warning: {:?}",
+            *recorded
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn runtime_failover_does_not_retry_after_session_starts() {
+        let root = tempfile::tempdir().unwrap();
+        let started_then_failed = root.path().join("dsh-started");
+        make_script(
+            &started_then_failed,
+            "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' '{\"type\":\"session\",\"sessionId\":\"sess-1\"}'\necho \"Error: ERR_MODULE_NOT_FOUND late\" >&2\nexit 1\n",
+        );
+        let fallback = root.path().join("dsh-fallback");
+        make_script(
+            &fallback,
+            "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' '{\"type\":\"final\",\"text\":\"should-not-run\"}'\n",
+        );
+        let backend = BackendConfig::Dsh {
+            id: "test-dsh".into(),
+            binary: "dsh".into(),
+            dsh_profile: "headless".into(),
+            approval_policy: ApprovalPolicy::Never,
+            permission_mode: Some("read-only".into()),
+            article_workspace_write: false,
+            provider: "test".into(),
+            api: DshApi::AnthropicMessages,
+            base_url: "https://example.com".into(),
+            api_key_env: "TEST_KEY".into(),
+            use_dsh_credentials: false,
+            reasoning: None,
+            patch_path: None,
+        };
+        let profile = HarnessProfile {
+            id: "test".into(),
+            adapter: "deepseek-harness".into(),
+            backend: backend.clone(),
+            model: "test-model".into(),
+            timeout_sec: 30,
+            idle_timeout_sec: None,
+            thinking: false,
+            context_budget_chars: 1000,
+            tools: HarnessTools {
+                web_search: WebSearchTool {
+                    enabled: false,
+                    provider: "dsh".into(),
+                },
+                read_url: ReadUrlTool { enabled: false },
+                mcp_servers: vec![],
+            },
+            defaults: HarnessDefaults {
+                language: "zh".into(),
+                output_format: "test".into(),
+            },
+        };
+        let req = HarnessRequest {
+            job_id: "job-no-failover".into(),
+            job_type: "answer_question".into(),
+            profile,
+            system_prompt: "sys".into(),
+            user_prompt: "usr".into(),
+            article_title: None,
+            repos: vec![],
+            working_dir: Some(root.path().to_path_buf()),
+            draft_store: None,
+            workspace_root: Some(root.path().to_path_buf()),
+            cancellation: CancellationToken::new(),
+            on_log: Arc::new(|_, _| {}),
+            on_activity: None,
+        };
+        let err = run_dsh_backend(
+            "dsh",
+            "headless",
+            ApprovalPolicy::Never,
+            Some("read-only"),
+            None,
+            &backend,
+            &req,
+            "usr",
+            Some(vec![started_then_failed, fallback]),
+        )
+        .await
+        .expect_err("must not fail over after session started");
+        assert!(err.message.contains("dsh 退出码 1"), "unexpected: {}", err.message);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn final_candidate_startup_failure_is_permanent() {
+        let root = tempfile::tempdir().unwrap();
+        let broken = root.path().join("dsh-broken");
+        make_script(
+            &broken,
+            "#!/bin/sh\ncat >/dev/null\necho \"Error: ERR_MODULE_NOT_FOUND commander\" >&2\nexit 1\n",
+        );
+        let backend = BackendConfig::Dsh {
+            id: "test-dsh".into(),
+            binary: "dsh".into(),
+            dsh_profile: "headless".into(),
+            approval_policy: ApprovalPolicy::Never,
+            permission_mode: Some("read-only".into()),
+            article_workspace_write: false,
+            provider: "test".into(),
+            api: DshApi::AnthropicMessages,
+            base_url: "https://example.com".into(),
+            api_key_env: "TEST_KEY".into(),
+            use_dsh_credentials: false,
+            reasoning: None,
+            patch_path: None,
+        };
+        let profile = HarnessProfile {
+            id: "test".into(),
+            adapter: "deepseek-harness".into(),
+            backend: backend.clone(),
+            model: "test-model".into(),
+            timeout_sec: 30,
+            idle_timeout_sec: None,
+            thinking: false,
+            context_budget_chars: 1000,
+            tools: HarnessTools {
+                web_search: WebSearchTool {
+                    enabled: false,
+                    provider: "dsh".into(),
+                },
+                read_url: ReadUrlTool { enabled: false },
+                mcp_servers: vec![],
+            },
+            defaults: HarnessDefaults {
+                language: "zh".into(),
+                output_format: "test".into(),
+            },
+        };
+        let req = HarnessRequest {
+            job_id: "job-startup-permanent".into(),
+            job_type: "answer_question".into(),
+            profile,
+            system_prompt: "sys".into(),
+            user_prompt: "usr".into(),
+            article_title: None,
+            repos: vec![],
+            working_dir: Some(root.path().to_path_buf()),
+            draft_store: None,
+            workspace_root: Some(root.path().to_path_buf()),
+            cancellation: CancellationToken::new(),
+            on_log: Arc::new(|_, _| {}),
+            on_activity: None,
+        };
+        let err = run_dsh_backend(
+            "dsh",
+            "headless",
+            ApprovalPolicy::Never,
+            Some("read-only"),
+            None,
+            &backend,
+            &req,
+            "usr",
+            Some(vec![broken.clone()]),
+        )
+        .await
+        .expect_err("final candidate startup crash must fail");
+        assert!(!err.retryable, "startup crash with no fallback must be permanent");
+        assert!(err.message.contains(&broken.display().to_string()), "{}", err.message);
+        assert!(err.message.contains("ERR_MODULE_NOT_FOUND"), "{}", err.message);
+    }
 }

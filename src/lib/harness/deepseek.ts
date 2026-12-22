@@ -1,8 +1,8 @@
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { accessSync, constants, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { basename, delimiter, isAbsolute, join } from "node:path";
 import { createInterface } from "node:readline";
 import remarkParse from "remark-parse";
 import { unified } from "unified";
@@ -42,6 +42,72 @@ function textFromMessage(content: unknown): string {
   return "";
 }
 
+function formatCwd(cwd?: string) {
+  return cwd || "未指定";
+}
+
+function makeHarnessError(message: string, retryable: boolean): Error & { retryable: boolean } {
+  return Object.assign(new Error(message), { retryable });
+}
+
+function pathExists(path: string): boolean {
+  try {
+    statSync(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function entryExists(path: string): boolean {
+  try {
+    lstatSync(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function checkExecutableFile(path: string): string | null {
+  try {
+    const meta = statSync(path);
+    if (!meta.isFile()) return "不是常规文件";
+    if (process.platform !== "win32") accessSync(path, constants.X_OK);
+    return null;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") return entryExists(path) ? "符号链接目标不存在" : "文件不存在";
+    if (code === "EACCES") return "文件缺少可执行权限";
+    return (err as Error).message;
+  }
+}
+
+function classifySpawnError(err: NodeJS.ErrnoException, program: string, cwd?: string): Error & { retryable: boolean; code?: string; missingCwd?: boolean } {
+  const cwdLabel = formatCwd(cwd);
+  if (err.code === "ENOENT") {
+    if (cwd && !pathExists(cwd)) {
+      return Object.assign(makeHarnessError(`启动进程失败：工作目录不存在（cwd=${cwdLabel}, program=${program}）：${err.message}`, false), {
+        code: err.code,
+        missingCwd: true,
+      });
+    }
+    return Object.assign(
+      makeHarnessError(`启动进程失败：找不到可执行文件（program=${program}, cwd=${cwdLabel}）：${err.message}。请确认已安装 dsh 或设置 KNOWLEDGE_SEA_DSH`, false),
+      { code: err.code, missingCwd: false },
+    );
+  }
+  if (err.code === "EACCES") {
+    return Object.assign(makeHarnessError(`启动进程失败：无执行权限（program=${program}, cwd=${cwdLabel}）：${err.message}`, false), {
+      code: err.code,
+      missingCwd: false,
+    });
+  }
+  return Object.assign(makeHarnessError(`启动进程失败（program=${program}, cwd=${cwdLabel}）：${err.message}`, true), {
+    code: err.code,
+    missingCwd: false,
+  });
+}
+
 function spawnWithAbort(
   command: string,
   args: string[] | null,
@@ -78,7 +144,7 @@ function spawnWithAbort(
     child.on("error", (err) => {
       clearTimeout(forceKill);
       options.signal.removeEventListener("abort", abort);
-      reject(err);
+      reject(classifySpawnError(err as NodeJS.ErrnoException, args ? command : "/bin/sh", options.cwd));
     });
     child.on("close", (code) => {
       clearTimeout(forceKill);
@@ -88,6 +154,148 @@ function spawnWithAbort(
     });
     child.stdin.end(options.stdinText);
   });
+}
+
+export interface DshCandidateList {
+  explicit: boolean;
+  candidates: string[];
+  skipped: Array<{ path: string; reason: string }>;
+}
+
+const DSH_PROBE_TIMEOUT_MS = 5000;
+
+function defaultDshAppFallbacks(home: string): string[] {
+  const paths = ["/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh"];
+  if (home) paths.push(join(home, "Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh"));
+  return paths;
+}
+
+export function resolveDshCandidatesWith(
+  binary: string,
+  options: { envOverride?: string; pathEnv?: string; home?: string; appFallbacks?: string[] } = {},
+): DshCandidateList {
+  const envOverride = options.envOverride?.trim();
+  if (envOverride) return { explicit: true, candidates: [envOverride], skipped: [] };
+  const configured = binary.trim();
+  if (isAbsolute(configured)) return { explicit: true, candidates: [configured], skipped: [] };
+
+  const seen = new Set<string>();
+  const raw: string[] = [];
+  const pushUnique = (path: string) => {
+    if (!seen.has(path)) {
+      seen.add(path);
+      raw.push(path);
+    }
+  };
+  for (const dir of (options.pathEnv ?? "").split(delimiter)) {
+    if (dir) pushUnique(join(dir, configured));
+  }
+  if (options.home) pushUnique(join(options.home, ".local/bin", configured));
+  if (configured === "dsh" || basename(configured) === "dsh") {
+    for (const fallback of options.appFallbacks ?? []) pushUnique(fallback);
+  }
+
+  const candidates: string[] = [];
+  const skipped: Array<{ path: string; reason: string }> = [];
+  for (const path of raw) {
+    const reason = checkExecutableFile(path);
+    if (reason === null) candidates.push(path);
+    else if (entryExists(path)) skipped.push({ path, reason });
+  }
+  return { explicit: false, candidates, skipped };
+}
+
+function resolveDshCandidates(binary: string): DshCandidateList {
+  const home = process.env.HOME || homedir();
+  return resolveDshCandidatesWith(binary, {
+    envOverride: process.env.KNOWLEDGE_SEA_DSH,
+    pathEnv: augmentedPath(),
+    home,
+    appFallbacks: defaultDshAppFallbacks(home),
+  });
+}
+
+function compactProbeReason(stdout: string, stderr: string, code: number | null): string {
+  const text = (stderr.trim() || stdout.trim());
+  const line = text.split(/\r?\n/).map((l) => l.trim()).find(Boolean) ?? "";
+  const codeText = code === null ? "null" : String(code);
+  return line ? `退出码 ${codeText}: ${line.slice(0, 240)}` : `退出码 ${codeText}`;
+}
+
+function probeDshCandidate(candidate: string, signal: AbortSignal): Promise<{ ok: true } | { ok: false; cancelled?: boolean; reason: string }> {
+  if (signal.aborted) return Promise.resolve({ ok: false, cancelled: true, reason: "已取消" });
+  return new Promise((resolve) => {
+    let stdout = "";
+    let stderr = "";
+    let settled = false;
+    const finish = (result: { ok: true } | { ok: false; cancelled?: boolean; reason: string }) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      signal.removeEventListener("abort", onAbort);
+      resolve(result);
+    };
+    const child = spawn(candidate, ["--version"], {
+      env: { ...process.env, PATH: augmentedPath() },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const onAbort = () => {
+      try { child.kill("SIGTERM"); } catch {}
+      finish({ ok: false, cancelled: true, reason: "已取消" });
+    };
+    const timer = setTimeout(() => {
+      try { child.kill("SIGKILL"); } catch {}
+      finish({ ok: false, reason: "执行 --version 超时（5s）" });
+    }, DSH_PROBE_TIMEOUT_MS);
+    signal.addEventListener("abort", onAbort, { once: true });
+    child.stdout.setEncoding("utf8").on("data", (chunk) => { stdout += chunk; });
+    child.stderr.setEncoding("utf8").on("data", (chunk) => { stderr += chunk; });
+    child.on("error", (err) => finish({ ok: false, reason: `启动失败：${err.message}` }));
+    child.on("close", (code) => {
+      if (code === 0) finish({ ok: true });
+      else finish({ ok: false, reason: compactProbeReason(stdout, stderr, code) });
+    });
+  });
+}
+
+function formatProbeFailures(failures: Array<{ path: string; reason: string }>): string {
+  if (failures.length === 0) return "（未在常见目录或 DeepSeek Harness.app 中找到任何候选）";
+  return failures.map((item) => `  - ${item.path}: ${item.reason}`).join("\n");
+}
+
+async function selectHealthyDshCandidates(binary: string, list: DshCandidateList, req: HarnessRequest): Promise<string[]> {
+  if (req.signal.aborted) throw new Error("任务已取消或超时");
+  if (list.explicit) {
+    const target = list.candidates[0];
+    if (!target) throw makeHarnessError(`找不到指定的 DSH 可执行文件：${binary}（请检查 KNOWLEDGE_SEA_DSH 或 backend.binary 配置）`, false);
+    const reason = checkExecutableFile(target);
+    if (reason !== null) {
+      throw makeHarnessError(`指定的 DSH 可执行文件不可用（${target}）：${reason}。请检查 KNOWLEDGE_SEA_DSH 或 backend.binary 配置`, false);
+    }
+    return [target];
+  }
+  const failures = [...list.skipped];
+  for (let i = 0; i < list.candidates.length; i++) {
+    const candidate = list.candidates[i]!;
+    const probe = await probeDshCandidate(candidate, req.signal);
+    if (probe.ok) {
+      if (failures.length > 0) {
+        req.onLog("warn", `DSH：高优先级候选不可用，已自动切换到 ${candidate}\n已跳过/失败的候选：\n${formatProbeFailures(failures)}`);
+      }
+      return list.candidates.slice(i);
+    }
+    if (probe.cancelled) throw new Error("任务已取消或超时");
+    failures.push({ path: candidate, reason: probe.reason });
+  }
+  throw makeHarnessError(
+    `未找到可用的 DSH 可执行文件（请求：${binary}）。已检查：\n${formatProbeFailures(failures)}\n请重新安装 @deepseek-ai/dsh（npm install -g @deepseek-ai/dsh）、安装 DeepSeek Harness.app，或通过环境变量 KNOWLEDGE_SEA_DSH 指定可用路径。`,
+    false,
+  );
+}
+
+function isDshStartupFailure(code: number | null, stderr: string, diagnostic: string): boolean {
+  if (code === 126 || code === 127) return true;
+  return /ERR_MODULE_NOT_FOUND|Cannot find (?:module|package)|bad interpreter/i.test(`${stderr}\n${diagnostic}`);
 }
 
 async function runHarnessCommand(command: string, req: HarnessRequest, input: unknown): Promise<HarnessResult> {
@@ -374,6 +582,7 @@ async function runDshBackend(
   backend: Extract<HarnessBackend, { type: "dsh" }>,
   req: HarnessRequest,
   userPrompt: string,
+  preflightCandidates?: string[],
 ): Promise<HarnessResult> {
   const patchFile = join(tmpdir(), `ks-dsh-patch-${req.jobId}-${randomUUID()}.yml`);
   const args = ["--profile", backend.dshProfile, "--patch", patchFile];
@@ -415,12 +624,17 @@ async function runDshBackend(
     const maxContinuations = 12;
     const storedDraft = store?.queue.articleDraft(req.jobId, fingerprint);
     let draft: ArticleDraft | undefined = storedDraft?.maxTokens ? storedDraft : undefined;
-    req.onLog("info", `调用 DeepSeek Harness (${backend.binary} --profile ${backend.dshProfile}, provider=${backend.provider}, model=${req.profile.model})`);
+    const candidates = preflightCandidates?.length
+      ? preflightCandidates
+      : await selectHealthyDshCandidates(backend.binary, resolveDshCandidates(backend.binary), req);
+    let candidateIndex = 0;
+    req.onLog("info", `调用 DeepSeek Harness (${candidates[candidateIndex]} --profile ${backend.dshProfile}, provider=${backend.provider}, model=${req.profile.model})`);
     let maxTokens = draft?.maxTokens ?? (article ? 65536 : 32768);
     let continuations = 0;
     if (draft) req.onLog("info", draft.markdown ? "DSH：已恢复上次中断的文章草稿" : "DSH：正在恢复上次研究会话");
 
     for (;;) {
+      const resolvedBinary = candidates[candidateIndex]!;
       const { prefix, heading } = draft ? lastSection(draft.markdown) : { prefix: "", heading: "" };
       const session = draft?.sessionId;
       let prompt = combinedPrompt;
@@ -433,38 +647,62 @@ async function runDshBackend(
       writeFileSync(patchFile, buildDshPatchYaml(backend, req.profile.model, req.profile.thinking, req.jobType, maxTokens), "utf8");
       const parser = new DshEventParser();
       let savedSession = session;
-      const { stderr, code } = await spawnWithAbort(backend.binary, [...args, ...(session ? ["--session-id", session] : []), "-"], {
-        cwd: scratch ?? req.workingDir ?? process.cwd(),
-        signal: req.signal,
-        stdinText: prompt,
-        env: req.jobType === "publish_baidu_ku"
-          ? (() => {
-              const env: NodeJS.ProcessEnv = { ...process.env, PATH: augmentedPath() };
-              if (!env.SANDBOX_USERNAME) {
-                const detected = detectLocalUuapUsername();
-                if (detected) env.SANDBOX_USERNAME = detected;
-              }
-              return env;
-            })()
-          : undefined,
-        onStdoutLine(line) {
-          const logs = parser.parseLine(line);
-          if (parser.lastProgress) req.onActivity?.();
-          if (store && parser.sessionId && parser.sessionId !== savedSession) {
-            savedSession = parser.sessionId;
-            try {
-              store.queue.saveArticleDraft(req.jobId, store.owner, fingerprint, {
-                sessionId: savedSession, markdown: draft?.markdown ?? "", maxTokens,
-              });
-            } catch {
-              req.onLog("warn", "DSH：无法保存研究会话，重试时可能需要重新研究");
+      let childResult: { stdout: string; stderr: string; code: number | null };
+      try {
+        childResult = await spawnWithAbort(resolvedBinary, [...args, ...(session ? ["--session-id", session] : []), "-"], {
+          cwd: scratch ?? req.workingDir ?? process.cwd(),
+          signal: req.signal,
+          stdinText: prompt,
+          env: (() => {
+            const env: NodeJS.ProcessEnv = { ...process.env, PATH: augmentedPath() };
+            if (req.jobType === "publish_baidu_ku" && !env.SANDBOX_USERNAME) {
+              const detected = detectLocalUuapUsername();
+              if (detected) env.SANDBOX_USERNAME = detected;
             }
-          }
-          for (const [level, message] of logs) req.onLog(level, message);
-        },
-      });
+            return env;
+          })(),
+          onStdoutLine(line) {
+            const logs = parser.parseLine(line);
+            if (parser.lastProgress) req.onActivity?.();
+            if (store && parser.sessionId && parser.sessionId !== savedSession) {
+              savedSession = parser.sessionId;
+              try {
+                store.queue.saveArticleDraft(req.jobId, store.owner, fingerprint, {
+                  sessionId: savedSession, markdown: draft?.markdown ?? "", maxTokens,
+                });
+              } catch {
+                req.onLog("warn", "DSH：无法保存研究会话，重试时可能需要重新研究");
+              }
+            }
+            for (const [level, message] of logs) req.onLog(level, message);
+          },
+        });
+      } catch (err) {
+        const spawnErr = err as Error & { code?: string; missingCwd?: boolean };
+        if ((spawnErr.code === "ENOENT" || spawnErr.code === "EACCES") && !spawnErr.missingCwd && candidateIndex + 1 < candidates.length) {
+          const next = candidates[candidateIndex + 1]!;
+          req.onLog("warn", `DSH：${resolvedBinary} 启动失败（${spawnErr.message}），自动切换到备用二进制 ${next}`);
+          candidateIndex++;
+          continue;
+        }
+        throw err;
+      }
+      const { stdout, stderr, code } = childResult;
       const limited = parser.reason === "max-tokens";
       if (!limited && (code !== 0 || (parser.reason && parser.reason !== "completed"))) {
+        const startupFailure = !parser.toolStarted && !parser.sessionId && !parser.outputText && isDshStartupFailure(code, stderr, parser.diagnostic);
+        if (startupFailure && candidateIndex + 1 < candidates.length) {
+          const next = candidates[candidateIndex + 1]!;
+          req.onLog("warn", `DSH：${resolvedBinary} 启动阶段异常（${compactProbeReason(stdout, stderr, code)}），自动切换到备用二进制 ${next}`);
+          candidateIndex++;
+          continue;
+        }
+        if (startupFailure) {
+          throw makeHarnessError(
+            `DSH 启动失败（${resolvedBinary}）：${compactProbeReason(stdout, stderr, code)}。请检查 DSH 安装或 KNOWLEDGE_SEA_DSH 配置`,
+            false,
+          );
+        }
         const diagnostic = stderr + " " + parser.diagnostic;
         const failure = providerFailure(diagnostic, { publishStarted: req.jobType === "publish_baidu_ku" && parser.toolStarted });
         if (failure) throw failure;
@@ -608,9 +846,12 @@ export class DeepSeekHarnessAdapter implements HarnessAdapter {
 
   async run(req: HarnessRequest): Promise<HarnessResult> {
     const started = Date.now();
+    const command = process.env.DEEPSEEK_HARNESS_COMMAND?.trim() || "";
+    const preflightCandidates = !command && req.profile.backend.type === "dsh"
+      ? await selectHealthyDshCandidates(req.profile.backend.binary, resolveDshCandidates(req.profile.backend.binary), req)
+      : undefined;
     const wiki = await deepWikiContext(req);
     const userPrompt = wiki.text ? `${req.userPrompt}\n\n## DeepWiki 仓库上下文\n${wiki.text}` : req.userPrompt;
-    const command = process.env.DEEPSEEK_HARNESS_COMMAND;
     let result: HarnessResult;
     if (command) {
       result = await runHarnessCommand(command, req, {
@@ -621,7 +862,7 @@ export class DeepSeekHarnessAdapter implements HarnessAdapter {
         userPrompt,
       });
     } else if (req.profile.backend.type === "dsh") {
-      result = await runDshBackend(req.profile.backend, req, userPrompt);
+      result = await runDshBackend(req.profile.backend, req, userPrompt, preflightCandidates);
     } else {
       result = await runHttpBackend(req.profile.backend, req, userPrompt);
     }
