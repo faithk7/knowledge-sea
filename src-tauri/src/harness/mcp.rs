@@ -202,41 +202,75 @@ pub async fn call_mcp_tool(
 
 pub fn repo_name_from_url(input: &str) -> Option<String> {
     let input = input.trim();
+    if input.is_empty() {
+        return None;
+    }
     let bare_github = input
         .get(..11)
         .is_some_and(|prefix| prefix.eq_ignore_ascii_case("github.com/"))
         || input
             .get(..15)
             .is_some_and(|prefix| prefix.eq_ignore_ascii_case("www.github.com/"));
-    let candidate = if bare_github {
-        format!("https://{input}")
-    } else {
-        input.to_string()
-    };
-    let url = url::Url::parse(&candidate).ok()?;
-    if !matches!(url.scheme(), "http" | "https")
-        || !matches!(url.host_str()?, "github.com" | "www.github.com")
-        || url.port().is_some()
-        || !url.username().is_empty()
-        || url.password().is_some()
+    let has_scheme = input.contains("://");
+    if has_scheme || bare_github {
+        let candidate = if bare_github {
+            format!("https://{input}")
+        } else {
+            input.to_string()
+        };
+        let url = url::Url::parse(&candidate).ok()?;
+        if !matches!(url.scheme(), "http" | "https")
+            || !matches!(url.host_str()?, "github.com" | "www.github.com")
+            || url.port().is_some()
+            || !url.username().is_empty()
+            || url.password().is_some()
+        {
+            return None;
+        }
+        let path = url.path();
+        let parts = path.trim_start_matches('/').split('/').collect::<Vec<_>>();
+        if parts.len() < 2 {
+            return None;
+        }
+        let owner = parts[0];
+        let mut repo = parts[1];
+        if repo.len() >= 4 && repo.to_ascii_lowercase().ends_with(".git") {
+            repo = &repo[..repo.len() - 4];
+        }
+        return validate_owner_repo(owner, repo);
+    }
+
+    // Strict `owner/repo` shorthand (optionally with trailing `/` or `.git`).
+    if input.starts_with('/')
+        || input.starts_with('.')
+        || input.contains([':', '?', '#', '\\'])
+        || input.chars().any(char::is_whitespace)
     {
         return None;
     }
-    let path = url.path();
-    let parts = path.trim_start_matches('/').split('/').collect::<Vec<_>>();
-    if parts.len() < 2 {
+    let trimmed = input.strip_suffix('/').unwrap_or(input);
+    let mut parts = trimmed.split('/');
+    let owner = parts.next()?;
+    let mut repo = parts.next()?;
+    if parts.next().is_some() {
         return None;
     }
-    let owner = parts[0];
-    let mut repo = parts[1];
     if repo.len() >= 4 && repo.to_ascii_lowercase().ends_with(".git") {
         repo = &repo[..repo.len() - 4];
     }
+    validate_owner_repo(owner, repo)
+}
+
+fn validate_owner_repo(owner: &str, repo: &str) -> Option<String> {
     let valid_owner = !owner.is_empty()
         && owner.len() <= 39
+        && !owner.starts_with('-')
+        && !owner.ends_with('-')
         && owner.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
         && owner.is_ascii();
     let valid_repo = !repo.is_empty()
+        && repo != "."
+        && repo != ".."
         && repo.len() <= 100
         && repo
             .chars()

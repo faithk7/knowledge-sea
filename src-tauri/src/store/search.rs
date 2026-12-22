@@ -16,6 +16,7 @@ pub struct SearchQuery {
     pub starred: bool,
     pub include_notes: bool,
     pub page: Option<usize>,
+    pub page_size: Option<usize>,
 }
 
 #[derive(Debug, Clone)]
@@ -147,13 +148,14 @@ pub(crate) fn search_articles(
         });
     }
 
+    let page_size = query.page_size.unwrap_or(PAGE_SIZE).clamp(1, 200);
     let total = pool.len();
-    let page_count = total.div_ceil(PAGE_SIZE).max(1);
+    let page_count = total.div_ceil(page_size).max(1);
     let page = query.page.unwrap_or(1).clamp(1, page_count);
     let items = pool
         .into_iter()
-        .skip((page - 1) * PAGE_SIZE)
-        .take(PAGE_SIZE)
+        .skip((page - 1) * page_size)
+        .take(page_size)
         .map(|article| {
             let mut meta = article.to_meta();
             meta.starred = Some(starred_slugs.contains(&article.slug));

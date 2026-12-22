@@ -15,7 +15,8 @@ use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
 pub use runner::{
-    run_job, start_worker, start_worker_with_adapter, sync_job_side_effects, WorkerHandle,
+    run_job, run_job_with_options, start_worker, start_worker_with_adapter, sync_job_side_effects,
+    WorkerHandle,
 };
 
 #[derive(Clone)]
@@ -33,7 +34,7 @@ pub struct JobContext {
 
 impl JobContext {
     fn load_for_job(&self) -> Result<Content, HarnessError> {
-        crate::content::publish::with_content_publish_lock(|| {
+        crate::content::publish::with_content_publish_lock(&self.root, || {
             let mut repairs = Vec::new();
             let content = load_with_repairs(&self.root, &mut repairs);
             check_content(&content)?;
@@ -103,7 +104,7 @@ pub(crate) fn prepare_staging(root: &Path, job_id: &str) -> Result<PathBuf, Harn
 }
 
 pub(crate) fn sync_index_under_lock(root: &Path, state: &StateStore) -> Result<(), HarnessError> {
-    crate::content::publish::with_content_publish_lock(|| {
+    crate::content::publish::with_content_publish_lock(root, || {
         let content = crate::content::load::load_content(root);
         check_content(&content)?;
         state.sync_search_index(&content.articles)

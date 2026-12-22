@@ -1,7 +1,7 @@
 use super::{json_response, ApiError};
 use crate::app_state::AppState;
 use crate::content::load::Content;
-use crate::domain::DomainError;
+use crate::services::articles as articles_svc;
 use crate::store::search::SearchQuery;
 use axum::{
     extract::State,
@@ -24,8 +24,8 @@ pub async fn profiles(State(state): State<AppState>) -> Result<Response, ApiErro
 }
 
 pub async fn taxonomy(State(state): State<AppState>) -> Result<Response, ApiError> {
-    let content = load_content(&state)?;
-    Ok(json_response(StatusCode::OK, &content.taxonomy))
+    let taxonomy = articles_svc::taxonomy(&state)?;
+    Ok(json_response(StatusCode::OK, &taxonomy))
 }
 
 pub async fn search(State(state): State<AppState>, uri: Uri) -> Result<Response, ApiError> {
@@ -38,16 +38,17 @@ pub async fn search(State(state): State<AppState>, uri: Uri) -> Result<Response,
             "starred" => query.starred = value == "1",
             "notes" => query.include_notes = value == "1",
             "page" => query.page = value.parse::<usize>().ok().filter(|page| *page > 0),
+            "pageSize" => {
+                query.page_size = value
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|size| *size > 0)
+                    .map(|size| size.min(200))
+            }
             _ => {}
         }
     }
-    let results = state.search(&query).map_err(|error| {
-        if matches!(error, DomainError::Internal(_)) {
-            ApiError::internal(error)
-        } else {
-            ApiError::from(error)
-        }
-    })?;
+    let results = articles_svc::search(&state, &query)?;
     Ok(json_response(
         StatusCode::OK,
         json!({

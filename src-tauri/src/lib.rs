@@ -1,7 +1,9 @@
 pub mod app_state;
+pub mod cli;
 pub mod content;
 pub mod domain;
 pub mod server;
+pub mod services;
 pub mod store;
 pub mod workspace;
 
@@ -55,53 +57,12 @@ fn open_in_external_browser(url: &str) {
     }
 }
 
-fn headless_requested() -> bool {
-    std::env::var("KNOWLEDGE_SEA_HEADLESS").ok().as_deref() == Some("1")
-        || std::env::args().any(|arg| arg == "--headless")
-}
-
-fn run_headless() {
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .expect("failed to build Tokio runtime");
-    runtime.block_on(async {
-        let workspace_root = workspace::resolve_workspace_root();
-        let frontend_dir = workspace::resolve_frontend_dir(&workspace_root, None);
-        tracing::info!(workspace = %workspace_root.display(), frontend = %frontend_dir.display(), "resolved desktop paths");
-        let state = AppState::open(
-            workspace_root.clone(),
-            frontend_dir,
-            server::configured_port(),
-        )
-        .expect("failed to open application state");
-        if let Err(error) = state.sync_search_index() {
-            tracing::warn!("初始搜索索引同步失败（将继续启动）：{error}");
-        }
-        let shutdown = CancellationToken::new();
-        let worker = worker::start_worker(
-            workspace_root,
-            state.state.clone(),
-            state.queue.clone(),
-            shutdown.clone(),
-        );
-        let server = server::start_server(state, shutdown.clone())
-            .await
-            .expect("failed to start embedded server");
-        println!("KNOWLEDGE_SEA_URL=http://{}", server.addr);
-        let _ = tokio::signal::ctrl_c().await;
-        shutdown.cancel();
-        server.shutdown().await;
-        worker.shutdown().await;
-    });
-}
-
 pub fn run() {
-    let _ = tracing_subscriber::fmt().try_init();
-    if headless_requested() {
-        run_headless();
-        return;
+    if let Some(code) = cli::dispatch_from_env() {
+        std::process::exit(code);
     }
+
+    cli::init_tracing_stderr("info");
 
     let app = tauri::Builder::default()
         .setup(|app| {
@@ -130,6 +91,7 @@ pub fn run() {
                     startup_state.queue.clone(),
                     startup_shutdown.clone(),
                 );
+                startup_state.set_worker_concurrency(worker_handle.concurrency());
                 let server_handle = server::start_server(startup_state, startup_shutdown).await?;
                 Ok::<_, crate::domain::DomainError>((worker_handle, server_handle))
             })?;
@@ -180,6 +142,10 @@ pub fn run() {
                 services.shutdown.cancel();
                 let server = services.server.lock().ok().and_then(|mut slot| slot.take());
                 let worker = services.worker.lock().ok().and_then(|mut slot| slot.take());
+                // Synchronously remove .data/runtime.json before process teardown so async task cancellation cannot strand it.
+                if let Some(ref server) = server {
+                    server.cleanup_runtime_sync();
+                }
                 if server.is_some() || worker.is_some() {
                     tauri::async_runtime::spawn(async move {
                         if let Some(server) = server {

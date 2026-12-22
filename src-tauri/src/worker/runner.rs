@@ -118,7 +118,7 @@ fn permanent_failure(
 }
 
 async fn sync_article(ctx: &JobContext) {
-    let node = ["/opt/homebrew/bin/node", "/usr/local/bin/node"]
+    let node = ["/opt/homebrew/bin/node", "/usr/local/bin/node", "/usr/bin/node"]
         .into_iter()
         .find(|path| std::path::Path::new(path).is_file())
         .unwrap_or("node");
@@ -136,6 +136,17 @@ async fn sync_article(ctx: &JobContext) {
             };
             (ctx.on_log)(level, String::from_utf8_lossy(&output.stdout).trim());
         }
+        Ok(output) if !output.stderr.is_empty() => {
+            let level = if output.status.success() {
+                "info"
+            } else {
+                "warn"
+            };
+            (ctx.on_log)(level, String::from_utf8_lossy(&output.stderr).trim());
+        }
+        Ok(output) if output.status.success() => {
+            (ctx.on_log)("info", "文章自动同步完成");
+        }
         _ => (ctx.on_log)("warn", "文章已发布，自动同步失败，请检查 Node.js 和 Git"),
     }
 }
@@ -148,6 +159,20 @@ pub async fn run_job(
     adapter: Arc<dyn HarnessRunner>,
     owner: &str,
     worker_shutdown: CancellationToken,
+) -> bool {
+    run_job_with_options(root, job, queue, state, adapter, owner, worker_shutdown, true).await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn run_job_with_options(
+    root: PathBuf,
+    job: Job,
+    queue: QueueStore,
+    state: StateStore,
+    adapter: Arc<dyn HarnessRunner>,
+    owner: &str,
+    worker_shutdown: CancellationToken,
+    auto_sync: bool,
 ) -> bool {
     let payload = match validate_payload(&job) {
         Ok(payload) => payload,
@@ -337,7 +362,7 @@ pub async fn run_job(
         Ok(result) => match queue.complete_job(&job.id, owner, &result) {
             Ok(true) => {
                 ctx.log("info", "任务完成");
-                if job.job_type == "generate_article" && root.join(".git").exists() {
+                if auto_sync && job.job_type == "generate_article" && root.join(".git").exists() {
                     sync_article(&ctx).await;
                 }
                 true
@@ -388,12 +413,25 @@ pub async fn run_job(
 
 pub struct WorkerHandle {
     stop: CancellationToken,
-    task: JoinHandle<()>,
+    task: Option<JoinHandle<()>>,
+    concurrency: usize,
+    _lock: Option<crate::services::lock::FileLock>,
 }
 impl WorkerHandle {
-    pub async fn shutdown(self) {
+    pub fn is_active(&self) -> bool {
+        self.task.is_some()
+    }
+
+    pub fn concurrency(&self) -> usize {
+        self.concurrency
+    }
+
+    pub async fn shutdown(mut self) {
         self.stop.cancel();
-        let _ = self.task.await;
+        if let Some(task) = self.task.take() {
+            let _ = task.await;
+        }
+        drop(self._lock.take());
     }
 }
 
@@ -455,8 +493,32 @@ pub fn start_worker(
     queue: QueueStore,
     shutdown: CancellationToken,
 ) -> WorkerHandle {
+    let lock = match crate::services::lock::try_acquire_worker_lock(&root) {
+        Ok(Some(lock)) => lock,
+        Ok(None) => {
+            tracing::warn!(
+                workspace = %root.display(),
+                "另一个 worker 实例已持有 .data/worker.lock，跳过启动内嵌 worker"
+            );
+            return WorkerHandle {
+                stop: CancellationToken::new(),
+                task: None,
+                concurrency: 0,
+                _lock: None,
+            };
+        }
+        Err(error) => {
+            tracing::warn!(error = %error, "获取 worker.lock 失败，跳过启动内嵌 worker");
+            return WorkerHandle {
+                stop: CancellationToken::new(),
+                task: None,
+                concurrency: 0,
+                _lock: None,
+            };
+        }
+    };
     let adapter = adapter_by_id("deepseek-harness").expect("built-in adapter");
-    start_worker_with_adapter(
+    let mut handle = start_worker_with_adapter(
         root,
         state,
         queue,
@@ -464,7 +526,9 @@ pub fn start_worker(
         adapter,
         configured_concurrency(),
         Duration::from_secs(2),
-    )
+    );
+    handle._lock = Some(lock);
+    handle
 }
 
 pub fn start_worker_with_adapter(
@@ -530,5 +594,10 @@ pub fn start_worker_with_adapter(
             let _ = handle.await;
         }
     });
-    WorkerHandle { stop, task }
+    WorkerHandle {
+        stop,
+        task: Some(task),
+        concurrency,
+        _lock: None,
+    }
 }

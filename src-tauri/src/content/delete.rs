@@ -173,7 +173,7 @@ pub fn delete_article_by_slug(
     state: &StateStore,
     queue: &QueueStore,
 ) -> DomainResult<DeleteResult> {
-    with_content_publish_lock(|| {
+    with_content_publish_lock(root, || {
         if !slug_re().is_match(slug) {
             return Err(DomainError::BadRequest("无效的文章 slug".into()));
         }

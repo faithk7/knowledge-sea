@@ -9,9 +9,13 @@ pub mod topics;
 
 use crate::app_state::AppState;
 use crate::domain::DomainError;
+use crate::services::runtime::{
+    build_runtime_info, canonical_workspace_root, HealthResponse, RuntimeGuard,
+};
+use crate::services::ServiceError;
 use axum::{
     body::Bytes,
-    extract::Request,
+    extract::{Request, State},
     http::{Method, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Json, Response},
@@ -19,7 +23,9 @@ use axum::{
     Router,
 };
 use serde::Serialize;
+use serde_json::Value;
 use std::net::{Ipv4Addr, SocketAddr};
+use std::sync::{Arc, Mutex};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
@@ -27,6 +33,7 @@ use tokio_util::sync::CancellationToken;
 pub struct ApiError {
     pub status: StatusCode,
     pub message: String,
+    pub extra: Option<Value>,
 }
 
 impl ApiError {
@@ -34,6 +41,7 @@ impl ApiError {
         Self {
             status,
             message: message.into(),
+            extra: None,
         }
     }
     pub fn bad(message: impl Into<String>) -> Self {
@@ -71,9 +79,29 @@ impl From<DomainError> for ApiError {
     }
 }
 
+impl From<ServiceError> for ApiError {
+    fn from(value: ServiceError) -> Self {
+        Self {
+            status: StatusCode::from_u16(value.status)
+                .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+            message: value.message,
+            extra: value.details,
+        }
+    }
+}
+
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        json_error(self.status, self.message)
+        if let Some(Value::Object(extra)) = self.extra {
+            let mut obj = serde_json::Map::new();
+            obj.insert("error".into(), Value::String(self.message));
+            for (k, v) in extra {
+                obj.insert(k, v);
+            }
+            (self.status, Json(Value::Object(obj))).into_response()
+        } else {
+            json_error(self.status, self.message)
+        }
     }
 }
 
@@ -92,15 +120,7 @@ pub fn parse_json<T: serde::de::DeserializeOwned>(bytes: &Bytes) -> Result<T, Ap
 }
 
 pub fn validate_text(value: &str, max_chars: usize, field: &str) -> Result<String, ApiError> {
-    let trimmed = value.trim();
-    let len = trimmed.chars().count();
-    if len == 0 {
-        return Err(ApiError::bad(format!("{field} 不能为空")));
-    }
-    if len > max_chars {
-        return Err(ApiError::bad(format!("{field} 长度不能超过 {max_chars}")));
-    }
-    Ok(trimmed.to_string())
+    crate::services::validate_text(value, max_chars, field).map_err(ApiError::from)
 }
 
 async fn mutation_guard(request: Request, next: Next) -> Response {
@@ -127,8 +147,29 @@ fn pair(router: Router<AppState>, path: &str, method: MethodRouter<AppState>) ->
         .route(&format!("{path}/"), method)
 }
 
+async fn health(State(state): State<AppState>) -> Response {
+    let active_jobs = state
+        .queue
+        .active_job_ids()
+        .map(|ids| ids.len())
+        .unwrap_or(0);
+    let body = HealthResponse {
+        ok: true,
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        pid: std::process::id(),
+        workspace_root: canonical_workspace_root(&state.workspace_root)
+            .to_string_lossy()
+            .into_owned(),
+        port: state.port,
+        worker_concurrency: state.worker_concurrency(),
+        active_jobs,
+    };
+    json_response(StatusCode::OK, body)
+}
+
 pub fn router(state: AppState) -> Router {
     let mut router = Router::new();
+    router = pair(router, "/api/health", get(health));
     router = pair(router, "/api/profiles", get(api::profiles));
     router = pair(router, "/api/taxonomy", get(api::taxonomy));
     router = pair(router, "/api/search", get(api::search));
@@ -244,21 +285,52 @@ pub struct ServerHandle {
     pub addr: SocketAddr,
     shutdown: CancellationToken,
     task: JoinHandle<()>,
+    runtime_guard: Arc<Mutex<Option<RuntimeGuard>>>,
 }
 
 impl ServerHandle {
+    pub fn cleanup_runtime_sync(&self) {
+        if let Ok(mut slot) = self.runtime_guard.lock() {
+            if let Some(mut guard) = slot.take() {
+                guard.cleanup_now();
+            }
+        }
+    }
+
     pub async fn shutdown(self) {
-        self.shutdown.cancel();
-        let _ = self.task.await;
+        let Self {
+            shutdown,
+            task,
+            runtime_guard,
+            ..
+        } = self;
+        shutdown.cancel();
+        let _ = task.await;
+        if let Ok(mut slot) = runtime_guard.lock() {
+            if let Some(mut guard) = slot.take() {
+                guard.cleanup_now();
+            }
+        };
     }
 }
 
 pub async fn start_server(
-    state: AppState,
+    mut state: AppState,
     shutdown: CancellationToken,
 ) -> Result<ServerHandle, DomainError> {
     let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, state.port)).await?;
     let addr = listener.local_addr()?;
+    state.port = addr.port();
+    let runtime_info = build_runtime_info(
+        &state.workspace_root,
+        "127.0.0.1",
+        addr.port(),
+        state.worker_concurrency() > 0,
+    );
+    let runtime_guard = Arc::new(Mutex::new(Some(RuntimeGuard::register(
+        &state.workspace_root,
+        &runtime_info,
+    )?)));
     let server_shutdown = shutdown.clone();
     let refresh = state.clone();
     let stop = shutdown.clone();
@@ -278,6 +350,7 @@ pub async fn start_server(
             }
         }
     });
+    let guard_for_task = runtime_guard.clone();
     let task = tokio::spawn(async move {
         let result = axum::serve(listener, router(state))
             .with_graceful_shutdown(async move {
@@ -287,10 +360,16 @@ pub async fn start_server(
         if let Err(error) = result {
             tracing::error!(error = %error, "embedded HTTP server failed");
         }
+        if let Ok(mut slot) = guard_for_task.lock() {
+            if let Some(mut guard) = slot.take() {
+                guard.cleanup_now();
+            }
+        }
     });
     Ok(ServerHandle {
         addr,
         shutdown,
         task,
+        runtime_guard,
     })
 }

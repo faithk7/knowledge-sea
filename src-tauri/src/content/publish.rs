@@ -30,10 +30,14 @@ pub struct PublishResult {
     pub backup_path: Option<String>,
 }
 
-pub fn with_content_publish_lock<T>(fn_once: impl FnOnce() -> DomainResult<T>) -> DomainResult<T> {
+pub fn with_content_publish_lock<T>(
+    root: &Path,
+    fn_once: impl FnOnce() -> DomainResult<T>,
+) -> DomainResult<T> {
     let _guard = CONTENT_PUBLISH_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _file_lock = crate::services::lock::acquire_content_lock(root)?;
     fn_once()
 }
 

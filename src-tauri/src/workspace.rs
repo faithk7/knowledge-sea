@@ -1,9 +1,26 @@
+use crate::domain::{DomainError, DomainResult};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-fn has_workspace_markers(path: &Path) -> bool {
+pub fn has_workspace_markers(path: &Path) -> bool {
     path.join("content/taxonomy.yml").is_file() && path.join("config/profiles.yml").is_file()
+}
+
+fn validate_workspace_dir(path: &Path) -> DomainResult<PathBuf> {
+    if !path.is_dir() {
+        return Err(DomainError::BadRequest(format!(
+            "工作区目录不存在：{}",
+            path.display()
+        )));
+    }
+    if !has_workspace_markers(path) {
+        return Err(DomainError::BadRequest(format!(
+            "目录不是有效的 Knowledge Sea 工作区（缺少 content/taxonomy.yml 或 config/profiles.yml）：{}",
+            path.display()
+        )));
+    }
+    Ok(fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()))
 }
 
 fn nearest_marked_ancestor(start: PathBuf) -> Option<PathBuf> {
@@ -32,6 +49,39 @@ fn ensure_fallback_skeleton(root: &Path) {
             "profiles:\n  deep-research-default:\n    adapter: deepseek-harness\n    model: deepseek-chat\n    tools: {}\n  repo-qa-default:\n    adapter: deepseek-harness\n    model: deepseek-chat\n    tools: {}\n",
         );
     }
+}
+
+/// Strict workspace resolution for CLI commands. Never creates fallback skeleton directories.
+pub fn resolve_workspace_root_strict(explicit: Option<&Path>) -> DomainResult<PathBuf> {
+    if let Some(path) = explicit {
+        return validate_workspace_dir(path);
+    }
+    if let Some(configured) = env::var_os("KNOWLEDGE_SEA_ROOT") {
+        if !configured.is_empty() {
+            return validate_workspace_dir(Path::new(&configured));
+        }
+    }
+    if let Ok(cwd) = env::current_dir() {
+        if let Some(found) = nearest_marked_ancestor(cwd) {
+            return Ok(fs::canonicalize(&found).unwrap_or(found));
+        }
+    }
+    if let Ok(exe) = env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            if let Some(found) = nearest_marked_ancestor(dir.to_path_buf()) {
+                return Ok(fs::canonicalize(&found).unwrap_or(found));
+            }
+        }
+    }
+    if let Some(home) = home_dir() {
+        let developer = home.join("Developer/knowledge-sea");
+        if has_workspace_markers(&developer) {
+            return Ok(fs::canonicalize(&developer).unwrap_or(developer));
+        }
+    }
+    Err(DomainError::BadRequest(
+        "未找到 Knowledge Sea 工作区，请通过 --workspace 或 KNOWLEDGE_SEA_ROOT 指定（需包含 content/taxonomy.yml 与 config/profiles.yml）".into(),
+    ))
 }
 
 /// Resolve the markdown workspace in the same precedence order used by the desktop shell.

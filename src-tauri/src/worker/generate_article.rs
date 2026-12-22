@@ -799,7 +799,7 @@ pub async fn execute(
     let state = ctx.state.clone();
     let root = ctx.root.clone();
     let staging_for_publish = staging.clone();
-    let published = with_content_publish_lock(|| {
+    let published = with_content_publish_lock(&root, || {
         register_new_taxonomy_tags(&root, &normalized.new_terms)?;
         let published =
             publish_staged_article(&staging_for_publish, &root, &PublishOptions::default())?;

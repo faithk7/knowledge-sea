@@ -323,7 +323,7 @@ pub async fn execute(
     let overwrite = article.slug.clone();
     let job_id = ctx.job.id.clone();
     let mark_resolved = payload.mark_notes_resolved;
-    let published_and_count = with_content_publish_lock(|| {
+    let published_and_count = with_content_publish_lock(&root, || {
         register_new_taxonomy_tags(&root, &new_terms)?;
         let published = publish_staged_article(
             &staging_for_publish,

@@ -286,6 +286,20 @@ impl QueueStore {
             params![owner, lease_end, ts, ts], job_from_row).optional()?)
     }
 
+    pub fn claim_job(
+        &self,
+        job_id: &str,
+        owner: &str,
+        lease_ms: Option<i64>,
+    ) -> DomainResult<Option<Job>> {
+        let ts = now_iso();
+        let lease_end = iso_after(lease_ms.unwrap_or(60_000));
+        let conn = lock_db(&self.db)?;
+        Ok(conn.query_row(
+            "UPDATE jobs SET status = 'running', lease_owner = ?, lease_expires_at = ?, attempts = attempts + 1, started_at = COALESCE(started_at, ?), error = NULL WHERE id = ? AND status = 'queued' AND run_after <= ? RETURNING *",
+            params![owner, lease_end, ts, job_id, ts], job_from_row).optional()?)
+    }
+
     pub fn start_attempt(&self, id: &str, owner: &str, hard: u64, idle: Option<u64>) -> DomainResult<bool> {
         let start = now_iso();
         Ok(lock_db(&self.db)?.execute(

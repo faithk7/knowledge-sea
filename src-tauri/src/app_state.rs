@@ -27,6 +27,7 @@ pub struct AppState {
     pub state: StateStore,
     pub queue: QueueStore,
     pub port: u16,
+    worker_concurrency: Arc<RwLock<usize>>,
     content_cache: Arc<RwLock<Option<CachedContent>>>,
     profiles_cache: Arc<RwLock<Option<CachedProfiles>>>,
     last_synced_fp: Arc<RwLock<Option<String>>>,
@@ -145,6 +146,7 @@ impl AppState {
             state: StateStore::new(db.clone()),
             queue: QueueStore::new(db),
             port,
+            worker_concurrency: Arc::new(RwLock::new(0)),
             content_cache: Arc::new(RwLock::new(None)),
             profiles_cache: Arc::new(RwLock::new(None)),
             last_synced_fp: Arc::new(RwLock::new(None)),
@@ -254,6 +256,14 @@ impl AppState {
         self.ensure_search_index_synced(&content.articles, &fingerprint)?;
 
         search_articles(query, &content.articles, &self.state)
+    }
+
+    pub fn set_worker_concurrency(&self, concurrency: usize) {
+        *write_lock(&self.worker_concurrency) = concurrency;
+    }
+
+    pub fn worker_concurrency(&self) -> usize {
+        *read_lock(&self.worker_concurrency)
     }
 
     pub fn profiles(&self) -> DomainResult<Arc<ProfilesConfig>> {
