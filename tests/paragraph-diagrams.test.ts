@@ -62,4 +62,66 @@ describe("paragraph-level illustration", () => {
     await expect(illustrateParagraphs({ id: "fake", run }, request, header + long)).rejects.toMatchObject({ retryable: false });
     expect(run).toHaveBeenCalledTimes(2);
   });
+
+  it("batches large gap lists, salvages partial JSON, bisects at high thinking, and updates checkpoints incrementally", async () => {
+    const sections = Array.from({ length: 6 }, (_, i) => `## 机制${i + 1}：模块${i + 1}\n\n第${i + 1}段先检查输入再分发执行并提交状态。`);
+    const source = `${header}\n${sections.join("\n\n")}`;
+    const calls: Array<{ size: number; thinking: boolean }> = [];
+    const savedCheckpoints: string[] = [];
+    const makeSpec = (line: number, idx: number) => ({
+      line,
+      kind: "sequence",
+      title: `链路${idx}`,
+      nodes: [`节点A${idx}`, `节点B${idx}`],
+      edges: [[0, 1, `动作${idx}`]],
+    });
+    const run = vi.fn(async (req: HarnessRequest) => {
+      const gaps = JSON.parse(req.userPrompt) as Array<{ line: number; section: string }>;
+      calls.push({ size: gaps.length, thinking: req.profile.thinking });
+      if (gaps.length === 4) {
+        return {
+          outputText: `说明：\n[${JSON.stringify(makeSpec(gaps[0]!.line, 1))},{"line":999,"kind":"seq`,
+          truncated: true,
+        };
+      }
+      if (gaps.length === 1 && req.profile.thinking && gaps[0]!.section.includes("模块2")) {
+        return { outputText: "", truncated: true };
+      }
+      return {
+        outputText: JSON.stringify(gaps.map((g) => makeSpec(g.line, g.line))),
+      };
+    });
+    const fakeQueue = {
+      saveRepairSource: vi.fn((_id: string, _owner: string, _fp: string, payload: string) => {
+        savedCheckpoints.push(payload);
+      }),
+      clearRepairSource: vi.fn(),
+    };
+    const reqWithStore: HarnessRequest = {
+      ...request,
+      draftStore: { queue: fakeQueue as never, owner: "w", fingerprint: "fp" },
+    };
+    const result = await illustrateParagraphs(
+      { id: "fake", run },
+      reqWithStore,
+      source,
+      undefined,
+      JSON.stringify({ markdown: source, newTerms: [{ id: "t1", label: "T1" }] }),
+    );
+    expect(paragraphGaps(result.split("\n---\n")[1]!)).toEqual([]);
+    expect(calls).toEqual([
+      { size: 4, thinking: true },
+      { size: 1, thinking: true },
+      { size: 1, thinking: false },
+      { size: 2, thinking: true },
+      { size: 2, thinking: true },
+    ]);
+    expect(savedCheckpoints.length).toBeGreaterThanOrEqual(4);
+    const lastCheckpoint = JSON.parse(savedCheckpoints[savedCheckpoints.length - 1]!) as {
+      markdown: string;
+      newTerms: Array<{ id: string }>;
+    };
+    expect(lastCheckpoint.newTerms).toEqual([{ id: "t1", label: "T1" }]);
+    expect(paragraphGaps(lastCheckpoint.markdown.split("\n---\n")[1]!)).toEqual([]);
+  });
 });

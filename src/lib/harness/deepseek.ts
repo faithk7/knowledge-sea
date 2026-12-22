@@ -317,14 +317,38 @@ function isArticle(jobType?: string) {
   return jobType === "generate_article" || jobType === "rewrite_article";
 }
 
+function outputLimit(jobType?: string) {
+  return isArticle(jobType) || jobType === "repair_diagrams" ? 65536 : 32768;
+}
+
+type DshReasoning = "off" | "high" | "max";
+
+function initialReasoning(
+  backend: Extract<HarnessBackend, { type: "dsh" }>,
+  thinking: boolean,
+  jobType?: string,
+): DshReasoning {
+  if (!thinking) return "off";
+  const configured: DshReasoning = backend.reasoning ?? "high";
+  if (jobType === "repair_diagrams" && configured === "max") return "high";
+  return configured;
+}
+
+function stepDownReasoning(current: DshReasoning): DshReasoning | undefined {
+  if (current === "max") return "high";
+  if (current === "high") return "off";
+  return undefined;
+}
+
 export function buildDshPatchYaml(
   backend: Extract<HarnessBackend, { type: "dsh" }>,
   model: string,
   thinking: boolean,
   jobType?: HarnessRequest["jobType"],
-  maxTokens = isArticle(jobType) ? 65536 : 32768,
+  maxTokens = outputLimit(jobType),
+  reasoningOverride?: DshReasoning,
 ): string {
-  const reasoning = thinking ? (backend.reasoning ?? "high") : "off";
+  const reasoning = reasoningOverride ?? initialReasoning(backend, thinking, jobType);
   const entries: unknown[] = [];
   if (backend.useDshCredentials) entries.push({ id: "credentials", disabled: false });
   entries.push(
@@ -629,7 +653,8 @@ async function runDshBackend(
       : await selectHealthyDshCandidates(backend.binary, resolveDshCandidates(backend.binary), req);
     let candidateIndex = 0;
     req.onLog("info", `调用 DeepSeek Harness (${candidates[candidateIndex]} --profile ${backend.dshProfile}, provider=${backend.provider}, model=${req.profile.model})`);
-    let maxTokens = draft?.maxTokens ?? (article ? 65536 : 32768);
+    let maxTokens = draft?.maxTokens ?? outputLimit(req.jobType);
+    let currentReasoning = initialReasoning(backend, req.profile.thinking, req.jobType);
     let continuations = 0;
     if (draft) req.onLog("info", draft.markdown ? "DSH：已恢复上次中断的文章草稿" : "DSH：正在恢复上次研究会话");
 
@@ -644,7 +669,7 @@ async function runDshBackend(
       } else if (session) {
         prompt += "\n\n上次研究中断。沿用会话和工作目录中已核验的材料，继续未完成的工作，输出完整文章。";
       }
-      writeFileSync(patchFile, buildDshPatchYaml(backend, req.profile.model, req.profile.thinking, req.jobType, maxTokens), "utf8");
+      writeFileSync(patchFile, buildDshPatchYaml(backend, req.profile.model, req.profile.thinking, req.jobType, maxTokens, currentReasoning), "utf8");
       const parser = new DshEventParser();
       let savedSession = session;
       let childResult: { stdout: string; stderr: string; code: number | null };
@@ -728,8 +753,33 @@ async function runDshBackend(
         if (/401|402|403|insufficient_balance|invalid_api_key|model_not_found/i.test(diagnostic)) error.retryable = false;
         throw error;
       }
-      if (limited && !article) throw Object.assign(new Error("DSH：回答达到输出 token 上限"), { retryable: false });
+      if (limited && !article) {
+        if (req.jobType === "repair_diagrams") {
+          if (currentReasoning === "max") {
+            currentReasoning = "high";
+            req.onLog("warn", "DSH：补图达到输出 token 上限，降低推理强度为 high 后重试");
+            continue;
+          }
+          return { outputText: parser.outputText, citations: [], truncated: true };
+        }
+        const nextReasoning = stepDownReasoning(currentReasoning);
+        if (nextReasoning) {
+          req.onLog("warn", `DSH：回答达到输出 token 上限，降低推理强度为 ${nextReasoning} 后重试`);
+          currentReasoning = nextReasoning;
+          continue;
+        }
+        throw Object.assign(new Error("DSH：回答达到输出 token 上限"), { retryable: false });
+      }
       const text = parser.outputText;
+      if (limited && !text.trim()) {
+        const nextReasoning = stepDownReasoning(currentReasoning);
+        if (nextReasoning) {
+          req.onLog("warn", `DSH：达到输出 token 上限且无新正文输出，降低推理强度为 ${nextReasoning} 后重试`);
+          currentReasoning = nextReasoning;
+          continue;
+        }
+        throw Object.assign(new Error("DSH：达到输出 token 上限，续写无进展，未发布"), { retryable: false });
+      }
       if (draft?.markdown && text.split(/\r?\n/, 1)[0] !== (heading || "---")) {
         throw new Error("DSH：续写未衔接到原小节，已保留草稿，未发布");
       }
@@ -742,6 +792,12 @@ async function runDshBackend(
         return { outputText, citations: [] };
       }
       if (draft && outputText === draft.markdown) {
+        const nextReasoning = stepDownReasoning(currentReasoning);
+        if (nextReasoning) {
+          req.onLog("warn", `DSH：达到输出 token 上限且续写无进展，降低推理强度为 ${nextReasoning} 后重试`);
+          currentReasoning = nextReasoning;
+          continue;
+        }
         throw Object.assign(new Error("DSH：达到输出 token 上限，续写无进展，未发布"), { retryable: false });
       }
       draft = { sessionId: parser.sessionId || session || "", markdown: outputText, maxTokens };
@@ -798,10 +854,11 @@ async function runHttpBackend(
     throw error;
   }
   const data = JSON.parse(raw) as {
-    choices?: Array<{ message?: { content?: unknown } }>;
+    choices?: Array<{ finish_reason?: string; message?: { content?: unknown } }>;
     usage?: { prompt_tokens?: number; completion_tokens?: number; input_tokens?: number; output_tokens?: number };
   };
-  const outputText = textFromMessage(data.choices?.[0]?.message?.content);
+  const firstChoice = data.choices?.[0];
+  const outputText = textFromMessage(firstChoice?.message?.content);
   if (!outputText.trim()) throw new Error(`后端 ${backend.id} 返回了空内容`);
   return {
     outputText,
@@ -811,6 +868,7 @@ async function runHttpBackend(
       outputTokens: data.usage?.output_tokens ?? data.usage?.completion_tokens,
       durationMs: 0,
     },
+    ...(firstChoice?.finish_reason === "length" ? { truncated: true } : {}),
   };
 }
 

@@ -382,6 +382,15 @@ describe("configurable harness backends", () => {
       expect(entries[8]?.config).toMatchObject({ searchMaxQueries: 30, searchMaxResults: 30, fetchMaxOutputChars: 400000 });
     }
 
+    const repairPatch = parseYaml(buildDshPatchYaml(profile.backend, profile.model, true, "repair_diagrams")) as PatchEntry[];
+    expect(repairPatch[2]).toHaveProperty(["config", "providers", profile.backend.provider, "reasoning"], "high");
+    expect(repairPatch[2]).toHaveProperty(["config", "providers", profile.backend.provider, "models", 0, "maxTokens"], 65536);
+    expect(repairPatch.slice(3)).toEqual([
+      { id: "tool-workflow", disabled: true },
+      { id: "tool-subagent", disabled: true },
+      { id: "tool-subagent-fork", disabled: true },
+    ]);
+
     const kuProfile = getProfile("ku-publish-default");
     expect(kuProfile.backend.type).toBe("dsh");
     if (kuProfile.backend.type !== "dsh") throw new Error("Expected dsh backend");
@@ -963,6 +972,69 @@ process.stdin.on("end", () => setTimeout(() => {
     expect(prompt).toContain("严禁虚构不存在的 API");
     expect(answerSystemPrompt).not.toContain("dynamic-research-workflow");
     expect(answerSystemPrompt).not.toContain("workflow");
+  });
+
+  it("steps down DSH reasoning max -> high on zero-progress max-tokens and marks repair_diagrams truncated", async () => {
+    const profile = getProfile("deep-research-default");
+    if (profile.backend.type !== "dsh") throw new Error("Expected dsh backend");
+    const binary = join(root, "dsh-max-tokens-fixture.cjs");
+    const seenLog = join(root, "seen-reasoning.txt");
+    writeFileSync(binary, `#!/usr/bin/env node
+const fs = require("node:fs");
+if (process.argv.includes("--version")) { console.log("0.3.0-rc.4"); process.exit(0); }
+const patchPath = process.argv[process.argv.indexOf("--patch") + 1];
+const yaml = fs.readFileSync(patchPath, "utf8");
+const m = yaml.match(/reasoning:\\s*(max|high|off)/);
+const reasoning = m ? m[1] : "off";
+fs.appendFileSync(${JSON.stringify(seenLog)}, reasoning + "\\n");
+process.stdin.resume();
+process.stdin.on("end", () => {
+  if (reasoning === "max") {
+    process.stdout.write(JSON.stringify({ type: "session", sessionId: "s-ts" }) + "\\n");
+    process.stdout.write(JSON.stringify({ type: "final", sessionId: "s-ts", text: "", reason: { kind: "max-tokens" } }) + "\\n");
+    return;
+  }
+  if (process.env.TS_MOCK_MODE === "repair") {
+    process.stdout.write(JSON.stringify({ type: "final", text: '[{"line":3}', reason: { kind: "max-tokens" } }) + "\\n");
+    return;
+  }
+  process.stdout.write(JSON.stringify({ type: "final", sessionId: "s-ts", text: "---\\nslug: ok\\n---\\n\\n## 正文\\n\\n完成\\n\\n## 参考来源\\n\\n无", reason: { kind: "completed" } }) + "\\n");
+});`, { mode: 0o755 });
+    const adapter = new DeepSeekHarnessAdapter();
+    const backend = { ...profile.backend, binary };
+    const articleRes = await adapter.run({
+      jobId: "stepdown-article",
+      jobType: "generate_article",
+      profile: { ...profile, backend },
+      systemPrompt: "sys",
+      userPrompt: "usr",
+      workingDir: root,
+      signal: new AbortController().signal,
+      onLog: () => {},
+    });
+    expect(articleRes.outputText).toContain("## 参考来源");
+    expect(articleRes.truncated).toBeFalsy();
+    expect(readFileSync(seenLog, "utf8").trim().split("\n")).toEqual(["max", "high"]);
+
+    writeFileSync(seenLog, "");
+    process.env.TS_MOCK_MODE = "repair";
+    try {
+      const repairRes = await adapter.run({
+        jobId: "truncated-repair",
+        jobType: "repair_diagrams",
+        profile: { ...profile, backend },
+        systemPrompt: "sys",
+        userPrompt: "[]",
+        workingDir: root,
+        signal: new AbortController().signal,
+        onLog: () => {},
+      });
+      expect(repairRes.truncated).toBe(true);
+      expect(repairRes.outputText).toBe('[{"line":3}');
+      expect(readFileSync(seenLog, "utf8").trim().split("\n")).toEqual(["high"]);
+    } finally {
+      delete process.env.TS_MOCK_MODE;
+    }
   });
 
 });

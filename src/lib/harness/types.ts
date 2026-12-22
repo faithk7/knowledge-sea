@@ -67,6 +67,7 @@ export interface HarnessResult {
   artifactsDir?: string;
   citations?: HarnessCitation[];
   usage?: { inputTokens?: number; outputTokens?: number; durationMs: number };
+  truncated?: boolean;
 }
 
 export interface HarnessAdapter {

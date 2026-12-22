@@ -46,6 +46,8 @@ pub struct HarnessResult {
     pub citations: Vec<HarnessCitation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<HarnessUsage>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
 }
 
 #[derive(Debug, Clone)]

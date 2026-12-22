@@ -278,6 +278,42 @@ fn dsh_patch_yaml_matches_generate_rewrite_and_answer_modes() {
         assert_eq!(entry["disabled"], json!(true));
     }
 
+    let repair_yaml = build_dsh_patch_yaml(
+        &profile.backend,
+        &profile.model,
+        true,
+        Some("repair_diagrams"),
+        root.path(),
+    )
+    .expect("repair yaml");
+    let repair_entries = parse_entries(&repair_yaml);
+    let repair_llm = repair_entries
+        .iter()
+        .find(|e| e.get("id") == Some(&json!("llm-pi-ai")))
+        .expect("repair llm entry");
+    let repair_provider = repair_llm["config"]["providers"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .next()
+        .unwrap()
+        .clone();
+    assert_eq!(
+        repair_llm["config"]["providers"][&repair_provider]["reasoning"],
+        json!("high")
+    );
+    assert_eq!(
+        repair_llm["config"]["providers"][&repair_provider]["models"][0]["maxTokens"],
+        json!(65536)
+    );
+    for id in ["tool-workflow", "tool-subagent", "tool-subagent-fork"] {
+        let entry = repair_entries
+            .iter()
+            .find(|e| e.get("id") == Some(&json!(id)))
+            .unwrap_or_else(|| panic!("missing repair {id}"));
+        assert_eq!(entry["disabled"], json!(true));
+    }
+
     let publish_yaml = build_dsh_patch_yaml(
         &profile.backend,
         &profile.model,
@@ -1271,4 +1307,89 @@ async fn all_broken_candidates_return_permanent_error_with_diagnostics() {
     assert!(err.message.contains(&broken2.display().to_string()));
     assert!(err.message.contains("ERR_MODULE_NOT_FOUND"));
     assert!(err.message.contains("KNOWLEDGE_SEA_DSH"));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn dsh_steps_down_reasoning_on_zero_progress_max_tokens_and_marks_repair_truncated() {
+    let _guard = env_lock().lock().await;
+    let root = tempfile::tempdir().unwrap();
+    write_profiles(root.path());
+    let script = root.path().join("mock-dsh-max-tokens.sh");
+    let seen_log = root.path().join("seen-reasoning.log");
+    write_executable_script(
+        &script,
+        &format!(
+            r#"#!/bin/sh
+if [ "$1" = "--version" ]; then echo "0.3.0-rc.4"; exit 0; fi
+PATCH=""
+while [ $# -gt 0 ]; do
+  if [ "$1" = "--patch" ]; then shift; PATCH="$1"; fi
+  shift
+done
+cat >/dev/null
+REASONING=$(grep -E "reasoning:" "$PATCH" | head -n 1 | awk '{{print $2}}')
+if [ -z "$REASONING" ]; then REASONING="off"; fi
+echo "$REASONING" >> "{}"
+if [ "$REASONING" = "max" ]; then
+  printf '%s\n' '{{"type":"session","sessionId":"s-stepdown"}}'
+  printf '%s\n' '{{"type":"final","sessionId":"s-stepdown","text":"","reason":{{"kind":"max-tokens"}}}}'
+  exit 0
+fi
+if [ "$MOCK_MODE" = "repair_truncated" ]; then
+  printf '%s\n' '{{"type":"final","text":"[{{\"line\":3}}","reason":{{"kind":"max-tokens"}}}}'
+  exit 0
+fi
+printf '%s\n' '{{"type":"final","sessionId":"s-stepdown","text":"---\nslug: ok\n---\n\n## 正文\n\n完成\n\n## 参考来源\n\n无","reason":{{"kind":"completed"}}}}'
+"#,
+            seen_log.display()
+        ),
+    );
+
+    let mut profile = resolve_profile(
+        root.path(),
+        Some("deep-research-default"),
+        ProfileKind::GenerateArticle,
+    )
+    .unwrap();
+    let BackendConfig::Dsh { binary, .. } = &mut profile.backend else {
+        panic!("expected dsh");
+    };
+    *binary = script.to_string_lossy().into_owned();
+
+    // 1) Article generation: max-tokens with empty output steps down max -> high and succeeds.
+    let mut article_req = request(profile.clone(), CancellationToken::new());
+    article_req.job_type = "generate_article".into();
+    article_req.working_dir = Some(root.path().into());
+    article_req.workspace_root = Some(root.path().into());
+    let result = DeepSeekHarnessAdapter
+        .run(&article_req)
+        .await
+        .expect("should recover by stepping down max -> high");
+    assert!(result.output_text.contains("## 参考来源"));
+    assert!(!result.truncated);
+    let recorded = std::fs::read_to_string(&seen_log).unwrap();
+    assert_eq!(recorded.lines().collect::<Vec<_>>(), vec!["max", "high"]);
+
+    // 2) repair_diagrams: starts at high (not max) and returns truncated=true with partial output on max-tokens.
+    std::fs::write(&seen_log, "").unwrap();
+    std::env::set_var("MOCK_MODE", "repair_truncated");
+    let mut repair_req = request(profile, CancellationToken::new());
+    repair_req.job_type = "repair_diagrams".into();
+    repair_req.working_dir = Some(root.path().into());
+    repair_req.workspace_root = Some(root.path().into());
+    let repair_res = DeepSeekHarnessAdapter
+        .run(&repair_req)
+        .await
+        .expect("repair_diagrams should return truncated result instead of permanent error");
+    std::env::remove_var("MOCK_MODE");
+    assert!(repair_res.truncated);
+    assert_eq!(repair_res.output_text, r#"[{"line":3}"#);
+    assert_eq!(
+        std::fs::read_to_string(&seen_log)
+            .unwrap()
+            .lines()
+            .collect::<Vec<_>>(),
+        vec!["high"]
+    );
 }

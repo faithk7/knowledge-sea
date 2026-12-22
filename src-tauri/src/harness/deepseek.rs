@@ -373,10 +373,53 @@ async fn run_harness_command(
 }
 
 fn output_limit(job_type: Option<&str>) -> u32 {
-    if matches!(job_type, Some("generate_article" | "rewrite_article")) {
+    if matches!(
+        job_type,
+        Some("generate_article" | "rewrite_article" | "repair_diagrams")
+    ) {
         65536
     } else {
         32768
+    }
+}
+
+fn initial_reasoning(
+    backend: &BackendConfig,
+    thinking: bool,
+    job_type: Option<&str>,
+) -> crate::harness::profiles::Reasoning {
+    use crate::harness::profiles::Reasoning;
+    if !thinking {
+        return Reasoning::Off;
+    }
+    let configured = match backend {
+        BackendConfig::Dsh { reasoning, .. } => reasoning.unwrap_or(Reasoning::High),
+        _ => Reasoning::High,
+    };
+    if job_type == Some("repair_diagrams") && configured == Reasoning::Max {
+        Reasoning::High
+    } else {
+        configured
+    }
+}
+
+fn step_down_reasoning(
+    current: crate::harness::profiles::Reasoning,
+) -> Option<crate::harness::profiles::Reasoning> {
+    use crate::harness::profiles::Reasoning;
+    match current {
+        Reasoning::Max => Some(Reasoning::High),
+        Reasoning::High => Some(Reasoning::Off),
+        Reasoning::Off => None,
+    }
+}
+
+fn reasoning_label(reasoning: crate::harness::profiles::Reasoning) -> &'static str {
+    use crate::harness::profiles::Reasoning;
+    match reasoning {
+        Reasoning::Off => "off",
+        Reasoning::High => "high",
+        Reasoning::Max => "max",
     }
 }
 
@@ -390,7 +433,7 @@ pub fn build_dsh_patch_yaml(
     dsh_patch(
         backend,
         model,
-        thinking,
+        initial_reasoning(backend, thinking, job_type),
         job_type,
         workspace_root,
         output_limit(job_type),
@@ -400,7 +443,7 @@ pub fn build_dsh_patch_yaml(
 fn dsh_patch(
     backend: &BackendConfig,
     model: &str,
-    thinking: bool,
+    effective_reasoning: crate::harness::profiles::Reasoning,
     job_type: Option<&str>,
     workspace_root: &Path,
     max_tokens: u32,
@@ -411,7 +454,6 @@ fn dsh_patch(
         base_url,
         api_key_env,
         use_dsh_credentials,
-        reasoning,
         ..
     } = backend
     else {
@@ -419,15 +461,7 @@ fn dsh_patch(
             "build_dsh_patch_yaml 需要 dsh backend",
         ));
     };
-    let reasoning = if thinking {
-        reasoning.unwrap_or(crate::harness::profiles::Reasoning::High)
-    } else {
-        crate::harness::profiles::Reasoning::Off
-    };
-    let reasoning_text = serde_json::to_value(reasoning)
-        .ok()
-        .and_then(|v| v.as_str().map(str::to_string))
-        .unwrap_or_else(|| "off".into());
+    let reasoning_text = reasoning_label(effective_reasoning);
     let mut entries = Vec::new();
     if *use_dsh_credentials {
         entries.push(json!({"id":"credentials","disabled":false}));
@@ -1077,6 +1111,8 @@ async fn run_dsh_backend(
     let mut max_tokens = draft
         .as_ref()
         .map_or(output_limit(Some(&req.job_type)), |d| d.max_tokens);
+    let mut current_reasoning =
+        initial_reasoning(backend, req.profile.thinking, Some(&req.job_type));
     const MAX_CONTINUATIONS: u32 = 12;
     let mut continuations = 0;
     if let Some(d) = &draft {
@@ -1163,7 +1199,7 @@ async fn run_dsh_backend(
         let yaml = dsh_patch(
             backend,
             &req.profile.model,
-            req.profile.thinking,
+            current_reasoning,
             Some(&req.job_type),
             &root,
             max_tokens,
@@ -1333,9 +1369,48 @@ async fn run_dsh_backend(
             ));
         }
         if limited && !article {
+            if req.job_type == "repair_diagrams" {
+                if current_reasoning == crate::harness::profiles::Reasoning::Max {
+                    current_reasoning = crate::harness::profiles::Reasoning::High;
+                    req.log("warn", "DSH：补图达到输出 token 上限，降低推理强度为 high 后重试");
+                    continue;
+                }
+                return Ok(HarnessResult {
+                    output_text: parser.output_text,
+                    truncated: true,
+                    ..Default::default()
+                });
+            }
+            if let Some(next_reasoning) = step_down_reasoning(current_reasoning) {
+                req.log(
+                    "warn",
+                    &format!(
+                        "DSH：回答达到输出 token 上限，降低推理强度为 {} 后重试",
+                        reasoning_label(next_reasoning)
+                    ),
+                );
+                current_reasoning = next_reasoning;
+                continue;
+            }
             return Err(HarnessError::permanent("DSH：回答达到输出 token 上限"));
         }
         let text = parser.output_text;
+        if limited && text.trim().is_empty() {
+            if let Some(next_reasoning) = step_down_reasoning(current_reasoning) {
+                req.log(
+                    "warn",
+                    &format!(
+                        "DSH：达到输出 token 上限且无新正文输出，降低推理强度为 {} 后重试",
+                        reasoning_label(next_reasoning)
+                    ),
+                );
+                current_reasoning = next_reasoning;
+                continue;
+            }
+            return Err(HarnessError::permanent(
+                "DSH：达到输出 token 上限，续写无进展，未发布",
+            ));
+        }
         let expected = if heading.is_empty() { "---" } else { heading };
         let continuing = draft.as_ref().is_some_and(|d| !d.markdown.is_empty());
         if continuing && text.lines().next() != Some(expected) {
@@ -1361,6 +1436,17 @@ async fn run_dsh_backend(
             });
         }
         if draft.as_ref().is_some_and(|d| d.markdown == output_text) {
+            if let Some(next_reasoning) = step_down_reasoning(current_reasoning) {
+                req.log(
+                    "warn",
+                    &format!(
+                        "DSH：达到输出 token 上限且续写无进展，降低推理强度为 {} 后重试",
+                        reasoning_label(next_reasoning)
+                    ),
+                );
+                current_reasoning = next_reasoning;
+                continue;
+            }
             return Err(HarnessError::permanent(
                 "DSH：达到输出 token 上限，续写无进展，未发布",
             ));
@@ -1471,10 +1557,15 @@ async fn run_http_backend(
         ));
     }
     let data: Value = serde_json::from_str(&raw)?;
-    let content = data
+    let first_choice = data
         .get("choices")
         .and_then(Value::as_array)
-        .and_then(|c| c.first())
+        .and_then(|c| c.first());
+    let truncated = first_choice
+        .and_then(|c| c.get("finish_reason"))
+        .and_then(Value::as_str)
+        == Some("length");
+    let content = first_choice
         .and_then(|c| c.get("message"))
         .and_then(|m| m.get("content"))
         .cloned()
@@ -1502,6 +1593,7 @@ async fn run_http_backend(
         output_text,
         citations,
         usage,
+        truncated,
         ..Default::default()
     })
 }

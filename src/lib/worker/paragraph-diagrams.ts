@@ -95,6 +95,104 @@ export function renderDiagram(input: unknown) {
   if (prepareMermaid(source)) return { line, source };
 }
 
+const MAX_DIAGRAM_BATCH_SIZE = 4;
+
+function isMaxTokensError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error ?? "");
+  return /输出\s*token\s*上限|max[_ -]?tokens/i.test(message);
+}
+
+/** Extract diagram spec JSON objects, tolerating fences, surrounding prose, and truncated arrays. */
+export function extractDiagramSpecs(raw: string): unknown[] {
+  const trimmed = raw.trim();
+  const stripped = trimmed
+    .replace(/^```(?:json)?\s*\n?/i, "")
+    .replace(/\n?```$/i, "")
+    .trim();
+  try {
+    const parsed = JSON.parse(stripped);
+    if (Array.isArray(parsed)) return parsed;
+  } catch {
+    // Fall through to object-level salvage for prose-wrapped or truncated JSON.
+  }
+  const items: unknown[] = [];
+  let inString = false;
+  let escape = false;
+  let depth = 0;
+  let objStart = -1;
+  for (let i = 0; i < stripped.length; i++) {
+    const ch = stripped[i]!;
+    if (inString) {
+      if (escape) {
+        escape = false;
+      } else if (ch === "\\") {
+        escape = true;
+      } else if (ch === "\"") {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === "\"") {
+      inString = true;
+    } else if (ch === "{") {
+      if (depth === 0) objStart = i;
+      depth += 1;
+    } else if (ch === "}") {
+      if (depth > 0) {
+        depth -= 1;
+        if (depth === 0 && objStart >= 0) {
+          try {
+            const parsed = JSON.parse(stripped.slice(objStart, i + 1));
+            if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+              items.push(parsed);
+            }
+          } catch {
+            // Skip malformed object fragment.
+          }
+          objStart = -1;
+        }
+      }
+    }
+  }
+  return items;
+}
+
+function updateRepairCheckpointMarkdown(source: string, markdown: string): string {
+  try {
+    const parsed = JSON.parse(source);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return JSON.stringify({ ...parsed, markdown });
+    }
+  } catch {
+    // Keep original source string when not JSON.
+  }
+  return source;
+}
+
+function applyBatchReplies(
+  replies: unknown[],
+  batchLines: Set<number>,
+  wanted: Set<number>,
+  seen: Set<string>,
+  existingBody: string,
+  lines: string[],
+): number {
+  let inserted = 0;
+  for (const item of replies) {
+    const chart = renderDiagram(item);
+    if (!chart) continue;
+    if (!batchLines.has(chart.line) || !wanted.has(chart.line)) continue;
+    if (chart.line < 1 || chart.line > lines.length) continue;
+    const key = chart.source.split("\n").slice(2).join("\n");
+    if (seen.has(key) || existingBody.includes(key)) continue;
+    wanted.delete(chart.line);
+    seen.add(key);
+    lines[chart.line - 1] = "```mermaid\n" + chart.source + "\n```\n\n" + lines[chart.line - 1];
+    inserted += 1;
+  }
+  return inserted;
+}
+
 export async function illustrateParagraphs(adapter: HarnessAdapter, request: HarnessRequest, markdown: string, previous?: string, source?: string) {
   const boundary = markdown.indexOf("\n---\n");
   if (boundary < 0) throw Object.assign(new Error("缺少正文边界"), { retryable: false });
@@ -113,30 +211,101 @@ export async function illustrateParagraphs(adapter: HarnessAdapter, request: Har
   };
   let gaps = missing();
   if (!gaps.length) return markdown;
-  if (source && request.draftStore?.fingerprint) request.draftStore.queue.saveRepairSource(request.jobId, request.draftStore.owner, request.draftStore.fingerprint, source);
+  let currentSource = source;
+  if (currentSource && request.draftStore?.fingerprint) {
+    request.draftStore.queue.saveRepairSource(request.jobId, request.draftStore.owner, request.draftStore.fingerprint, currentSource);
+  }
   const repairPrompt = readFileSync(new URL("../../../config/prompts/paragraph-diagrams.md", import.meta.url), "utf8");
   const seen = new Set<string>();
   for (let pass = 1; gaps.length && pass <= 2; pass++) {
     request.signal.throwIfAborted();
-    request.onLog("info", `第 ${pass} 轮补图，${gaps.length} 个段落缺少图解`);
-    const result = await adapter.run({
-      ...request, jobType: "repair_diagrams", repos: [], draftStore: undefined,
-      systemPrompt: repairPrompt, userPrompt: JSON.stringify(gaps),
-    });
-    request.signal.throwIfAborted();
-    let replies: unknown;
-    const json = result.outputText.trim().replace(/^```(?:json)?\s*\n([\s\S]*?)\n```$/i, "$1");
-    try { replies = JSON.parse(json); } catch { continue; }
-    if (!Array.isArray(replies)) continue;
     const lines = body.split("\n");
     const wanted = new Set(gaps.map(g => g.line));
-    for (const item of replies) {
-      const chart = renderDiagram(item);
-      if (!chart) continue;
-      const key = chart.source.split("\n").slice(2).join("\n");
-      if (seen.has(key) || body.includes(key) || !wanted.delete(chart.line)) continue;
-      seen.add(key);
-      lines[chart.line - 1] = "```mermaid\n" + chart.source + "\n```\n\n" + lines[chart.line - 1];
+    const pending: Gap[][] = [];
+    for (let i = 0; i < gaps.length; i += MAX_DIAGRAM_BATCH_SIZE) {
+      pending.push(gaps.slice(i, i + MAX_DIAGRAM_BATCH_SIZE));
+    }
+    const initialBatches = pending.length;
+    request.onLog(
+      "info",
+      initialBatches > 1
+        ? `第 ${pass} 轮补图，${gaps.length} 个段落缺少图解（分 ${initialBatches} 批）`
+        : `第 ${pass} 轮补图，${gaps.length} 个段落缺少图解`,
+    );
+    let batchIndex = 0;
+    while (pending.length > 0) {
+      request.signal.throwIfAborted();
+      const batch = pending.shift()!;
+      batchIndex += 1;
+      if (initialBatches > 1) {
+        request.onLog("info", `补图批次 ${batchIndex}（${batch.length} 个段落）`);
+      }
+      const batchLines = new Set(batch.map(g => g.line));
+      const batchReq: HarnessRequest = {
+        ...request,
+        profile: { ...request.profile },
+        jobType: "repair_diagrams",
+        repos: [],
+        draftStore: undefined,
+        systemPrompt: repairPrompt,
+        userPrompt: JSON.stringify(batch),
+      };
+      let outputText = "";
+      let truncated = false;
+      try {
+        const result = await adapter.run(batchReq);
+        outputText = result.outputText;
+        truncated = Boolean(result.truncated);
+      } catch (err) {
+        if (isMaxTokensError(err)) {
+          truncated = true;
+        } else {
+          throw err;
+        }
+      }
+      request.signal.throwIfAborted();
+      const inserted = applyBatchReplies(extractDiagramSpecs(outputText), batchLines, wanted, seen, body, lines);
+      if (inserted > 0 && currentSource && request.draftStore?.fingerprint) {
+        currentSource = updateRepairCheckpointMarkdown(currentSource, header + lines.join("\n"));
+        request.draftStore.queue.saveRepairSource(request.jobId, request.draftStore.owner, request.draftStore.fingerprint, currentSource);
+      }
+      if (truncated) {
+        const remaining = batch.filter(g => wanted.has(g.line));
+        if (remaining.length > 1) {
+          const mid = Math.floor(remaining.length / 2);
+          const left = remaining.slice(0, mid);
+          const right = remaining.slice(mid);
+          request.onLog("warn", `补图批次达到输出上限，拆分为 ${left.length} + ${right.length} 个段落继续（保持高思考）`);
+          pending.unshift(right);
+          pending.unshift(left);
+        } else if (remaining.length === 1 && batchReq.profile.thinking) {
+          request.onLog("warn", "单段补图达到输出上限，改用关闭思考重试该段落");
+          const fallbackReq: HarnessRequest = {
+            ...batchReq,
+            profile: { ...batchReq.profile, thinking: false },
+            userPrompt: JSON.stringify(remaining),
+          };
+          try {
+            const fallbackResult = await adapter.run(fallbackReq);
+            request.signal.throwIfAborted();
+            const fallbackLines = new Set(remaining.map(g => g.line));
+            const fallbackInserted = applyBatchReplies(
+              extractDiagramSpecs(fallbackResult.outputText),
+              fallbackLines,
+              wanted,
+              seen,
+              body,
+              lines,
+            );
+            if (fallbackInserted > 0 && currentSource && request.draftStore?.fingerprint) {
+              currentSource = updateRepairCheckpointMarkdown(currentSource, header + lines.join("\n"));
+              request.draftStore.queue.saveRepairSource(request.jobId, request.draftStore.owner, request.draftStore.fingerprint, currentSource);
+            }
+          } catch (err) {
+            if (!isMaxTokensError(err)) throw err;
+          }
+        }
+      }
     }
     body = lines.join("\n");
     gaps = missing();
