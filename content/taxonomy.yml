@@ -88,3 +88,5 @@ tags:
     label: Alternative
   - id: store-and-forward
     label: Store And Forward
+  - id: ai-agent
+    label: Ai Agent

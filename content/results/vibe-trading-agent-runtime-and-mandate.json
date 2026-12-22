@@ -1,0 +1,11 @@
+{
+  "topicId": "2e9d974a-0e62-4274-b41f-2e9068edc7d3",
+  "topicCreatedAt": "2026-12-22T02:18:11.162Z",
+  "slug": "vibe-trading-agent-runtime-and-mandate",
+  "jobId": "9a4758c6-3fd5-4c60-ab0c-daad4dadcca8",
+  "profileId": "deep-research-default",
+  "createdAt": "2026-12-22T02:18:11.162Z",
+  "startedAt": "2026-12-22T06:28:49.389Z",
+  "finishedAt": "2026-12-22T06:58:55.286Z",
+  "title": "Vibe-Trading 源码导读：可回放 Agent 与受控下单边界"
+}
