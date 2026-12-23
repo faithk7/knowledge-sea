@@ -1,0 +1,11 @@
+{
+  "topicId": "6346c310-3d25-4a36-929d-7a7e3a540c89",
+  "topicCreatedAt": "2026-12-23T11:02:24.046Z",
+  "slug": "omega-durable-agent-runtime",
+  "jobId": "6d9130f5-71fd-4809-b648-5a31cc8be303",
+  "profileId": "deep-research-default",
+  "createdAt": "2026-12-23T11:02:24.046Z",
+  "startedAt": "2026-12-23T13:19:59.678Z",
+  "finishedAt": "2026-12-23T13:24:36.992Z",
+  "title": "Omega 源码导读：把 Agent 执行做成可恢复的持久运行时"
+}
