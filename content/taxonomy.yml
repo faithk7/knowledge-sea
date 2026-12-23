@@ -90,3 +90,7 @@ tags:
     label: Store And Forward
   - id: ai-agent
     label: Ai Agent
+  - id: depth-estimation
+    label: Depth Estimation
+  - id: photo-gallery
+    label: Photo Gallery
