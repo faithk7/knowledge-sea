@@ -132,3 +132,9 @@ tags:
     label: Continuous Batching
   - id: avatar
     label: Avatar
+  - id: flipbook
+    label: Flipbook
+  - id: game-development
+    label: Game Development
+  - id: godot
+    label: Godot

@@ -1,0 +1,11 @@
+{
+  "topicId": "1baf9f46-6f6d-4635-963a-9bbd068a2d69",
+  "topicCreatedAt": "2026-12-23T08:06:16.289Z",
+  "slug": "tsubunova-vfx-runtime-architecture",
+  "jobId": "7d5ab497-345d-4980-8b08-7afbfaa1c2d2",
+  "profileId": "deep-research-default",
+  "createdAt": "2026-12-23T08:06:16.289Z",
+  "startedAt": "2026-12-23T14:07:48.708Z",
+  "finishedAt": "2026-12-23T14:11:57.155Z",
+  "title": "TsubuNova 源码导读：同一份特效如何同时驱动 WebGL、MCP 与三种游戏引擎"
+}
