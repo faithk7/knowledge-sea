@@ -1,0 +1,11 @@
+{
+  "topicId": "6d7e2bf7-e6ad-4619-9b2d-86cfd139709d",
+  "topicCreatedAt": "2026-12-23T11:02:33.374Z",
+  "slug": "mirabase-context-compiler-architecture",
+  "jobId": "e2ad721d-fc5e-4e54-9149-5fb8213ec20d",
+  "profileId": "deep-research-default",
+  "createdAt": "2026-12-23T11:02:33.375Z",
+  "startedAt": "2026-12-23T13:19:34.713Z",
+  "finishedAt": "2026-12-23T13:21:10.190Z",
+  "title": "Mirabase 源码导读：文件、知识与记忆如何编译成可引用上下文"
+}
