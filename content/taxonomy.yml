@@ -122,3 +122,7 @@ tags:
     label: Gltf
   - id: insects
     label: Insects
+  - id: html
+    label: Html
+  - id: shadcn
+    label: Shadcn
