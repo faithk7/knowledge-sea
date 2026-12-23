@@ -130,3 +130,5 @@ tags:
     label: Kv Cache
   - id: continuous-batching
     label: Continuous Batching
+  - id: avatar
+    label: Avatar
