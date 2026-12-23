@@ -94,3 +94,11 @@ tags:
     label: Depth Estimation
   - id: photo-gallery
     label: Photo Gallery
+  - id: ai-security
+    label: Ai Security
+  - id: gguf
+    label: Gguf
+  - id: llm-security
+    label: LLM Security
+  - id: malware-analysis
+    label: Malware Analysis

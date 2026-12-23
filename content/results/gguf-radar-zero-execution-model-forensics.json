@@ -1,0 +1,11 @@
+{
+  "topicId": "caf951fd-a602-4d00-8e19-770cbfd90baf",
+  "topicCreatedAt": "2026-12-23T11:02:37.811Z",
+  "slug": "gguf-radar-zero-execution-model-forensics",
+  "jobId": "3b504d35-f28a-4dd2-9d9e-9c89a89cf967",
+  "profileId": "deep-research-default",
+  "createdAt": "2026-12-23T11:02:37.811Z",
+  "startedAt": "2026-12-23T11:07:37.535Z",
+  "finishedAt": "2026-12-23T11:47:26.671Z",
+  "title": "GGUF Radar 源码导读：把模型文件当作不执行的证据账本"
+}
