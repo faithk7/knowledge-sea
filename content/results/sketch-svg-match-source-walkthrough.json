@@ -1,0 +1,11 @@
+{
+  "topicId": "58dbab25-0b5e-4d4b-850f-7f0e7d7ea618",
+  "topicCreatedAt": "2026-12-23T11:05:25.298Z",
+  "slug": "sketch-svg-match-source-walkthrough",
+  "jobId": "4497d62a-8912-4eb9-a2aa-596585c1dc6f",
+  "profileId": "deep-research-default",
+  "createdAt": "2026-12-23T11:05:25.298Z",
+  "startedAt": "2026-12-23T11:17:26.319Z",
+  "finishedAt": "2026-12-23T12:02:03.950Z",
+  "title": "sketch-svg-match 源码导读：零依赖 SVG 图标匹配引擎的位图、描述子与索引设计"
+}

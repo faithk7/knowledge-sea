@@ -102,3 +102,9 @@ tags:
     label: LLM Security
   - id: malware-analysis
     label: Malware Analysis
+  - id: freehand
+    label: Freehand
+  - id: icon-search
+    label: Icon Search
+  - id: matching
+    label: Matching
