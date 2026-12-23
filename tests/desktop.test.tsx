@@ -832,6 +832,63 @@ describe("WKWebView-safe inline mutations", () => {
     expect(posted).toEqual([{ action: "retry", profileId: "new-profile", prompt: "新提示词" }]);
     expect(container.querySelector("#retry-editor-job-1")).toBeNull();
   });
+
+  it("links completed queue job titles and topic titles to their articles", async () => {
+    vi.stubEnv("NEXT_PUBLIC_LOCAL_SERVICE", "1");
+    const jobs: Job[] = [
+      {
+        ...jobFixture(),
+        id: "done-gen",
+        status: "done",
+        error: null,
+        resultJson: JSON.stringify({ slug: "difftape-guide", title: "DiffTape 源码导读" }),
+      },
+      {
+        ...jobFixture(),
+        id: "failed-gen",
+        status: "failed",
+        payloadJson: JSON.stringify({ title: "失败任务" }),
+        resultJson: null,
+      },
+      {
+        ...jobFixture(),
+        id: "running-rewrite",
+        type: "rewrite_article",
+        status: "running",
+        error: null,
+        payloadJson: JSON.stringify({ slug: "article" }),
+        resultJson: null,
+      },
+    ];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "/api/jobs/") return json({ jobs });
+      if (url === "/api/topics/") {
+        return json({
+          topics: [
+            { id: "t-done", title: "已完成主题", status: "done", resultSlug: "difftape-guide", latestJobId: "done-gen", repos: [], suggestedTopics: [], suggestedTags: [], prompt: "", createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z" },
+            { id: "t-backlog", title: "待研究主题", status: "backlog", resultSlug: null, latestJobId: null, repos: [], suggestedTopics: [], suggestedTags: [], prompt: "", createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z" },
+          ],
+          jobs,
+        });
+      }
+      return json({ ...taxonomy, articles: [meta], profiles: [], jobs, topics: [] });
+    }));
+
+    const queue = await render(<QueueView articleTitles={{ article: "桌面文章" }} />);
+    const cards = Array.from(queue.querySelectorAll(".job-list article"));
+    expect(cards[0]?.querySelector("h3 a")?.getAttribute("href")).toBe("/articles/difftape-guide/");
+    expect(cards[0]?.querySelector("h3 a")?.textContent).toBe("DiffTape 源码导读");
+    expect(cards[1]?.querySelector("h3 a")).toBeNull();
+    expect(cards[2]?.querySelector("h3 a")?.getAttribute("href")).toBe("/articles/article/");
+    expect(cards[2]?.querySelector("h3 a")?.textContent).toBe("改写：桌面文章");
+
+    const explore = await render(<ExplorePage />);
+    const topicCards = Array.from(explore.querySelectorAll(".topic-pool article"));
+    expect(topicCards[0]?.querySelector("h3 a")?.getAttribute("href")).toBe("/articles/difftape-guide/");
+    expect(topicCards[0]?.querySelector("h3 a")?.textContent).toBe("已完成主题");
+    expect(topicCards[1]?.querySelector("h3 a")).toBeNull();
+  });
 });
 
 describe("Ku publish result display", () => {

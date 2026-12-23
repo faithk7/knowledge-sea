@@ -2002,6 +2002,7 @@ html:has(dialog[open], .export-overlay) { overflow: hidden; }
 .queue-tabs span, .count-pill, .rewrite-count-pill { font-variant-numeric: tabular-nums; padding-inline: 5px; border-radius: 99px; background: color-mix(in srgb, currentColor 10%, transparent); font-size: 11px; }
 .job-list .card, .topic-pool .card { padding: 15px 16px; }
 :is(.job-list, .topic-pool) h3 { display: flex; gap: 8px; align-items: flex-start; margin-bottom: 8px; font: 700 15.5px/1.5 var(--font-sans); }
+:is(.job-list, .topic-pool) h3 a { min-width: 0; }
 .status-badge { flex: none; }
 .status-badge:is(.queued,.backlog,.detached) { color: var(--warn-fg); background: var(--warn-bg); }
 .status-badge.cancelled { color: var(--danger-fg); background: var(--danger-bg); }

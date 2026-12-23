@@ -182,7 +182,7 @@ export function ExploreView({ showTopicPool = false, onSubmitted }: {
             const job = jobs.find((j) => j.id === topic.latestJobId);
             const pending = pendingTopicId === topic.id;
             return <article className="card" key={topic.id}>
-              <h3>{topic.title}</h3>
+              <h3>{topic.resultSlug ? <Link href={`/articles/${topic.resultSlug}/`}>{topic.title}</Link> : topic.title}</h3>
               <p className="topic-summary">{topicSummaryText(topic)}</p>
               <div className="meta">
                 <span className={`status-badge ${topic.status}`}>{topic.status === "backlog" ? "待研究" : jobLabels[topic.status]}</span>

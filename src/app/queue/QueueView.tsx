@@ -246,6 +246,7 @@ export function QueueView({ articleTitles }: { articleTitles: Record<string, str
           const resultTitle = typeof result?.title === "string" ? result.title.trim() : "";
           const publishedTitle = (Object.hasOwn(articleTitles, slug) ? articleTitles[slug] : "") || resultTitle;
           const rewriteSlug = payloadSlug;
+          const titleSlug = slug || (job.type === "rewrite_article" && rewriteSlug && Object.hasOwn(articleTitles, rewriteSlug) ? rewriteSlug : "");
           const rewriteTitle = rewriteSlug && Object.hasOwn(articleTitles, rewriteSlug) ? articleTitles[rewriteSlug] : rewriteSlug;
           const kuPublishTitle = publishedTitle || payloadTitle || payloadSlug || "文章";
           const title = job.type === "generate_article"
@@ -267,7 +268,7 @@ export function QueueView({ articleTitles }: { articleTitles: Record<string, str
           const logsId = `job-logs-${job.id}`;
           return (
             <article className="card" key={job.id}>
-              <h3><span className={`status-badge ${job.status}`}>{jobLabels[job.status]}</span>{title}</h3>
+              <h3><span className={`status-badge ${job.status}`}>{jobLabels[job.status]}</span>{titleSlug ? <Link href={`/articles/${titleSlug}/`}>{title}</Link> : title}</h3>
               <div className="meta">
                 <span>{job.profileId}</span><span>优先级 {job.priority}</span><span>尝试 {job.attempts}/{job.maxAttempts}</span>
                 {job.rateLimitRetries > 0 && <span>限流重试 {job.rateLimitRetries} 次</span>}
