@@ -1,0 +1,11 @@
+{
+  "topicId": "9d096736-aca3-41b4-94d5-75628e6f33b3",
+  "topicCreatedAt": "2026-12-23T11:05:23.944Z",
+  "slug": "pascal-editor-scene-document-mcp-architecture",
+  "jobId": "208a9a66-2fe1-43f6-8f9e-146abe2202e3",
+  "profileId": "deep-research-default",
+  "createdAt": "2026-12-23T11:05:23.944Z",
+  "startedAt": "2026-12-23T11:08:01.565Z",
+  "finishedAt": "2026-12-23T11:52:07.807Z",
+  "title": "Pascal Editor 源码导读：场景文档、节点注册表与 MCP 写入边界"
+}
