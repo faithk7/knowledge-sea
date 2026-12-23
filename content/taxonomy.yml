@@ -112,3 +112,5 @@ tags:
     label: Animated Svg
   - id: code-animation
     label: Code Animation
+  - id: formal-verification
+    label: Formal Verification

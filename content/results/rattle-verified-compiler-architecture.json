@@ -1,0 +1,11 @@
+{
+  "topicId": "57047a41-641f-4a96-b9df-23e925045456",
+  "topicCreatedAt": "2026-12-23T11:02:17.352Z",
+  "slug": "rattle-verified-compiler-architecture",
+  "jobId": "9d1ff1e0-36fd-4c21-8966-b70851ffd98d",
+  "profileId": "deep-research-default",
+  "createdAt": "2026-12-23T11:02:17.353Z",
+  "startedAt": "2026-12-23T13:19:38.720Z",
+  "finishedAt": "2026-12-23T13:19:50.159Z",
+  "title": "Rattle 源码导读：把契约从 MIR 带到可执行文件"
+}
