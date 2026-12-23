@@ -545,7 +545,23 @@ export function ExportPublishDrawer({ open, onClose, slug, articleTitle, notes, 
 
   return (
     <dialog ref={dialogRef} className="export-overlay" role="dialog" aria-label={`导出或发布文章：${articleTitle}`}
-      onCancel={onClose} onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}>
+      onCancel={onClose}
+      onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}
+      onKeyDown={(event) => {
+        if (
+          event.key !== "Escape" ||
+          event.defaultPrevented ||
+          event.nativeEvent.isComposing ||
+          event.nativeEvent.keyCode === 229 ||
+          event.metaKey ||
+          event.ctrlKey ||
+          event.altKey ||
+          event.shiftKey
+        ) return;
+        event.preventDefault();
+        event.stopPropagation();
+        onClose();
+      }}>
       <section style={panelStyle}>
         <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: "1rem" }}>
           <div>

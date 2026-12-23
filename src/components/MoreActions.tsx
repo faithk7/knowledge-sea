@@ -22,7 +22,7 @@ export function MoreActions({ label, children, onClose }: { label: string; child
   }, [open, onClose]);
   return (
     <div className="more-actions" ref={root} onKeyDown={(event) => {
-      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (!open || event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
       event.preventDefault();
       event.stopPropagation();
       setOpen(false);

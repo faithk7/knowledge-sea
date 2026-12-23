@@ -13,6 +13,9 @@ import { navigate, refresh } from "../src/desktop/router";
 import { HomePage } from "../src/desktop/pages/HomePage";
 import { ArticleWorkbench } from "../src/components/ArticleWorkbench";
 import { ExportPublishDrawer } from "../src/components/ExportPublishDrawer";
+import { HeaderArticleBackButton } from "../src/components/ArticleBackButton";
+import { MoreActions } from "../src/components/MoreActions";
+import { SearchForm } from "../src/components/SearchForm";
 import { QueueView } from "../src/app/queue/QueueView";
 import { ExplorePage } from "../src/desktop/pages/ExplorePage";
 import type { Job } from "../src/lib/store/types";
@@ -1014,4 +1017,146 @@ it("shows a cancellable provider wait with retry count and local schedule", asyn
   expect(container.textContent).toContain("模型服务限流（429）");
   expect(container.querySelector("time[datetime]")?.getAttribute("datetime")).toBe(job.runAfter);
   expect(container.querySelector(".job-list .actions button")?.textContent).toBe("取消");
+});
+
+describe("Escape key layering", () => {
+  async function pressEscape(target: EventTarget, init: KeyboardEventInit = {}) {
+    const event = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true, ...init });
+    await act(async () => {
+      target.dispatchEvent(event);
+      await settle(2);
+    });
+    return event;
+  }
+
+  it("closes an open MoreActions menu on Escape, and does not swallow Escape when closed", async () => {
+    window.history.replaceState(null, "", "/queue/");
+    const container = await render(
+      <>
+        <HeaderArticleBackButton fallbackHref="/" />
+        <MoreActions label="更多操作">
+          <button type="button" id="menu-item">菜单项</button>
+        </MoreActions>
+      </>,
+    );
+    const trigger = container.querySelector<HTMLButtonElement>(".more-actions > button")!;
+    await click(trigger);
+    const menuItem = container.querySelector<HTMLButtonElement>("#menu-item")!;
+    menuItem.focus();
+
+    await pressEscape(menuItem);
+    expect(container.querySelector(".action-menu")).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+    expect(window.location.pathname).toBe("/queue/");
+
+    trigger.focus();
+    const closedEscape = await pressEscape(trigger);
+    expect(closedEscape.defaultPrevented).toBe(true);
+    expect(window.location.pathname).toBe("/");
+  });
+
+  it("closes QueueView retryEditor on Escape and restores focus to the trigger button", async () => {
+    vi.stubEnv("NEXT_PUBLIC_LOCAL_SERVICE", "1");
+    const job = jobFixture();
+    vi.stubGlobal("fetch", vi.fn(async () => json({ jobs: [job] })));
+    const container = await render(<QueueView articleTitles={{}} />);
+    const trigger = container.querySelector<HTMLButtonElement>(`#job-retry-adjust-${job.id}`)!;
+    await click(trigger);
+    expect(container.querySelector(`#retry-editor-${job.id}`)).not.toBeNull();
+
+    await pressEscape(document, { isComposing: true });
+    await pressEscape(document, { metaKey: true });
+    expect(container.querySelector(`#retry-editor-${job.id}`)).not.toBeNull();
+
+    const dialog = document.createElement("dialog");
+    dialog.setAttribute("open", "");
+    document.body.appendChild(dialog);
+    await pressEscape(document);
+    dialog.remove();
+    expect(container.querySelector(`#retry-editor-${job.id}`)).not.toBeNull();
+
+    await pressEscape(document);
+    expect(container.querySelector(`#retry-editor-${job.id}`)).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it("collapses SearchForm tag drawer on Escape on Home without prematurely swallowing #q Escape", async () => {
+    vi.stubEnv("NEXT_PUBLIC_LOCAL_SERVICE", "1");
+    const container = await render(
+      <SearchForm
+        basePath="/"
+        query={{ q: "", topics: [], tags: [], starred: false, includeNotes: false, page: 1 }}
+        tags={[{ id: "sdk", label: "SDK" }]}
+      />,
+    );
+    const toggle = container.querySelector<HTMLButtonElement>(".tag-toggle")!;
+    const drawer = container.querySelector<HTMLElement>("#tag-drawer")!;
+    const qInput = container.querySelector<HTMLInputElement>("#q")!;
+    await click(toggle);
+    expect(drawer.hidden).toBe(false);
+
+    qInput.value = "agent";
+    qInput.focus();
+    await pressEscape(qInput);
+    expect(qInput.value).toBe("");
+    expect(drawer.hidden).toBe(false);
+
+    toggle.focus();
+    await pressEscape(toggle);
+    expect(drawer.hidden).toBe(true);
+    expect(document.activeElement).toBe(toggle);
+  });
+
+  it("closes QuickCreateDialog on Escape without navigating back, collapsing details first", async () => {
+    vi.stubEnv("NEXT_PUBLIC_LOCAL_SERVICE", "1");
+    window.history.replaceState(null, "", "/queue/");
+    vi.stubGlobal("fetch", vi.fn(async () => json({ ...taxonomy, articles: [], profiles: [], jobs: [], topics: [] })));
+    const container = await render(<SiteHeader fallbackHref="/" />);
+    await click(container.querySelector(".create-trigger"));
+    const dialog = container.querySelector<HTMLDialogElement>("dialog.quick-create")!;
+    expect(dialog.open).toBe(true);
+
+    const details = dialog.querySelector<HTMLDetailsElement>("details")!;
+    details.open = true;
+    const summary = details.querySelector("summary")!;
+    summary.focus();
+    await pressEscape(summary);
+    expect(details.open).toBe(false);
+    expect(dialog.open).toBe(true);
+    expect(window.location.pathname).toBe("/queue/");
+
+    await pressEscape(summary);
+    expect(dialog.open).toBe(false);
+    expect(window.location.pathname).toBe("/queue/");
+  });
+
+  it("closes ExportPublishDrawer on Escape without triggering back navigation", async () => {
+    vi.stubEnv("NEXT_PUBLIC_LOCAL_SERVICE", "1");
+    window.history.replaceState(null, "", "/articles/article/");
+    const onClose = vi.fn();
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/export/wechat-mp/prepare/")) return json({ document: { slug: "article", title: "桌面文章", markdown: "正文", assets: {} }, mermaidBlocks: [] });
+      if (url.endsWith("/publish-targets/")) return json({ targets: [] });
+      if (url === "/api/publish-settings/") return json({ settings: {} });
+      return json({});
+    }));
+    const container = await render(
+      <>
+        <HeaderArticleBackButton fallbackHref="/" />
+        <ExportPublishDrawer open onClose={onClose} slug="article" articleTitle="桌面文章" notes={[]} replies={[]} local />
+      </>,
+    );
+    const dialog = container.querySelector<HTMLDialogElement>("dialog.export-overlay")!;
+    const closeBtn = dialog.querySelector<HTMLButtonElement>("button")!;
+    closeBtn.focus();
+
+    await pressEscape(closeBtn, { metaKey: true });
+    expect(onClose).not.toHaveBeenCalled();
+
+    const event = await pressEscape(closeBtn);
+    expect(event.defaultPrevented).toBe(true);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(window.location.pathname).toBe("/articles/article/");
+  });
 });

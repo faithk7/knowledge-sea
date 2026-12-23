@@ -26,6 +26,22 @@ function noteExcerpt(note: Note): string {
   return (note.body || note.quoteExact || note.id).replace(/\s+/g, " ").trim().slice(0, 40);
 }
 
+function isPlainEscape(
+  event: { key: string; defaultPrevented: boolean; metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean },
+  nativeEvent: { isComposing?: boolean; keyCode?: number } = event as { isComposing?: boolean; keyCode?: number },
+): boolean {
+  return (
+    event.key === "Escape" &&
+    !event.defaultPrevented &&
+    !nativeEvent.isComposing &&
+    nativeEvent.keyCode !== 229 &&
+    !event.metaKey &&
+    !event.ctrlKey &&
+    !event.altKey &&
+    !event.shiftKey
+  );
+}
+
 const mutationTimeoutMessage = "请求超时，请确认本地开发服务已重启并正常运行";
 
 function errorMessage(error: unknown, fallback: string): string {
@@ -411,8 +427,22 @@ export function ArticleWorkbench({ slug, html, articleTitle, starred, redirectTo
   useEffect(() => {
     if (!local || !open) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (!isPlainEscape(event)) return;
+      if (exportOpen) return;
+      if (Array.from(document.querySelectorAll("dialog[open]")).some((dialog) => dialog !== drawerRef.current)) return;
       event.preventDefault();
+      if (confirmDeleteNoteId) {
+        cancelDeleteNote(confirmDeleteNoteId);
+        return;
+      }
+      if (editingNoteId) {
+        finishEdit(editingNoteId, true);
+        return;
+      }
+      if (expandedFollowupId) {
+        closeFollowup(expandedFollowupId);
+        return;
+      }
       const target = event.target;
       if (selection && target instanceof Node && drawerRef.current?.contains(target)) {
         setSelection(null);
@@ -423,7 +453,7 @@ export function ArticleWorkbench({ slug, html, articleTitle, starred, redirectTo
     };
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [local, open, selection]);
+  }, [local, open, exportOpen, confirmDeleteNoteId, editingNoteId, expandedFollowupId, selection, editingBody]);
 
   useEffect(() => {
     const captureSelection = () => {
@@ -478,7 +508,7 @@ export function ArticleWorkbench({ slug, html, articleTitle, starred, redirectTo
       closeBubble(false);
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (!isPlainEscape(event)) return;
       if (event.target instanceof Element && event.target.closest("dialog[open]")) return;
       event.preventDefault();
       event.stopPropagation();
@@ -1301,7 +1331,16 @@ export function ArticleWorkbench({ slug, html, articleTitle, starred, redirectTo
                       <small className="hint anchor-history">原位置：{note.anchorSection ?? "未知章节"}{note.anchorArticleUpdatedAt ? ` · ${note.anchorArticleUpdatedAt.slice(0, 10)}` : ""}</small>
                     )}
                     {editing ? (
-                      <div className="note-editor" aria-busy={editingBusyId === note.id}>
+                      <div
+                        className="note-editor"
+                        aria-busy={editingBusyId === note.id}
+                        onKeyDown={(e) => {
+                          if (!isPlainEscape(e, e.nativeEvent)) return;
+                          e.preventDefault();
+                          e.stopPropagation();
+                          cancelEdit(note);
+                        }}
+                      >
                         <label className="sr-only" htmlFor={`edit-note-${note.id}`}>{editLabel}</label>
                         <textarea
                           id={`edit-note-${note.id}`}
@@ -1312,10 +1351,6 @@ export function ArticleWorkbench({ slug, html, articleTitle, starred, redirectTo
                             if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
                               e.preventDefault();
                               void saveEdit(note);
-                            } else if (e.key === "Escape") {
-                              e.preventDefault();
-                              e.stopPropagation();
-                              cancelEdit(note);
                             }
                           }}
                           rows={5}
@@ -1374,7 +1409,20 @@ export function ArticleWorkbench({ slug, html, articleTitle, starred, redirectTo
                         {note.kind === "question" && <button type="button" className="linklike" aria-label={`升格为主题：${noteExcerpt(note)}`} onClick={() => void promote(note)}>升格为主题</button>}
                         {confirmDeleteNoteId === note.id ? (
                           <>
-                            <button type="button" className="linklike danger" disabled={mutationBusy} aria-busy={noteMutationId === note.id} aria-label={`确认删除笔记：${noteExcerpt(note)}`} onClick={() => void removeNote(note)}>{noteMutationId === note.id ? "删除中…" : "确认删除"}</button>
+                            <button
+                              type="button"
+                              className="linklike danger"
+                              disabled={mutationBusy}
+                              aria-busy={noteMutationId === note.id}
+                              aria-label={`确认删除笔记：${noteExcerpt(note)}`}
+                              onClick={() => void removeNote(note)}
+                              onKeyDown={(event) => {
+                                if (!isPlainEscape(event, event.nativeEvent)) return;
+                                event.preventDefault();
+                                event.stopPropagation();
+                                cancelDeleteNote(note.id);
+                              }}
+                            >{noteMutationId === note.id ? "删除中…" : "确认删除"}</button>
                             <button
                               ref={cancelDeleteRef}
                               type="button"
@@ -1383,7 +1431,7 @@ export function ArticleWorkbench({ slug, html, articleTitle, starred, redirectTo
                               aria-label={`取消删除笔记：${noteExcerpt(note)}`}
                               onClick={() => cancelDeleteNote(note.id)}
                               onKeyDown={(event) => {
-                                if (event.key !== "Escape") return;
+                                if (!isPlainEscape(event, event.nativeEvent)) return;
                                 event.preventDefault();
                                 event.stopPropagation();
                                 cancelDeleteNote(note.id);
@@ -1409,7 +1457,16 @@ export function ArticleWorkbench({ slug, html, articleTitle, starred, redirectTo
                       </MoreActions>
                     </div>
                     {note.kind === "question" && followupOpen && (
-                      <div className="followup" id={`followup-${note.id}`}>
+                      <div
+                        className="followup"
+                        id={`followup-${note.id}`}
+                        onKeyDown={(e) => {
+                          if (!isPlainEscape(e, e.nativeEvent)) return;
+                          e.preventDefault();
+                          e.stopPropagation();
+                          closeFollowup(note.id);
+                        }}
+                      >
                         <label className="sr-only" htmlFor={`followup-input-${note.id}`}>追问或补充约束</label>
                         <textarea
                           id={`followup-input-${note.id}`}
@@ -1422,10 +1479,6 @@ export function ArticleWorkbench({ slug, html, articleTitle, starred, redirectTo
                             if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
                               e.preventDefault();
                               void followUp(note, e.currentTarget);
-                            } else if (e.key === "Escape") {
-                              e.preventDefault();
-                              e.stopPropagation();
-                              closeFollowup(note.id);
                             }
                           }}
                         />

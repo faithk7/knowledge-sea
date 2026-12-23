@@ -116,19 +116,37 @@ export function QueueView({ articleTitles }: { articleTitles: Record<string, str
     document.getElementById(`job-delete-${confirmDelete}`)?.focus();
   }, [confirmDelete]);
 
+  const cancelRetryEditor = useCallback(() => {
+    if (!retryEditor) return;
+    const jobId = retryEditor.jobId;
+    setRetryEditor(null);
+    document.getElementById(`job-retry-adjust-${jobId}`)?.focus();
+  }, [retryEditor]);
+
   useEffect(() => {
-    if (!expanded && !confirmDelete) return;
+    if (!expanded && !confirmDelete && !retryEditor) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (
+        event.key !== "Escape" ||
+        event.defaultPrevented ||
+        event.isComposing ||
+        event.keyCode === 229 ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.altKey ||
+        event.shiftKey
+      ) return;
+      if (document.querySelector("dialog[open]")) return;
       event.preventDefault();
       if (confirmDelete) return cancelDelete();
+      if (retryEditor) return cancelRetryEditor();
       const trigger = document.getElementById(`job-log-toggle-${expanded}`);
       setExpanded(null);
       trigger?.focus();
     };
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [expanded, confirmDelete, cancelDelete]);
+  }, [expanded, confirmDelete, retryEditor, cancelDelete, cancelRetryEditor]);
 
   if (!local) return <div className="empty-state"><h1>队列不可用</h1><p>静态导出版本为只读。请在桌面应用中打开队列。</p><Link href="/">返回阅读</Link></div>;
 
@@ -272,7 +290,7 @@ export function QueueView({ articleTitles }: { articleTitles: Record<string, str
               )}
               <div className="actions">
                 {(job.status === "queued" || job.status === "running") && <button type="button" className="secondary" disabled={jobBusy} aria-busy={pendingKey("cancel")} onClick={() => void action(job, "cancel")}>{pendingKey("cancel") ? "处理中…" : "取消"}</button>}
-                {(job.status === "failed" || job.status === "cancelled") && <><button type="button" disabled={jobBusy} aria-busy={pendingKey("retry")} onClick={() => void action(job, "retry")}>{pendingKey("retry") ? "处理中…" : "重试"}</button><button type="button" className="secondary" disabled={jobBusy} aria-busy={pendingKey("adjusted-retry")} aria-expanded={retryEditor?.jobId === job.id} aria-controls={`retry-editor-${job.id}`} onClick={() => openAdjustedRetry(job)}>{pendingKey("adjusted-retry") ? "处理中…" : "调整后重试"}</button></>}
+                {(job.status === "failed" || job.status === "cancelled") && <><button type="button" disabled={jobBusy} aria-busy={pendingKey("retry")} onClick={() => void action(job, "retry")}>{pendingKey("retry") ? "处理中…" : "重试"}</button><button type="button" className="secondary" id={`job-retry-adjust-${job.id}`} disabled={jobBusy} aria-busy={pendingKey("adjusted-retry")} aria-expanded={retryEditor?.jobId === job.id} aria-controls={`retry-editor-${job.id}`} onClick={() => openAdjustedRetry(job)}>{pendingKey("adjusted-retry") ? "处理中…" : "调整后重试"}</button></>}
                 {kuDocLink && <a href={kuDocLink} target="_blank" rel="noreferrer">查看如流文档 ↗</a>}
                 {slug && <Link href={`/articles/${slug}/`}>{job.type === "publish_baidu_ku" ? "阅读原文" : "阅读成果"}</Link>}
                 {job.status === "queued" && <><button type="button" className="secondary" disabled={jobBusy} aria-busy={pendingKey("up")} onClick={() => void action(job, "up")}>{pendingKey("up") ? "处理中…" : "上调"}</button><button type="button" className="secondary" disabled={jobBusy} aria-busy={pendingKey("down")} onClick={() => void action(job, "down")}>{pendingKey("down") ? "处理中…" : "下调"}</button></>}

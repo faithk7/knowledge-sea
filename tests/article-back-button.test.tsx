@@ -182,11 +182,23 @@ describe("ArticleBackButton", () => {
 });
 
 describe("HeaderArticleBackButton", () => {
+  async function pressEscape(target: EventTarget = window, init: KeyboardEventInit = {}) {
+    const event = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true, ...init });
+    await act(async () => {
+      target.dispatchEvent(event);
+      await flush();
+    });
+    return event;
+  }
+
   it("keeps back available across the app and disables it only at the home origin", async () => {
     router.canGoBack = () => false;
     navState.pathname = "/articles/demo/";
     const onArticle = await render(<HeaderArticleBackButton fallbackHref="/" />);
-    expect(onArticle.querySelector("button.article-back-button.in-header")?.textContent).toContain("返回");
+    const headerBtn = onArticle.querySelector<HTMLButtonElement>("button.article-back-button.in-header")!;
+    expect(headerBtn.textContent).toContain("返回");
+    expect(headerBtn.getAttribute("aria-keyshortcuts")).toBe("Escape");
+    expect(headerBtn.getAttribute("title")).toBe("返回 (Esc)");
     expect(onArticle.querySelector(".header-brand-sep")).not.toBeNull();
 
     navState.pathname = "/";
@@ -202,6 +214,118 @@ describe("HeaderArticleBackButton", () => {
     navState.pathname = "/";
     const homeAgain = await render(<HeaderArticleBackButton fallbackHref="/" />);
     expect(homeAgain.querySelector<HTMLButtonElement>("button.article-back-button")?.disabled).toBe(false);
+  });
+
+  it("navigates back on Escape using history when available or fallbackHref otherwise", async () => {
+    const back = vi.spyOn(window.history, "back").mockImplementation(() => {});
+    router.canGoBack = () => true;
+    navState.pathname = "/articles/demo/";
+    await render(<HeaderArticleBackButton fallbackHref="/search/" />);
+
+    const event1 = await pressEscape();
+    expect(event1.defaultPrevented).toBe(true);
+    expect(back).toHaveBeenCalledTimes(1);
+    expect(router.replace).not.toHaveBeenCalled();
+
+    back.mockClear();
+    router.canGoBack = () => false;
+    navState.pathname = "/articles/demo/";
+    await pressEscape();
+    expect(back).not.toHaveBeenCalled();
+    expect(router.replace).toHaveBeenCalledTimes(1);
+    expect(router.replace).toHaveBeenCalledWith("/search/");
+  });
+
+  it("is a no-op on Escape at clean / when disabled", async () => {
+    const back = vi.spyOn(window.history, "back").mockImplementation(() => {});
+    router.canGoBack = () => false;
+    navState.pathname = "/";
+    window.history.replaceState(null, "", "/");
+    await render(<HeaderArticleBackButton fallbackHref="/" />);
+
+    const event = await pressEscape();
+    expect(event.defaultPrevented).toBe(false);
+    expect(back).not.toHaveBeenCalled();
+    expect(router.replace).not.toHaveBeenCalled();
+  });
+
+  it("blurs focused editable controls on first Escape and navigates back on second Escape", async () => {
+    const back = vi.spyOn(window.history, "back").mockImplementation(() => {});
+    router.canGoBack = () => false;
+    navState.pathname = "/queue/";
+    const container = await render(
+      <>
+        <HeaderArticleBackButton fallbackHref="/" />
+        <input type="text" aria-label="文本" />
+        <textarea aria-label="多行" />
+      </>,
+    );
+
+    const input = container.querySelector<HTMLInputElement>("input")!;
+    input.focus();
+    const first = await pressEscape(input);
+    expect(first.defaultPrevented).toBe(true);
+    expect(document.activeElement).not.toBe(input);
+    expect(router.replace).not.toHaveBeenCalled();
+
+    const textarea = container.querySelector<HTMLTextAreaElement>("textarea")!;
+    textarea.focus();
+    const blurOnDocument = await pressEscape(document);
+    expect(blurOnDocument.defaultPrevented).toBe(true);
+    expect(document.activeElement).not.toBe(textarea);
+    expect(router.replace).not.toHaveBeenCalled();
+    expect(back).not.toHaveBeenCalled();
+
+    const second = await pressEscape(document.body);
+    expect(second.defaultPrevented).toBe(true);
+    expect(router.replace).toHaveBeenCalledTimes(1);
+    expect(router.replace).toHaveBeenCalledWith("/");
+  });
+
+  it("navigates back immediately when focus is on non-editable controls like buttons or checkboxes", async () => {
+    router.canGoBack = () => false;
+    navState.pathname = "/queue/";
+    const container = await render(
+      <>
+        <HeaderArticleBackButton fallbackHref="/" />
+        <button type="button" id="plain-btn">按钮</button>
+        <input type="checkbox" id="plain-check" />
+      </>,
+    );
+
+    const button = container.querySelector<HTMLButtonElement>("#plain-btn")!;
+    button.focus();
+    await pressEscape(button);
+    expect(router.replace).toHaveBeenCalledTimes(1);
+
+    const checkbox = container.querySelector<HTMLInputElement>("#plain-check")!;
+    checkbox.focus();
+    await pressEscape(checkbox);
+    expect(router.replace).toHaveBeenCalledTimes(2);
+  });
+
+  it("ignores IME composition, key repeat, modifier keys, and open dialogs", async () => {
+    const back = vi.spyOn(window.history, "back").mockImplementation(() => {});
+    router.canGoBack = () => false;
+    navState.pathname = "/articles/demo/";
+    await render(<HeaderArticleBackButton fallbackHref="/" />);
+
+    await pressEscape(window, { isComposing: true });
+    await pressEscape(window, { keyCode: 229 });
+    await pressEscape(window, { repeat: true });
+    await pressEscape(window, { metaKey: true });
+    await pressEscape(window, { ctrlKey: true });
+    await pressEscape(window, { altKey: true });
+    await pressEscape(window, { shiftKey: true });
+
+    const dialog = document.createElement("dialog");
+    dialog.setAttribute("open", "");
+    document.body.appendChild(dialog);
+    await pressEscape(window);
+    dialog.remove();
+
+    expect(back).not.toHaveBeenCalled();
+    expect(router.replace).not.toHaveBeenCalled();
   });
 });
 

@@ -970,4 +970,110 @@ describe("inline note editing and rewrite controls", () => {
     expect(payload.body).toBe("可以把这段对比放进架构章节");
     expect(payload.blockId).toBeUndefined();
   });
+
+  it("cancels only the inline editor when Escape is pressed on Save or Cancel buttons", async () => {
+    const { container } = await renderWorkbenchWithNote();
+    const noteCard = container.querySelector("article.note")!;
+    const editButton = noteCard.querySelector<HTMLButtonElement>('button[aria-label^="添加笔记"]')!;
+    await act(async () => {
+      editButton.click();
+      await nextFrame();
+    });
+
+    const saveButton = [...noteCard.querySelectorAll<HTMLButtonElement>(".note-editor button")]
+      .find((button) => button.textContent === "保存")!;
+    saveButton.focus();
+    await act(async () => {
+      saveButton.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true, metaKey: true }));
+      await nextFrame();
+    });
+    expect(noteCard.querySelector(".note-editor")).not.toBeNull();
+
+    await act(async () => {
+      saveButton.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      await nextFrame();
+    });
+    expect(noteCard.querySelector(".note-editor")).toBeNull();
+    expect(container.querySelector("#note-drawer")).not.toBeNull();
+    expect(document.activeElement).toBe(noteCard.querySelector('button[aria-label^="添加笔记"]'));
+  });
+
+  it("cancels only the followup composer when Escape is pressed on Send or Cancel buttons", async () => {
+    const question = noteFixture({ id: "q-esc", kind: "question", status: "answered", body: "问题内容？" });
+    const { container } = await renderWorkbenchWithNotes([question], '<p data-block-id="b">正文</p>');
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>(".drawer-toggle")?.click();
+      await nextFrame();
+    });
+    const card = container.querySelector<HTMLElement>(`article.note[data-note-id="${question.id}"]`)!;
+    const toggle = [...card.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "追问")!;
+    await act(async () => {
+      toggle.click();
+      await nextFrame();
+    });
+
+    const sendButton = [...card.querySelectorAll<HTMLButtonElement>(".followup button")]
+      .find((button) => button.textContent === "发送")!;
+    sendButton.focus();
+    await act(async () => {
+      sendButton.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      await nextFrame();
+    });
+    expect(card.querySelector(".followup")).toBeNull();
+    expect(container.querySelector("#note-drawer")).not.toBeNull();
+    expect(document.activeElement).toBe(toggle);
+  });
+
+  it("cancels only delete confirmation when Escape is pressed on 确认删除 inside MoreActions", async () => {
+    const { container } = await renderWorkbenchWithNote();
+    const noteCard = container.querySelector("article.note")!;
+    await act(async () => {
+      noteCard.querySelector<HTMLButtonElement>(".more-actions > button")!.click();
+      await flush();
+    });
+    await act(async () => {
+      noteCard.querySelector<HTMLButtonElement>('button[aria-label^="删除笔记："]')!.click();
+      await nextFrame();
+    });
+    const confirmButton = noteCard.querySelector<HTMLButtonElement>('button[aria-label^="确认删除笔记："]')!;
+    confirmButton.focus();
+    await act(async () => {
+      confirmButton.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      await nextFrame();
+    });
+    expect(noteCard.querySelector(".action-menu")).not.toBeNull();
+    expect(noteCard.querySelector('button[aria-label^="确认删除笔记："]')).toBeNull();
+    expect(container.querySelector("#note-drawer")).not.toBeNull();
+  });
+
+  it("does not close #note-drawer on Escape when an inner edit or export dialog is active", async () => {
+    const { container } = await renderWorkbenchWithNote();
+    const noteCard = container.querySelector("article.note")!;
+    await act(async () => {
+      noteCard.querySelector<HTMLButtonElement>('button[aria-label^="添加笔记"]')!.click();
+      await nextFrame();
+    });
+
+    const drawer = container.querySelector<HTMLDialogElement>("#note-drawer")!;
+    await act(async () => {
+      drawer.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      await nextFrame();
+    });
+    expect(noteCard.querySelector(".note-editor")).toBeNull();
+    expect(container.querySelector("#note-drawer")).not.toBeNull();
+
+    const exportBtn = container.querySelector<HTMLButtonElement>('button[aria-label="导出或发布本文"]')!;
+    await act(async () => {
+      exportBtn.click();
+      await nextFrame();
+    });
+    const exportDialog = container.querySelector<HTMLDialogElement>("dialog.export-overlay")!;
+    expect(exportDialog.open).toBe(true);
+    await act(async () => {
+      exportDialog.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      await nextFrame();
+    });
+    expect(container.querySelector("dialog.export-overlay")).toBeNull();
+    expect(container.querySelector("#note-drawer")).not.toBeNull();
+  });
 });

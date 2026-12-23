@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { LIMITS, toSearchString, type Query } from "../lib/search";
 
 type Term = { id: string; label: string };
@@ -17,7 +17,29 @@ export function SearchForm({ query, topics = [], tags = [], basePath = "/", onNa
   const home = basePath === "/";
   const local = process.env.NEXT_PUBLIC_LOCAL_SERVICE === "1";
   const input = useRef<HTMLInputElement>(null);
+  const tagToggle = useRef<HTMLButtonElement>(null);
   const [expanded, setExpanded] = useState(current.tags.length > 0);
+  useEffect(() => {
+    if (!home || !expanded) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.key !== "Escape" ||
+        event.defaultPrevented ||
+        event.isComposing ||
+        event.keyCode === 229 ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.altKey ||
+        event.shiftKey
+      ) return;
+      if (document.querySelector("dialog[open]")) return;
+      event.preventDefault();
+      setExpanded(false);
+      tagToggle.current?.focus();
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [home, expanded]);
   const navigate = (changes: Partial<Query>) => {
     const url = basePath + toSearchString({ ...current, q: input.current?.value ?? current.q, ...changes, page: 1 });
     if (onNavigate) onNavigate(url);
@@ -79,7 +101,15 @@ export function SearchForm({ query, topics = [], tags = [], basePath = "/", onNa
             placeholder={local ? "搜索标题、正文、笔记关键词" : "搜索标题、正文关键词"}
             aria-describedby="search-filter-hint"
             onKeyDown={(event) => {
-              if (event.key !== "Escape" || event.nativeEvent.isComposing) return;
+              if (
+                event.key !== "Escape" ||
+                event.nativeEvent.isComposing ||
+                event.nativeEvent.keyCode === 229 ||
+                event.metaKey ||
+                event.ctrlKey ||
+                event.altKey ||
+                event.shiftKey
+              ) return;
               event.preventDefault();
               if (!event.currentTarget.value) event.currentTarget.blur();
               event.currentTarget.value = "";
@@ -93,7 +123,7 @@ export function SearchForm({ query, topics = [], tags = [], basePath = "/", onNa
         </div>
         {home && flags}
         {home && tags.length > 0 && (
-          <button type="button" className="secondary tag-toggle" aria-controls="tag-drawer" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+          <button ref={tagToggle} type="button" className="secondary tag-toggle" aria-controls="tag-drawer" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
             标签筛选 {current.tags.length || ""} {expanded ? "⌃" : "⌄"}
           </button>
         )}

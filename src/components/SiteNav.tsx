@@ -88,7 +88,19 @@ function QuickCreateDialog() {
           if (event.target === event.currentTarget) event.currentTarget.close();
         }}
         onKeyDown={(event) => {
-          if (event.key === "Escape") event.stopPropagation();
+          if (
+            event.key !== "Escape" ||
+            event.defaultPrevented ||
+            event.nativeEvent.isComposing ||
+            event.nativeEvent.keyCode === 229 ||
+            event.metaKey ||
+            event.ctrlKey ||
+            event.altKey ||
+            event.shiftKey
+          ) return;
+          event.preventDefault();
+          event.stopPropagation();
+          dialog.current?.close();
         }}
       >
         <div className="quick-create-content">
