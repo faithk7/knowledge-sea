@@ -1,0 +1,11 @@
+{
+  "topicId": "fd0215fe-988e-42eb-b152-7557da0a0216",
+  "topicCreatedAt": "2026-12-23T11:02:29.033Z",
+  "slug": "seppia-inference-serving-core",
+  "jobId": "e4294aaf-c02d-45ab-a4f2-b82e0ffcaf6d",
+  "profileId": "deep-research-default",
+  "createdAt": "2026-12-23T11:02:29.033Z",
+  "startedAt": "2026-12-23T13:19:36.717Z",
+  "finishedAt": "2026-12-23T13:28:37.042Z",
+  "title": "Seppia 推理服务导读：单进程里的连续批处理、分页 KV 与前缀复用"
+}

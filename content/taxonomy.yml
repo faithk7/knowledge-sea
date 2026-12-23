@@ -126,3 +126,7 @@ tags:
     label: Html
   - id: shadcn
     label: Shadcn
+  - id: kv-cache
+    label: Kv Cache
+  - id: continuous-batching
+    label: Continuous Batching
