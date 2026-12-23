@@ -116,3 +116,9 @@ tags:
     label: Formal Verification
   - id: agent-context
     label: Agent Context
+  - id: birds
+    label: Birds
+  - id: gltf
+    label: Gltf
+  - id: insects
+    label: Insects

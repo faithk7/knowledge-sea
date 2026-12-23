@@ -1,0 +1,11 @@
+{
+  "topicId": "7e9bec2c-1fee-4b92-ba61-f573056565fa",
+  "topicCreatedAt": "2026-12-23T11:05:26.642Z",
+  "slug": "animajs-procedural-animation-runtime",
+  "jobId": "41244e59-7e11-470e-abdd-985fd9bfc1c0",
+  "profileId": "deep-research-default",
+  "createdAt": "2026-12-23T11:05:26.642Z",
+  "startedAt": "2026-12-23T13:19:32.708Z",
+  "finishedAt": "2026-12-23T13:23:12.408Z",
+  "title": "animaJS 源码导读：315 种程序化动物如何从 GLB 走到批量渲染"
+}
