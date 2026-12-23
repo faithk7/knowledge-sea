@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { exportWeChatMp } from "../src/lib/export/wechat-mp";
 import { getProfile } from "../src/lib/harness/profiles";
 import type { HarnessRequest } from "../src/lib/harness/types";
-import { illustrateParagraphs, paragraphGaps, renderDiagram } from "../src/lib/worker/paragraph-diagrams";
+import { illustrateParagraphs, paragraphGaps, renderDiagram, renderDiagramDetailed } from "../src/lib/worker/paragraph-diagrams";
 
 const long = "客户端向调度器提交请求。".repeat(14);
 const chart = "```mermaid\nsequenceDiagram\n  accTitle: 如何提交\n  C->>S: 请求\n```";
@@ -54,13 +54,70 @@ describe("paragraph-level illustration", () => {
     expect(html.indexOf(long)).toBeGreaterThan(html.indexOf("<img"));
   });
 
-  it("rejects malformed diagrams, caps repairs and stops before publication", async () => {
+  it("exempts meta-narrative guideposts while keeping genuine technical step paragraphs", () => {
+    const tsubunovaLine115 = "## 核心组件逐一拆解\n\n下面按三个子系统展开：项目语义与执行、修订与交付、接入。每个组件先说明职责和边界，再用图解释关键关系，随后给出源码证据；设计与实践 只保留能直接迁移的一条实践。";
+    const zulipLine1419 = "## 关键机制与设计取舍\n\n下面四个机制最值得迁移。每个机制先给一张图，再给核心代码和边界说明；源码事实与设计推断分开写。";
+    const readingHintBeforeDiagram = `## 系统全景\n\n读图时先看两条入口——MCP 的 stdio 与浏览器的本机 HTTP——如何汇入同一个语义层，再看共享 WASM 内核。\n\n${chart}`;
+    const techSteps = "## 组件：Layer 与双画布\n\nNode.draw() 先 drawScene() 再 drawHit()，所以属性变化后两块像素通常一起更新。例外是拖拽或 Transformer 变换期间：shouldDrawHit() 跳过命中图，结束后再补。";
+    expect(paragraphGaps(tsubunovaLine115)).toEqual([]);
+    expect(paragraphGaps(zulipLine1419)).toEqual([]);
+    expect(paragraphGaps(readingHintBeforeDiagram)).toEqual([]);
+    expect(paragraphGaps(techSteps)).toHaveLength(1);
+  });
+
+  it("rejects malformed diagrams, sends previousError to pass 2, caps repairs, logs warning and keeps checkpoint", async () => {
     for (const invalid of [{ nodes: ["A", "B", "C"] }, { edges: [[0, 2, "提交"]] }, { nodes: ["A", "B\n```"] }, { nodes: Array.from("123456789") }]) {
       expect(renderDiagram({ ...spec, ...invalid })).toBeUndefined();
     }
-    const run = vi.fn().mockResolvedValueOnce({ outputText: "invalid" }).mockResolvedValue({ outputText: "[]" });
-    await expect(illustrateParagraphs({ id: "fake", run }, request, header + long)).rejects.toMatchObject({ retryable: false });
+    expect(renderDiagramDetailed({ ...spec, nodes: ["A", "B\n```"] })).toMatchObject({ ok: false, reason: expect.stringContaining("label_bad_char") });
+    expect(renderDiagramDetailed({ ...spec, nodes: ["A", "B"], edges: [[0, 2, "提交"]] })).toMatchObject({ ok: false, reason: expect.stringContaining("edge_oob") });
+    expect(renderDiagramDetailed({ ...spec, nodes: ["drawScene() / 层", "output/mcp: B"], edges: [[0, 1, "触发(a, b)：同步"]] }).ok).toBe(true);
+
+    const logs: Array<[string, string]> = [];
+    const fakeQueue = { saveRepairSource: vi.fn(), clearRepairSource: vi.fn() };
+    const req: HarnessRequest = {
+      ...request,
+      onLog: (level, message) => logs.push([level, message]),
+      draftStore: { queue: fakeQueue as never, owner: "w", fingerprint: "fp" },
+    };
+    const run = vi.fn()
+      .mockResolvedValueOnce({ outputText: JSON.stringify([{ ...spec, line: 1, edges: [[0, 9, "提交"]] }]) })
+      .mockResolvedValueOnce({ outputText: "[]" });
+    const result = await illustrateParagraphs({ id: "fake", run }, req, header + long, undefined, JSON.stringify({ markdown: header + long, newTerms: [] }));
     expect(run).toHaveBeenCalledTimes(2);
+    const pass2Input = JSON.parse(run.mock.calls[1]![0].userPrompt) as Array<{ previousError?: string }>;
+    expect(pass2Input[0]?.previousError).toContain("edge_oob");
+    expect(result).toBe(header + long);
+    expect(fakeQueue.clearRepairSource).not.toHaveBeenCalled();
+    expect(logs.some(([level, msg]) => level === "warn" && msg.includes("edge_oob"))).toBe(true);
+    expect(logs.some(([level, msg]) => level === "warn" && msg.includes("已带警告继续发布"))).toBe(true);
+  });
+
+  it("honors explicit skip responses without wasting a second pass", async () => {
+    const logs: Array<[string, string]> = [];
+    const run = vi.fn(async (req: HarnessRequest) => {
+      const [gap] = JSON.parse(req.userPrompt) as Array<{ line: number }>;
+      return { outputText: JSON.stringify([{ line: gap!.line, skip: true, reason: "纯导览说明" }]) };
+    });
+    const source = header + "## 机制：测试\n\n先说明背景再列出要点。";
+    const result = await illustrateParagraphs({ id: "fake", run }, { ...request, onLog: (l, m) => logs.push([l, m]) }, source);
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(result).toBe(source);
+    expect(logs.some(([l, m]) => l === "info" && m.includes("补图显式跳过") && m.includes("纯导览说明"))).toBe(true);
+  });
+
+  it("feeds previousError into pass 2 and recovers on retry", async () => {
+    const run = vi.fn(async (req: HarnessRequest) => {
+      const [gap] = JSON.parse(req.userPrompt) as Array<{ line: number; previousError?: string }>;
+      if (!gap!.previousError) {
+        return { outputText: JSON.stringify([{ ...spec, line: gap!.line, nodes: ["超长节点".repeat(8), "服务端"], edges: [[0, 1, "提交"]] }]) };
+      }
+      expect(gap!.previousError).toContain("label_too_long");
+      return { outputText: JSON.stringify([{ ...spec, line: gap!.line }]) };
+    });
+    const result = await illustrateParagraphs({ id: "fake", run }, request, header + long);
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(result).toContain("accTitle: 请求如何到达调度器");
   });
 
   it("batches large gap lists, salvages partial JSON, bisects at high thinking, and updates checkpoints incrementally", async () => {

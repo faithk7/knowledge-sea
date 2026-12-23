@@ -4,6 +4,7 @@ mod paragraph_diagrams;
 pub mod publish_baidu_ku;
 pub mod rewrite_article;
 pub mod runner;
+mod validation_repair;
 
 use crate::content::load::{load_with_repairs, Content};
 use crate::content::publish::{fatal_content_errors, is_nonfatal_stale_cross_article_link_error};

@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import { describe, expect, it, vi } from "vitest";
 import { Window } from "happy-dom";
-import { prepareMermaid, mermaidTitle } from "../src/lib/content/mermaid";
+import { prepareMermaid, validateMermaid, mermaidTitle } from "../src/lib/content/mermaid";
 import { detectDiagramTheme } from "../src/components/article-diagrams";
 
 
@@ -87,8 +87,91 @@ describe("prepareMermaid", () => {
     expect(prepareMermaid("flowchart TD\nstyle A fill:red")).toBeNull();
     expect(prepareMermaid("flowchart TD\nclassDef x fill:red")).toBeNull();
     expect(prepareMermaid("flowchart TD\nlinkStyle 0 stroke:red")).toBeNull();
-    expect(prepareMermaid("flowchart TD\nA[img: x]")).toBeNull();
+    expect(prepareMermaid('flowchart TD\nA@{ img: "https://example.com/p.png" }')).toBeNull();
+    expect(prepareMermaid('flowchart TD\nA@{ icon: "fa:user" }')).toBeNull();
     expect(prepareMermaid("flowchart TD\nA[url(x)]")).toBeNull();
+    expect(prepareMermaid("mindmap\n  root\n  ::icon(fa fa-book)")).toBeNull();
+    expect(validateMermaid("sequenceDiagram\n%%{init:{}}%%\nA->>B: hi")).toMatchObject({ ok: false, code: "directive" });
+    expect(validateMermaid('flowchart TD\nA@{ img: "https://example.com/p.png" }')).toMatchObject({ ok: false, code: "embedded_attr" });
+    expect(validateMermaid("flowchart TD\nA[url(x)]")).toMatchObject({ ok: false, code: "embedded_url" });
+    expect(validateMermaid("sequenceDiagram\nA->>B: <script>alert(1)</script>")).toMatchObject({ ok: false, code: "unsafe_html" });
+    expect(validateMermaid("flowchart TD\nstyle A fill:red")).toMatchObject({ ok: false, code: "command" });
+    expect(validateMermaid("gantt\n  title x")).toMatchObject({ ok: false, code: "unsupported_header" });
+  });
+
+  it("allows benign sequence participant aliases like Img:/Icon:, cross-line comparisons, mindmap labels, and widened generics", async () => {
+    const mermaid = await mermaidApi();
+    const bloub = `sequenceDiagram
+  accTitle: 纹理加载失败时旧头像如何保留并重试
+  participant App as 应用
+  participant Plush as Plush 播放器
+  participant Res as 纹理资源
+  participant Img as 图片加载
+  participant Core as 核心播放器
+
+  App->>Plush: 切换 character
+  Plush->>Res: get 新纹理
+  Res->>Img: 解码 WebP
+  alt 加载成功
+    Img-->>Res: 图片元素
+    Res-->>Plush: 刷新就绪状态
+    Plush->>Core: hold 过渡时长
+    Plush-->>App: onTextureStatus ready
+  else 加载失败
+    Img-->>Res: 解码失败
+    Res-->>Plush: 错误并刷新
+    Note over Plush,Core: 未就绪时不覆盖当前外观
+    Plush-->>App: onTextureStatus error
+    App->>Plush: 换目标再切回
+    Plush->>Res: 重新 get
+  end`;
+    const bloubPrepared = prepareMermaid(bloub);
+    expect(bloubPrepared).toBeTruthy();
+    await expect(mermaid.parse(bloubPrepared!)).resolves.toMatchObject({ diagramType: "sequence" });
+
+    const iconAlias = "sequenceDiagram\n  accTitle: 图标\n  participant A as 应用\n  participant Icon as 图标库\n  A->>Icon: 加载 icon: home";
+    expect(prepareMermaid(iconAlias)).toBeTruthy();
+    await expect(mermaid.parse(prepareMermaid(iconAlias)!)).resolves.toMatchObject({ diagramType: "sequence" });
+
+    expect(prepareMermaid("flowchart TD\n  A[img: x] --> B")).toBe("flowchart TD\n  A[img: x] --> B");
+
+    const crossLine = "flowchart TD\n  A[\"x<y\"]\n  B[\"y>z\"]\n  A --> B";
+    expect(prepareMermaid(crossLine)).toBe(crossLine);
+    await expect(mermaid.parse(crossLine)).resolves.toMatchObject({ diagramType: "flowchart-v2" });
+
+    const mapLabels = "mindmap\n  root((UI))\n    style guide\n    click handler\n    link checker";
+    expect(prepareMermaid(mapLabels)).toBe(mapLabels);
+    await expect(mermaid.parse(mapLabels)).resolves.toMatchObject({ diagramType: "mindmap" });
+
+    const timelineLabels = "timeline\n  2026 : style guide\n  2027 : click handler";
+    expect(prepareMermaid(timelineLabels)).toBe(timelineLabels);
+    await expect(mermaid.parse(timelineLabels)).resolves.toMatchObject({ diagramType: "timeline" });
+
+    const generics = "sequenceDiagram\n  accTitle: 泛型\n  A->>B: Map<K, V> Array<string> Promise<void> Observable<BaseEvent>";
+    const genericsPrepared = prepareMermaid(generics)!;
+    expect(genericsPrepared).toContain("Map#60;K, V#62;");
+    expect(genericsPrepared).toContain("Array#60;string#62;");
+    expect(genericsPrepared).toContain("Promise#60;void#62;");
+    expect(genericsPrepared).toContain("Observable#60;BaseEvent#62;");
+    await expect(mermaid.parse(genericsPrepared)).resolves.toMatchObject({ diagramType: "sequence" });
+  });
+
+  it("parses rendered paragraph diagrams with safe code punctuation across all 4 kinds", async () => {
+    const { renderDiagramDetailed } = await import("../src/lib/worker/paragraph-diagrams");
+    const mermaid = await mermaidApi();
+    for (const kind of ["sequence", "class", "state", "activity"] as const) {
+      const rendered = renderDiagramDetailed({
+        line: 3,
+        kind,
+        title: "调用链 A + B → C",
+        nodes: ["drawScene() / 层", "output/mcp: B(1+2)"],
+        edges: [[0, 1, "触发(a, b)：同步"]],
+      });
+      expect(rendered.ok, JSON.stringify(rendered)).toBe(true);
+      if (rendered.ok) {
+        await expect(mermaid.parse(rendered.source)).resolves.toBeTruthy();
+      }
+    }
   });
 
   it("parses the authoring examples and keeps mind map titles outside the node tree", async () => {

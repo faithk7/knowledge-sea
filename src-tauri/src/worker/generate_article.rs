@@ -716,7 +716,14 @@ pub async fn execute(
             Some(Some(&ctx.job.id)),
         )
         .map_err(domain_err)?;
-    let taxonomy = ctx.load_for_job()?.taxonomy;
+    let content = ctx.load_for_job()?;
+    let article_slugs: HashSet<String> = content
+        .articles
+        .iter()
+        .map(|a| a.slug.clone())
+        .chain(content.redirects.keys().cloned())
+        .collect();
+    let taxonomy = content.taxonomy;
     let staging = prepare_staging(&ctx.root, &ctx.job.id)?;
     let fingerprint = stable_job_fingerprint(&ctx.profile, &ctx.job, &[]);
     let prompt = format!(
@@ -794,6 +801,23 @@ pub async fn execute(
     if ctx.cancellation.is_cancelled() {
         return Err(HarnessError::cancelled());
     }
+    let updated_checkpoint = super::paragraph_diagrams::update_repair_checkpoint_markdown(&checkpoint, &markdown);
+    let mechanism_diagrams = Some(crate::content::markdown::MechanismDiagrams {
+        require_section: !payload.repos.is_empty(),
+    });
+    let markdown = super::validation_repair::validate_and_repair(
+        ctx.adapter.as_ref(),
+        &request,
+        &staging,
+        &article_slugs,
+        mechanism_diagrams,
+        markdown,
+        &updated_checkpoint,
+    )
+    .await?;
+    if ctx.cancellation.is_cancelled() {
+        return Err(HarnessError::cancelled());
+    }
     fs::write(staging.join("index.md"), markdown)
         .map_err(|e| io_err("写入暂存文章失败", e))?;
     let state = ctx.state.clone();
@@ -807,7 +831,10 @@ pub async fn execute(
         state.sync_search_index(&content.articles)?;
         Ok(published)
     })
-    .map_err(domain_err)?;
+    .map_err(|error| match error {
+        DomainError::BadRequest(message) => HarnessError::permanent(message),
+        other => domain_err(other),
+    })?;
     ctx.state
         .update_topic(
             &payload.topic_id,

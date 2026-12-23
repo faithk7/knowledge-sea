@@ -1037,4 +1037,21 @@ process.stdin.on("end", () => {
     }
   });
 
+  it("marks deterministic publish validation failures non-retryable and reports exact Mermaid reasons", async () => {
+    const dir = staged(
+      "bad-mermaid",
+      "",
+      "```mermaid\nflowchart TD\n  accTitle: 测试\n  A@{ img: \"https://example.com/a.png\" }\n```",
+    );
+    let caught: (Error & { retryable?: boolean }) | undefined;
+    try {
+      await publishStagedArticle(dir, root);
+    } catch (err) {
+      caught = err as Error & { retryable?: boolean };
+    }
+    expect(caught).toBeTruthy();
+    expect(caught?.retryable).toBe(false);
+    expect(caught?.message).toContain("Mermaid 校验失败");
+    expect(caught?.message).toContain("img/icon");
+  });
 });

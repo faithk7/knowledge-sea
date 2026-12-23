@@ -56,12 +56,16 @@ export function loadForJob(log: (level: "info", message: string) => void, root =
   });
 }
 
+function badRequest(message: string): Error {
+  return Object.assign(new Error(message), { retryable: false });
+}
+
 function assertNoSymlinks(dir: string): void {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const path = join(dir, entry.name);
-    if (lstatSync(path).isSymbolicLink()) throw new Error(`暂存产物含符号链接：${path}`);
+    if (lstatSync(path).isSymbolicLink()) throw badRequest(`暂存产物含符号链接：${path}`);
     if (entry.isDirectory()) assertNoSymlinks(path);
-    else if (!entry.isFile()) throw new Error(`暂存产物含非常规文件：${path}`);
+    else if (!entry.isFile()) throw badRequest(`暂存产物含非常规文件：${path}`);
   }
 }
 
@@ -72,7 +76,7 @@ function assertStagingLayout(dir: string): void {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     if (entry.name === "index.md" && entry.isFile()) continue;
     if (entry.name === "assets" && entry.isDirectory()) continue;
-    throw new Error(`暂存产物只允许 index.md 与 assets/：${entry.name}`);
+    throw badRequest(`暂存产物只允许 index.md 与 assets/：${entry.name}`);
   }
   const assetsDir = join(dir, "assets");
   if (!existsSync(assetsDir)) return;
@@ -80,7 +84,7 @@ function assertStagingLayout(dir: string): void {
     for (const entry of readdirSync(current, { withFileTypes: true })) {
       const path = join(current, entry.name);
       if (entry.isDirectory()) walk(path);
-      else if (!entry.isFile() || !IMAGE_FILE.test(entry.name)) throw new Error(`assets/ 只允许图片文件：${path}`);
+      else if (!entry.isFile() || !IMAGE_FILE.test(entry.name)) throw badRequest(`assets/ 只允许图片文件：${path}`);
     }
   };
   walk(assetsDir);
@@ -93,47 +97,47 @@ export async function publishStagedArticle(
   options: { overwriteSlug?: string; revisionId?: string } = {},
 ): Promise<{ slug: string; title: string; assets: Asset[]; backupPath?: string }> {
   const indexFile = join(stagingDir, "index.md");
-  if (!existsSync(indexFile)) throw new Error("暂存目录缺少 index.md");
+  if (!existsSync(indexFile)) throw badRequest("暂存目录缺少 index.md");
   assertNoSymlinks(stagingDir);
   assertStagingLayout(stagingDir);
   const rawFile = readFileSync(indexFile, "utf8").replace(/^﻿/, "");
   const match = FRONT_MATTER.exec(rawFile);
-  if (!match) throw new Error("生成结果缺少 --- 包围的 frontmatter");
+  if (!match) throw badRequest("生成结果缺少 --- 包围的 frontmatter");
   let raw: unknown;
   try {
     raw = parseYaml(match[1]!);
   } catch (error) {
-    throw new Error(`frontmatter YAML 无效：${(error as Error).message}`);
+    throw badRequest(`frontmatter YAML 无效：${(error as Error).message}`);
   }
   const parsed = frontMatterSchema.safeParse(raw);
-  if (!parsed.success) throw new Error(`frontmatter 校验失败：${formatIssues(parsed.error).join("；")}`);
+  if (!parsed.success) throw badRequest(`frontmatter 校验失败：${formatIssues(parsed.error).join("；")}`);
   const fm = parsed.data;
   if (fm.status !== "published" || fm.access !== "free" || !fm.published_at) {
-    throw new Error("生成文章必须是 status: published、access: free 且含 published_at");
+    throw badRequest("生成文章必须是 status: published、access: free 且含 published_at");
   }
 
   const overwrite = options.overwriteSlug !== undefined;
   if (overwrite && fm.slug !== options.overwriteSlug) {
-    throw new Error(`暂存文章 slug「${fm.slug}」与改写目标「${options.overwriteSlug}」不一致`);
+    throw badRequest(`暂存文章 slug「${fm.slug}」与改写目标「${options.overwriteSlug}」不一致`);
   }
 
   const content = await loadContent(root);
   const fatalErrors = fatalContentErrors(content.errors);
-  if (fatalErrors.length > 0) throw new Error(`现有内容库校验失败，拒绝发布：${fatalErrors.join("；")}`);
+  if (fatalErrors.length > 0) throw badRequest(`现有内容库校验失败，拒绝发布：${fatalErrors.join("；")}`);
   const targetExists = content.articles.some((a) => a.slug === fm.slug) || existsSync(join(root, "content", "articles", fm.slug));
   if (overwrite) {
-    if (!targetExists) throw new Error(`改写目标「${fm.slug}」不存在`);
+    if (!targetExists) throw badRequest(`改写目标「${fm.slug}」不存在`);
   } else if (targetExists) {
-    throw new Error(`slug「${fm.slug}」已存在`);
+    throw badRequest(`slug「${fm.slug}」已存在`);
   }
   const topics = new Set(content.taxonomy.topics.map((t) => t.id));
   const tags = new Set(content.taxonomy.tags.map((t) => t.id));
-  for (const topic of fm.topics) if (!topics.has(topic)) throw new Error(`主题「${topic}」不在 taxonomy.yml 中`);
-  for (const tag of fm.tags) if (!tags.has(tag)) throw new Error(`标签「${tag}」不在 taxonomy.yml 中`);
+  for (const topic of fm.topics) if (!topics.has(topic)) throw badRequest(`主题「${topic}」不在 taxonomy.yml 中`);
+  for (const tag of fm.tags) if (!tags.has(tag)) throw badRequest(`标签「${tag}」不在 taxonomy.yml 中`);
 
   const body = match[2] ?? "";
   if (hasFrontmatterLikeBlockAtStart(body)) {
-    throw new Error("正文开头疑似残留 YAML frontmatter，拒绝发布");
+    throw badRequest("正文开头疑似残留 YAML frontmatter，拒绝发布");
   }
 
   const errors: string[] = [];
@@ -146,7 +150,7 @@ export async function publishStagedArticle(
     assets,
     mechanismDiagrams: fm.source?.origin === "generated" ? { requireSection: fm.source.repos.length > 0 } : undefined,
   });
-  if (errors.length > 0) throw new Error(`Markdown 校验失败：${errors.join("；")}`);
+  if (errors.length > 0) throw badRequest(`Markdown 校验失败：${errors.join("；")}`);
 
   const articlesDir = join(root, "content", "articles");
   const tempTarget = join(articlesDir, `.publish-${fm.slug}-${randomUUID()}`);

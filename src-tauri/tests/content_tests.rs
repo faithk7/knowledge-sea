@@ -281,30 +281,47 @@ fn reading_emphasis_preserves_anchors_and_literal_contexts() {
 
 #[test]
 fn prepare_mermaid_accepts_safe_diagrams_and_rejects_active_content() {
-    use knowledge_sea_lib::content::mermaid::{mermaid_title, prepare_mermaid};
-    let sequence = "sequenceDiagram\n  accTitle: 启动与就绪\n  R->>X: install(); ensure(masterId)\n  A->>B: Observable<BaseEvent>";
+    use knowledge_sea_lib::content::mermaid::{mermaid_title, prepare_mermaid, validate_mermaid};
+    let sequence = "sequenceDiagram\n  accTitle: 启动与就绪\n  R->>X: install(); ensure(masterId)\n  A->>B: Observable<BaseEvent> Map<K, V> Array<string> Promise<void>";
     let prepared = prepare_mermaid(sequence).expect("safe sequence diagram");
     assert!(prepared.contains("install()#59; ensure(masterId)"));
     assert!(prepared.contains("Observable#60;BaseEvent#62;"));
+    assert!(prepared.contains("Map#60;K, V#62;"));
+    assert!(prepared.contains("Array#60;string#62;"));
+    assert!(prepared.contains("Promise#60;void#62;"));
     assert_eq!(mermaid_title(sequence).as_deref(), Some("启动与就绪"));
-    let map = "mindmap\n  accTitle: 任务职责\n  root((执行))\n    领取\n    保存";
-    assert_eq!(prepare_mermaid(map).unwrap(), "mindmap\n  root((执行))\n    领取\n    保存");
+    assert_eq!(mermaid_title("sequenceDiagram\n  accTitle : spaced"), None);
+    let map = "mindmap\n  accTitle: 任务职责\n  root((执行))\n    领取\n    保存\n    style guide\n    click handler";
+    assert_eq!(
+        prepare_mermaid(map).unwrap(),
+        "mindmap\n  root((执行))\n    领取\n    保存\n    style guide\n    click handler"
+    );
     assert_eq!(mermaid_title("timeline\n  第一版 : 发布"), None);
-    assert!(prepare_mermaid("timeline\n  初版 : 发布").is_some());
+    assert!(prepare_mermaid("timeline\n  初版 : style guide").is_some());
+
+    let bloub = "sequenceDiagram\n  accTitle: 纹理加载失败时旧头像如何保留并重试\n  participant Res as 纹理资源\n  participant Img as 图片加载\n  Res->>Img: 解码 WebP\n  Img-->>Res: 图片元素";
+    assert!(validate_mermaid(bloub).is_ok());
+    let icon_alias = "sequenceDiagram\n  accTitle: 图标\n  participant A as 应用\n  participant Icon as 图标库\n  A->>Icon: 加载 icon: home";
+    assert!(validate_mermaid(icon_alias).is_ok());
+    assert!(prepare_mermaid("flowchart TD\n  A[img: x] --> B").is_some());
+    assert!(prepare_mermaid("flowchart TD\n  A[\"x<y\"]\n  B[\"y>z\"]\n  A --> B").is_some());
 
     assert_eq!(
         prepare_mermaid("flowchart TD\n  A[one;two] --> B"),
         Some("flowchart TD\n  A[one;two] --> B".to_string())
     );
-    for blocked in [
-        "mindmap\n  root\n  ::icon(fa fa-book)",
-        "sequenceDiagram\n%%{init:{}}%%\nA->>B: hi",
-        "sequenceDiagram\nA->>B: <script>alert(1)</script>",
-        "flowchart TD\nA --> B\nclick A \"https://example.com\"",
-        "flowchart TD\nstyle A fill:red",
-        "flowchart TD\nA[img: x]",
+    for (blocked, expected_code) in [
+        ("mindmap\n  root\n  ::icon(fa fa-book)", "icon_directive"),
+        ("sequenceDiagram\n%%{init:{}}%%\nA->>B: hi", "directive"),
+        ("sequenceDiagram\nA->>B: <script>alert(1)</script>", "unsafe_html"),
+        ("flowchart TD\nA --> B\nclick A \"https://example.com\"", "command"),
+        ("flowchart TD\nstyle A fill:red", "command"),
+        ("flowchart TD\nA@{ img: \"https://example.com/p.png\" }", "embedded_attr"),
+        ("flowchart TD\nA@{ icon: \"fa:user\" }", "embedded_attr"),
+        ("flowchart TD\nA[url(x)]", "embedded_url"),
     ] {
-        assert_eq!(prepare_mermaid(blocked), None, "should reject {blocked:?}");
+        let err = validate_mermaid(blocked).expect_err(&format!("should reject {blocked:?}"));
+        assert_eq!(err.code, expected_code, "wrong code for {blocked:?}: {err}");
     }
 }
 

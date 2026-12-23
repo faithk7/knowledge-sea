@@ -1,5 +1,5 @@
 use crate::content::blocks::{make_block_id, normalize_block_text, prose_parts};
-use crate::content::mermaid::{mermaid_title, prepare_mermaid};
+use crate::content::mermaid::{mermaid_title, prepare_mermaid, validate_mermaid};
 use crate::domain::ArticleHeading;
 use markdown::mdast::{Node, Root};
 use markdown::{to_html_with_options, to_mdast, Options, ParseOptions};
@@ -288,10 +288,11 @@ fn validate_transform(root: &Root, ctx: &mut RenderContext) -> HashMap<String, S
                 ));
             }
             Node::Code(code) if code.lang.as_deref() == Some("mermaid") => {
-                if prepare_mermaid(&code.value).is_none() {
+                if let Err(err) = validate_mermaid(&code.value) {
                     ctx.errors.push(format!(
-                        "{}：Mermaid 只允许简短的 flowchart、sequenceDiagram、stateDiagram-v2、erDiagram、classDiagram、mindmap 或 timeline，以及纯文本标签",
-                        at(ctx, node)
+                        "{}：Mermaid 校验失败：{}",
+                        at(ctx, node),
+                        err.message
                     ));
                 }
             }

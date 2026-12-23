@@ -616,29 +616,109 @@ describe("worker handlers", () => {
     expect(queue.keepResearch(job.id)).toBe(false);
   });
 
-  it("clears a repair checkpoint after permanent two-pass failure so manual retry is not trapped", async () => {
+  it("preserves repair checkpoint after permanent validation failure so manual retry resumes from draft", async () => {
     const config = join(root, "config", "profiles.yml");
     const binary = join(originalRoot, "tests/fixtures/dsh-checkpoint.cjs");
     writeFileSync(config, readFileSync(config, "utf8").replace("binary: dsh", "binary: " + binary));
     const { state, queue } = stores();
     const { job } = queue.enqueueJob({ type: "rewrite_article", profileId: "deep-research-default", payload: { slug: "existing", instruction: "pause-repair", useDeepWiki: false } });
     const adapter = new DeepSeekHarnessAdapter();
+    let researchCalls = 0;
     let repairs = 0;
     vi.spyOn(MockAdapter.prototype, "run").mockImplementation(async req => {
-      if (req.jobType !== "repair_diagrams") return { citations: [], ...await adapter.run(req) };
+      if (req.jobType !== "repair_diagrams") {
+        researchCalls += 1;
+        return { citations: [], ...await adapter.run(req) };
+      }
       repairs += 1;
-      return { citations: [], outputText: "[]" };
+      if (repairs <= 4) return { citations: [], outputText: "[]" };
+      const [{ line }] = JSON.parse(req.userPrompt);
+      return { citations: [], outputText: JSON.stringify([{ line, title: "提交", kind: "activity", nodes: ["校验", "提交"], edges: [[0, 1, "通过"]] }]) };
     });
     const run = () => runJob(queue.claimNext("worker")!, queue, state);
     expect(await run()).toBe(false);
-    expect(repairs).toBe(2);
+    expect(researchCalls).toBe(1);
+    expect(repairs).toBe(4);
     expect(queue.getJob(job.id)?.status).toBe("failed");
+    expect(queue.getJob(job.id)?.error).toContain("Markdown 校验失败");
     const checkpoint = state.db.prepare("SELECT repair_source AS repairSource FROM article_drafts WHERE job_id = ?").get(job.id) as { repairSource: string | null } | undefined;
-    expect(checkpoint?.repairSource).toBeNull();
+    expect(checkpoint?.repairSource).toBeTruthy();
     queue.retryJob(job.id);
     expect(await run()).toBe(true);
-    expect(repairs).toBe(2);
+    expect(researchCalls).toBe(1);
     expect(queue.getJob(job.id)?.status).toBe("done");
+  });
+
+  it("repairs invalid Mermaid blocks before publishing without failing the job", async () => {
+    const { state, queue } = stores();
+    const topic = state.createTopic({ title: "MermaidFix", prompt: "Explain", profileId: "deep-research-default" });
+    queue.enqueueJob({ type: "generate_article", profileId: topic.profileId, payload: { topicId: topic.id, title: "MermaidFix", prompt: "Explain" } });
+    const badMermaid = 'flowchart TD\n  accTitle: 坏图\n  A@{ img: "https://example.com/p.png" } --> B';
+    const fixedMermaid = "flowchart TD\n  accTitle: 修好的图\n  A[客户端] --> B[服务端]";
+    const seenReasons: string[] = [];
+    vi.spyOn(MockAdapter.prototype, "run").mockImplementation(async req => {
+      if (req.jobType === "generate_article") {
+        return { outputText: `## 总览\n\n\`\`\`mermaid\n${badMermaid}\n\`\`\`\n`, citations: [] };
+      }
+      const items = JSON.parse(req.userPrompt) as Array<{ line: number; error: string }>;
+      seenReasons.push(items[0]!.error);
+      return { outputText: JSON.stringify([{ line: items[0]!.line, source: fixedMermaid }]), citations: [] };
+    });
+    expect(await runJob(queue.claimNext("w")!, queue, state)).toBe(true);
+    expect(seenReasons[0]).toContain("img/icon");
+    const article = readFileSync("content/articles/mermaidfix/index.md", "utf8");
+    expect(article).toContain("修好的图");
+    expect(article).not.toContain("@{ img:");
+  });
+
+  it("preserves mindmap accTitle, raw generic text, indentation, sends previousError, and saves checkpoint on zero gaps", async () => {
+    const { state, queue } = stores();
+    const topic = state.createTopic({ title: "MindmapFix", prompt: "Explain", profileId: "deep-research-default" });
+    queue.enqueueJob({ type: "generate_article", profileId: topic.profileId, payload: { topicId: topic.id, title: "MindmapFix", prompt: "Explain" } });
+    let seenPreviousError: string | undefined;
+    vi.spyOn(MockAdapter.prototype, "run").mockImplementation(async req => {
+      if (req.jobType === "generate_article") {
+        return {
+          outputText: "- 概念图\n  ```mermaid\n  mindmap\n    accTitle: 核心职责\n    root((系统))\n    ::icon(fa fa-book)\n  ```\n",
+          citations: [],
+        };
+      }
+      const items = JSON.parse(req.userPrompt) as Array<{ line: number; previousError?: string }>;
+      if (items[0]?.previousError) {
+        seenPreviousError = items[0].previousError;
+        return {
+          outputText: JSON.stringify([{
+            line: items[0].line,
+            source: "mindmap\n  accTitle: 核心职责\n  root((系统))\n    Map<K, V>\n    执行",
+          }]),
+          citations: [],
+        };
+      }
+      return {
+        outputText: JSON.stringify([{
+          line: items[0]!.line,
+          source: "mindmap\n  accTitle: 核心职责\n  root((系统))\n  ::icon(fa fa-bug)",
+        }]),
+        citations: [],
+      };
+    });
+    expect(await runJob(queue.claimNext("w")!, queue, state)).toBe(true);
+    expect(seenPreviousError).toContain("icon");
+    const article = readFileSync("content/articles/mindmapfix/index.md", "utf8");
+    expect(article).toContain("  ```mermaid\n  mindmap\n    accTitle: 核心职责");
+    expect(article).toContain("Map<K, V>");
+    expect(article).not.toContain("#60;");
+
+    const failTopic = state.createTopic({ title: "ZeroGapFail", prompt: "Explain", profileId: "deep-research-default" });
+    const failJob = queue.enqueueJob({ type: "generate_article", profileId: failTopic.profileId, payload: { topicId: failTopic.id, title: "ZeroGapFail", prompt: "Explain" } }).job;
+    vi.spyOn(MockAdapter.prototype, "run").mockResolvedValueOnce({
+      outputText: "## 总览\n\n短正文。\n\n<script>alert(1)</script>\n",
+      citations: [],
+    });
+    expect(await runJob(queue.claimNext("w")!, queue, state)).toBe(false);
+    expect(queue.getJob(failJob.id)?.status).toBe("failed");
+    const cp = state.db.prepare("SELECT repair_source AS repairSource FROM article_drafts WHERE job_id = ?").get(failJob.id) as { repairSource: string | null } | undefined;
+    expect(cp?.repairSource).toContain("短正文。");
   });
 
   it("aborts an over-time job and schedules it for retry instead of blocking forever", async () => {

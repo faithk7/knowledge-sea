@@ -205,6 +205,12 @@ pub async fn execute(
     payload: &RewriteArticlePayload,
 ) -> Result<serde_json::Value, HarnessError> {
     let content = ctx.load_for_job()?;
+    let article_slugs: HashSet<String> = content
+        .articles
+        .iter()
+        .map(|a| a.slug.clone())
+        .chain(content.redirects.keys().cloned())
+        .collect();
     let article = content
         .articles
         .into_iter()
@@ -315,6 +321,26 @@ pub async fn execute(
     if ctx.cancellation.is_cancelled() {
         return Err(HarnessError::cancelled());
     }
+    let updated_checkpoint = super::paragraph_diagrams::update_repair_checkpoint_markdown(&checkpoint, &markdown);
+    let old_origin = article.source.as_ref().and_then(|s| s.origin).unwrap_or(ArticleOrigin::Generated);
+    let mechanism_diagrams = (old_origin == ArticleOrigin::Generated).then_some(
+        crate::content::markdown::MechanismDiagrams {
+            require_section: !source_repos.is_empty(),
+        },
+    );
+    let markdown = super::validation_repair::validate_and_repair(
+        ctx.adapter.as_ref(),
+        &request,
+        &staging,
+        &article_slugs,
+        mechanism_diagrams,
+        markdown,
+        &updated_checkpoint,
+    )
+    .await?;
+    if ctx.cancellation.is_cancelled() {
+        return Err(HarnessError::cancelled());
+    }
     fs::write(staging.join("index.md"), markdown)
         .map_err(|e| io_err("写入暂存文章失败", e))?;
     let state = ctx.state.clone();
@@ -349,7 +375,10 @@ pub async fn execute(
         }
         Ok((published, resolved_count, cleared_count))
     })
-    .map_err(domain_err)?;
+    .map_err(|error| match error {
+        crate::domain::DomainError::BadRequest(message) => HarnessError::permanent(message),
+        other => domain_err(other),
+    })?;
     let (published, resolved_count, cleared_count) = published_and_count;
     if let Some(path) = &published.backup_path {
         ctx.log("info", &format!("改写前版本已备份：{path}"));

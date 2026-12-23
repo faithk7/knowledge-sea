@@ -570,9 +570,16 @@ async fn rewrite_inserts_only_valid_diagrams_and_preserves_original_on_failure()
             assert!(after.contains("accTitle: 如何提交修改"));
             assert!(after.contains("```\n\n先校验版本再提交修改。"));
         } else {
-            assert_eq!(*repairs.lock().unwrap(), 2);
+            assert_eq!(*repairs.lock().unwrap(), 4);
             assert_eq!(after, before);
             assert_eq!(queue.get_job(&job.id).unwrap().unwrap().status, JobStatus::Failed);
+            assert!(queue
+                .get_job(&job.id)
+                .unwrap()
+                .unwrap()
+                .error
+                .unwrap_or_default()
+                .contains("Markdown 校验失败"));
         }
     }
 }
@@ -1728,7 +1735,7 @@ async fn resumes_diagram_repair_without_repeating_completed_research() {
 }
 
 #[tokio::test]
-async fn permanent_repair_failure_clears_checkpoint_and_manual_retry_researches_again() {
+async fn permanent_validation_failure_preserves_checkpoint_and_manual_retry_resumes_draft() {
     let root = setup_workspace();
     let config = root.path().join("config/profiles.yml");
     let binary = concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/fixtures/dsh-checkpoint.cjs");
@@ -1743,23 +1750,204 @@ async fn permanent_repair_failure_clears_checkpoint_and_manual_retry_researches_
         "deep-research-default", None, None, None, None,
     ).unwrap();
     let adapter = Arc::new(RepairAdapter::new(RepairMode::AlwaysEmpty));
-    let run = || run_job(
+    let run = |a: Arc<dyn HarnessRunner>| run_job(
         root.path().into(), queue.claim_next("worker", None).unwrap().unwrap(),
-        queue.clone(), state.clone(), adapter.clone(), "worker", CancellationToken::new(),
+        queue.clone(), state.clone(), a, "worker", CancellationToken::new(),
     );
-    assert!(!run().await);
-    assert_eq!(adapter.counts(), (1, 2));
+    assert!(!run(adapter.clone()).await);
+    assert_eq!(adapter.counts(), (1, 4));
     let failed = queue.get_job(&job.id).unwrap().unwrap();
     assert_eq!(failed.status, JobStatus::Failed);
-    assert!(failed.error.as_deref().unwrap_or("").contains("仍缺少图解"));
+    assert!(failed.error.as_deref().unwrap_or("").contains("Markdown 校验失败"));
     let repair_source: Option<String> = db.lock().unwrap()
         .query_row("SELECT repair_source FROM article_drafts WHERE job_id = ?", [&job.id], |row| row.get(0))
         .unwrap();
-    assert_eq!(repair_source, None);
+    assert!(repair_source.is_some());
     queue.retry_job(&job.id, None, None).unwrap();
-    assert!(run().await, "{:?}", queue.get_job(&job.id));
-    assert_eq!(adapter.counts(), (2, 2));
+    let fix_adapter = Arc::new(RepairAdapter::new(RepairMode::InterruptThenFix));
+    // InterruptThenFix fails call 1 with retryable error, then succeeds after resuming draft (0 extra research calls).
+    assert!(!run(fix_adapter.clone()).await);
+    db.lock().unwrap().execute("UPDATE jobs SET run_after = created_at WHERE id = ?", [&job.id]).unwrap();
+    assert!(run(fix_adapter.clone()).await, "{:?}", queue.get_job(&job.id));
+    assert_eq!(fix_adapter.counts(), (0, 2));
     assert_eq!(queue.get_job(&job.id).unwrap().unwrap().status, JobStatus::Done);
+}
+
+#[tokio::test]
+async fn pre_publish_validation_repairs_invalid_mermaid_and_reports_exact_reason() {
+    let root = setup_workspace();
+    let (_, state, queue) = stores();
+    let topic = state
+        .create_topic("MermaidFix", "Explain", &[], "deep-research-default", None, &[], &[])
+        .unwrap();
+    let (job, _) = queue
+        .enqueue_job(
+            "generate_article",
+            &json!({"topicId": topic.id, "title": "MermaidFix", "prompt": "Explain"}),
+            "deep-research-default",
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+    let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+    let seen_ref = seen.clone();
+    let adapter = FakeAdapter::new(Duration::ZERO, move |req| {
+        if req.job_type == "generate_article" {
+            return HarnessResult {
+                output_text: "```mermaid\nflowchart TD\n  accTitle: 坏图\n  A@{ img: \"https://example.com/p.png\" } --> B\n```\n".into(),
+                ..Default::default()
+            };
+        }
+        let items: Vec<serde_json::Value> = serde_json::from_str(&req.user_prompt).unwrap();
+        seen_ref
+            .lock()
+            .unwrap()
+            .push(items[0]["error"].as_str().unwrap_or("").to_string());
+        HarnessResult {
+            output_text: json!([{
+                "line": items[0]["line"],
+                "source": "flowchart TD\n  accTitle: 修好的图\n  A[客户端] --> B[服务端]"
+            }])
+            .to_string(),
+            ..Default::default()
+        }
+    });
+    let ok = run_job(
+        root.path().into(),
+        queue.claim_next("w", None).unwrap().unwrap(),
+        queue.clone(),
+        state,
+        Arc::new(adapter),
+        "w",
+        CancellationToken::new(),
+    )
+    .await;
+    assert!(ok, "{:?}", queue.get_job(&job.id));
+    assert!(seen.lock().unwrap()[0].contains("img/icon"));
+    let published = std::fs::read_to_string(root.path().join("content/articles/mermaidfix/index.md")).unwrap();
+    assert!(published.contains("修好的图"));
+    assert!(!published.contains("@{ img:"));
+}
+
+#[tokio::test]
+async fn validation_repair_preserves_mindmap_acctitle_entities_previous_error_and_saves_checkpoint_on_zero_gaps() {
+    // 1) Mindmap repair preserves raw accTitle + generic text (doesn't splice render-prepared output),
+    //    preserves fence indentation, and sends previousError into Round 2.
+    {
+        let root = setup_workspace();
+        let (_, state, queue) = stores();
+        let topic = state
+            .create_topic("MindmapFix", "Explain", &[], "deep-research-default", None, &[], &[])
+            .unwrap();
+        let (job, _) = queue
+            .enqueue_job(
+                "generate_article",
+                &json!({"topicId": topic.id, "title": "MindmapFix", "prompt": "Explain"}),
+                "deep-research-default",
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        let prev_seen = Arc::new(Mutex::new(Option::<String>::None));
+        let prev_seen_ref = prev_seen.clone();
+        let adapter = FakeAdapter::new(Duration::ZERO, move |req| {
+            if req.job_type == "generate_article" {
+                return HarnessResult {
+                    output_text: "- 概念图\n  ```mermaid\n  mindmap\n    accTitle: 核心职责\n    root((系统))\n    ::icon(fa fa-book)\n  ```\n".into(),
+                    ..Default::default()
+                };
+            }
+            let items: Vec<serde_json::Value> = serde_json::from_str(&req.user_prompt).unwrap();
+            let line = items[0]["line"].as_u64().unwrap();
+            if let Some(prev) = items[0].get("previousError").and_then(|v| v.as_str()) {
+                *prev_seen_ref.lock().unwrap() = Some(prev.to_string());
+                return HarnessResult {
+                    output_text: json!([{
+                        "line": line,
+                        "source": "mindmap\n  accTitle: 核心职责\n  root((系统))\n    Map<K, V>\n    执行"
+                    }])
+                    .to_string(),
+                    ..Default::default()
+                };
+            }
+            // Round 1 deliberately returns a still-invalid directive to trigger Round 2 previousError.
+            HarnessResult {
+                output_text: json!([{
+                    "line": line,
+                    "source": "mindmap\n  accTitle: 核心职责\n  root((系统))\n  ::icon(fa fa-bug)"
+                }])
+                .to_string(),
+                ..Default::default()
+            }
+        });
+        let ok = run_job(
+            root.path().into(),
+            queue.claim_next("w", None).unwrap().unwrap(),
+            queue.clone(),
+            state,
+            Arc::new(adapter),
+            "w",
+            CancellationToken::new(),
+        )
+        .await;
+        assert!(ok, "{:?}", queue.get_job(&job.id));
+        assert!(prev_seen
+            .lock()
+            .unwrap()
+            .as_deref()
+            .is_some_and(|s| s.contains("icon")));
+        let published = std::fs::read_to_string(root.path().join("content/articles/mindmapfix/index.md")).unwrap();
+        assert!(published.contains("  ```mermaid\n  mindmap\n    accTitle: 核心职责"), "{published}");
+        assert!(published.contains("Map<K, V>"), "{published}");
+        assert!(!published.contains("#60;"), "{published}");
+    }
+
+    // 2) Zero paragraph gaps + unfixable pre-publish validation error still persists repair_source.
+    {
+        let root = setup_workspace();
+        let (db, state, queue) = stores();
+        let topic = state
+            .create_topic("ZeroGapFail", "Explain", &[], "deep-research-default", None, &[], &[])
+            .unwrap();
+        let (job, _) = queue
+            .enqueue_job(
+                "generate_article",
+                &json!({"topicId": topic.id, "title": "ZeroGapFail", "prompt": "Explain"}),
+                "deep-research-default",
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        let adapter = FakeAdapter::new(Duration::ZERO, move |_req| HarnessResult {
+            output_text: "## 总览\n\n短正文。\n\n<script>alert(1)</script>\n".into(),
+            ..Default::default()
+        });
+        assert!(!run_job(
+            root.path().into(),
+            queue.claim_next("w", None).unwrap().unwrap(),
+            queue.clone(),
+            state,
+            Arc::new(adapter),
+            "w",
+            CancellationToken::new(),
+        )
+        .await);
+        let failed = queue.get_job(&job.id).unwrap().unwrap();
+        assert_eq!(failed.status, JobStatus::Failed);
+        assert!(failed.error.as_deref().unwrap_or("").contains("原始 HTML"));
+        let repair_source: Option<String> = db
+            .lock()
+            .unwrap()
+            .query_row("SELECT repair_source FROM article_drafts WHERE job_id = ?", [&job.id], |row| row.get(0))
+            .unwrap();
+        assert!(repair_source.as_deref().is_some_and(|s| s.contains("短正文。")));
+    }
 }
 
 #[tokio::test]

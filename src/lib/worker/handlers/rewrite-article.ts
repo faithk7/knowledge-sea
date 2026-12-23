@@ -10,7 +10,8 @@ import { getHarnessAdapter } from "../../harness/registry";
 import { buildRewriteContext } from "../../rewrite/context";
 import { ArticleStore } from "../../store/articles";
 import { loadForJob, publishStagedArticle, withContentPublishLock } from "../../store/publish";
-import { illustrateParagraphs } from "../paragraph-diagrams";
+import { illustrateParagraphs, updateRepairCheckpointMarkdown } from "../paragraph-diagrams";
+import { validateAndRepairMarkdown } from "../validation-repair";
 import type { HarnessRequest } from "../../harness/types";
 import type { JobHandler } from "../types";
 import type { Note, NoteReply } from "../../store/types";
@@ -95,7 +96,8 @@ export const rewriteArticleHandler: JobHandler<z.infer<typeof payloadSchema>, { 
   payloadSchema,
   async execute(ctx) {
     const payload = ctx.payload;
-    const { articles, taxonomy } = await loadForJob(ctx.log);
+    const { articles, redirects, taxonomy } = await loadForJob(ctx.log);
+    const articleSlugs = new Set([...articles.map((a) => a.slug), ...Object.keys(redirects)]);
     const article = articles.find((a) => a.slug === payload.slug);
     if (!article) throw new Error(`文章不存在：${payload.slug}`);
     const notes = [...new Set(payload.noteIds)]
@@ -147,7 +149,18 @@ export const rewriteArticleHandler: JobHandler<z.infer<typeof payloadSchema>, { 
     const whole = (!payload.instruction && !notes.length) || /^(图解化密集段落)$|(?:全文|整篇|全篇)(?:改写|重写|补图)|(?:改写|重写)(?:全文|整篇|全篇)|(?:whole|entire|full) article/i.test(payload.instruction);
     const previous = whole ? undefined : article.markdown;
     const checkpoint = encodeRepairCheckpoint(normalized.markdown, normalized.newTerms);
-    const markdown = await illustrateParagraphs(adapter, request, normalized.markdown, previous, checkpoint);
+    let markdown = await illustrateParagraphs(adapter, request, normalized.markdown, previous, checkpoint);
+    ctx.signal.throwIfAborted();
+    const oldOrigin = article.source?.origin ?? "generated";
+    markdown = await validateAndRepairMarkdown({
+      adapter,
+      request,
+      stagingDir: staging,
+      articleSlugs,
+      mechanismDiagrams: oldOrigin === "generated" ? { requireSection: sourceRepos.length > 0 } : undefined,
+      markdown,
+      source: updateRepairCheckpointMarkdown(checkpoint, markdown),
+    });
     ctx.signal.throwIfAborted();
     writeFileSync(join(staging, "index.md"), markdown);
     let resolvedCount = 0;

@@ -10,7 +10,8 @@ import { ArticleStore } from "../../store/articles";
 import { loadForJob, publishStagedArticle, taxonomySummary, withContentPublishLock } from "../../store/publish";
 import { splitModelFrontmatter } from "../../content/frontmatter";
 import type { Taxonomy } from "../../content/schema";
-import { illustrateParagraphs } from "../paragraph-diagrams";
+import { illustrateParagraphs, updateRepairCheckpointMarkdown } from "../paragraph-diagrams";
+import { validateAndRepairMarkdown } from "../validation-repair";
 import type { HarnessRequest } from "../../harness/types";
 import type { JobHandler } from "../types";
 
@@ -354,7 +355,8 @@ export const generateArticleHandler: JobHandler<z.infer<typeof payloadSchema>, {
   async execute(ctx) {
     const payload = ctx.payload;
     ctx.state.updateTopic(payload.topicId, { status: "running", latestJobId: ctx.job.id });
-    const { taxonomy } = await loadForJob(ctx.log);
+    const { articles, redirects, taxonomy } = await loadForJob(ctx.log);
+    const articleSlugs = new Set([...articles.map((a) => a.slug), ...Object.keys(redirects)]);
     const adapter = getHarnessAdapter(ctx.profile.adapter);
     const staging = join(process.cwd(), ".data", "staging", ctx.job.id);
     rmSync(staging, { recursive: true, force: true });
@@ -388,7 +390,17 @@ export const generateArticleHandler: JobHandler<z.infer<typeof payloadSchema>, {
       normalized = normalizeGeneratedMarkdownDetailed(result.outputText, payload, ctx.profile.id, taxonomy, result.citations ?? [], githubTopics);
     }
     const checkpoint = encodeRepairCheckpoint(normalized.markdown, normalized.newTerms);
-    const markdown = await illustrateParagraphs(adapter, request, normalized.markdown, undefined, checkpoint);
+    let markdown = await illustrateParagraphs(adapter, request, normalized.markdown, undefined, checkpoint);
+    ctx.signal.throwIfAborted();
+    markdown = await validateAndRepairMarkdown({
+      adapter,
+      request,
+      stagingDir: staging,
+      articleSlugs,
+      mechanismDiagrams: { requireSection: payload.repos.length > 0 },
+      markdown,
+      source: updateRepairCheckpointMarkdown(checkpoint, markdown),
+    });
     ctx.signal.throwIfAborted();
     writeFileSync(join(staging, "index.md"), markdown);
     const published = await withContentPublishLock(async () => {
