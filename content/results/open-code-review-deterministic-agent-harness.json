@@ -1,0 +1,11 @@
+{
+  "topicId": "221897e1-1496-4c9c-aa31-9b0493653066",
+  "topicCreatedAt": "2026-12-23T11:02:05.135Z",
+  "slug": "open-code-review-deterministic-agent-harness",
+  "jobId": "1e6a55f8-8000-42a8-a089-bb622f427e2f",
+  "profileId": "deep-research-default",
+  "createdAt": "2026-12-23T11:02:05.135Z",
+  "startedAt": "2026-12-23T14:07:46.705Z",
+  "finishedAt": "2026-12-23T14:14:31.716Z",
+  "title": "Open Code Review 源码导读：确定性管线如何约束代码评审 Agent"
+}
