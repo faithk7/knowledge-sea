@@ -108,3 +108,7 @@ tags:
     label: Icon Search
   - id: matching
     label: Matching
+  - id: animated-svg
+    label: Animated Svg
+  - id: code-animation
+    label: Code Animation

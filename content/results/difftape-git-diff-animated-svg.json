@@ -1,0 +1,11 @@
+{
+  "topicId": "0fba8b8e-1ca7-4d25-b4e3-0a862050f8c4",
+  "topicCreatedAt": "2026-12-23T11:05:29.365Z",
+  "slug": "difftape-git-diff-animated-svg",
+  "jobId": "1476488f-6e22-42de-9229-f9156c773d1c",
+  "profileId": "deep-research-default",
+  "createdAt": "2026-12-23T11:05:29.365Z",
+  "startedAt": "2026-12-23T11:17:26.322Z",
+  "finishedAt": "2026-12-23T12:20:50.360Z",
+  "title": "DiffTape 源码导读：把一次 git diff 编译成可回读的 SVG 动画"
+}
