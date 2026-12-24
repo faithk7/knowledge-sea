@@ -1,0 +1,11 @@
+{
+  "topicId": "a5304036-db69-47a9-90d1-ae8f064c2c18",
+  "topicCreatedAt": "2026-12-24T11:03:41.814Z",
+  "slug": "memkernel-fixed-byte-agent-memory-kernel",
+  "jobId": "8b5d2f24-bcea-4ed2-836f-9703a9c946db",
+  "profileId": "deep-research-default",
+  "createdAt": "2026-12-24T11:03:41.814Z",
+  "startedAt": "2026-12-24T11:03:46.542Z",
+  "finishedAt": "2026-12-24T11:36:12.674Z",
+  "title": "MemKernel 源码导读：把 Agent 记忆做成固定字节内核"
+}
