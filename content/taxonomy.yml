@@ -166,3 +166,7 @@ tags:
     label: Html5
   - id: anthropic-api
     label: Anthropic API
+  - id: disaggregation
+    label: Disaggregation
+  - id: inference
+    label: Inference
