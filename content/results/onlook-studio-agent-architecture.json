@@ -1,0 +1,11 @@
+{
+  "topicId": "525c5b96-c730-4a95-befd-0f9940d3581d",
+  "topicCreatedAt": "2026-12-24T01:54:09.004Z",
+  "slug": "onlook-studio-agent-architecture",
+  "jobId": "8e6f89dd-ab47-409f-9a9c-d1521c563008",
+  "profileId": "deep-research-default",
+  "createdAt": "2026-12-24T01:54:09.004Z",
+  "startedAt": "2026-12-24T01:55:09.342Z",
+  "finishedAt": "2026-12-24T03:06:11.723Z",
+  "title": "Onlook 2.0 源码导读：本地设计 Agent 的 Worktree、事件流与 Frame 边界"
+}
