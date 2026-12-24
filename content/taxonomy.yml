@@ -212,3 +212,9 @@ tags:
     label: Agentic Testing
   - id: ai-testing
     label: Ai Testing
+  - id: antislop
+    label: Antislop
+  - id: design
+    label: Design
+  - id: oxlint
+    label: Oxlint

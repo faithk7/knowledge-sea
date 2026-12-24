@@ -1,0 +1,11 @@
+{
+  "topicId": "042e5d4a-53fa-4091-b1d0-064542c4a4a8",
+  "topicCreatedAt": "2026-12-24T11:04:27.437Z",
+  "slug": "systomic-design-system-lint-engine",
+  "jobId": "993c2280-6b94-4bfc-af50-94f8fbea2ced",
+  "profileId": "deep-research-default",
+  "createdAt": "2026-12-24T11:04:27.437Z",
+  "startedAt": "2026-12-24T11:06:10.341Z",
+  "finishedAt": "2026-12-24T12:00:40.969Z",
+  "title": "Systomic 源码导读：把设计系统契约编译成 Lint 规则"
+}
