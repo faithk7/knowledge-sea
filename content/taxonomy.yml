@@ -206,3 +206,5 @@ tags:
     label: Distributed Inference
   - id: llm-inference
     label: LLM Inference
+  - id: entity-extraction
+    label: Entity Extraction
