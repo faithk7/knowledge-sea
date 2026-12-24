@@ -200,3 +200,9 @@ tags:
     label: Webgpu
   - id: meshlets
     label: Meshlets
+  - id: deepseek
+    label: Deepseek
+  - id: distributed-inference
+    label: Distributed Inference
+  - id: llm-inference
+    label: LLM Inference
