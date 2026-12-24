@@ -152,3 +152,7 @@ tags:
     label: Apache Spark
   - id: css
     label: Css
+  - id: i18n
+    label: I18n
+  - id: container-queries
+    label: Container Queries
