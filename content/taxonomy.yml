@@ -230,3 +230,5 @@ tags:
     label: Threejs
   - id: threejs-tsl
     label: Threejs Tsl
+  - id: authentication
+    label: Authentication

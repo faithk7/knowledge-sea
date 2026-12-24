@@ -1,0 +1,11 @@
+{
+  "topicId": "6d293422-6a8f-4c7d-8ee6-a1867e3dd1f5",
+  "topicCreatedAt": "2026-12-24T11:04:32.940Z",
+  "slug": "better-auth-architecture-session-oauth",
+  "jobId": "0afd535c-4a05-4057-8b32-9bcf51c79170",
+  "profileId": "deep-research-default",
+  "createdAt": "2026-12-24T11:04:32.940Z",
+  "startedAt": "2026-12-24T11:06:10.344Z",
+  "finishedAt": "2026-12-24T12:27:59.994Z",
+  "title": "Better Auth 源码导读：请求隔离、会话权威源与事务化认证"
+}
