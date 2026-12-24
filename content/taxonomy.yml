@@ -208,3 +208,7 @@ tags:
     label: LLM Inference
   - id: entity-extraction
     label: Entity Extraction
+  - id: agentic-testing
+    label: Agentic Testing
+  - id: ai-testing
+    label: Ai Testing

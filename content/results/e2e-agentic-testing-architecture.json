@@ -1,0 +1,11 @@
+{
+  "topicId": "50a50991-3de3-455d-b057-7d533186030a",
+  "topicCreatedAt": "2026-12-24T11:04:08.854Z",
+  "slug": "e2e-agentic-testing-architecture",
+  "jobId": "5a287d2e-d0b9-441b-bee0-0fdf57b7f1ad",
+  "profileId": "deep-research-default",
+  "createdAt": "2026-12-24T11:04:08.855Z",
+  "startedAt": "2026-12-24T11:06:08.332Z",
+  "finishedAt": "2026-12-24T11:53:41.896Z",
+  "title": "e2e 源码导读：能力契约、隔离 Worker 与可回放 Agent 运行时"
+}
