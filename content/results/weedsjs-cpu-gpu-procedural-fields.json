@@ -1,0 +1,11 @@
+{
+  "topicId": "c116dde8-307b-4ea2-ac22-29aa6285a769",
+  "topicCreatedAt": "2026-12-24T11:04:52.110Z",
+  "slug": "weedsjs-cpu-gpu-procedural-fields",
+  "jobId": "e22a6dd0-0765-4781-920f-efa9fc22b951",
+  "profileId": "deep-research-default",
+  "createdAt": "2026-12-24T11:04:52.110Z",
+  "startedAt": "2026-12-24T11:06:10.353Z",
+  "finishedAt": "2026-12-24T12:24:05.258Z",
+  "title": "WeedsJS 源码导读：CPU 种植、GPU 长草与流式植被架构"
+}

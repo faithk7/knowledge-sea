@@ -224,3 +224,9 @@ tags:
     label: Claude Code
   - id: claude-code-plugin
     label: Claude Code Plugin
+  - id: grass
+    label: Grass
+  - id: threejs
+    label: Threejs
+  - id: threejs-tsl
+    label: Threejs Tsl
