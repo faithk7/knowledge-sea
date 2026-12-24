@@ -1,0 +1,11 @@
+{
+  "topicId": "df7d837c-f4a3-4a73-b219-cf3f5dddc876",
+  "topicCreatedAt": "2026-12-24T01:54:10.092Z",
+  "slug": "chartjs-canvas-render-pipeline",
+  "jobId": "92a4f9ef-f6d0-41d7-bf02-770142811d10",
+  "profileId": "deep-research-default",
+  "createdAt": "2026-12-24T01:54:10.092Z",
+  "startedAt": "2026-12-24T01:55:09.344Z",
+  "finishedAt": "2026-12-24T03:22:47.028Z",
+  "title": "Chart.js 源码导读：Canvas 图表库的布局、缩放与插件流水线"
+}

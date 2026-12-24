@@ -156,3 +156,11 @@ tags:
     label: I18n
   - id: container-queries
     label: Container Queries
+  - id: canvas
+    label: Canvas
+  - id: chart
+    label: Chart
+  - id: graph
+    label: Graph
+  - id: html5
+    label: Html5
