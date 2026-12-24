@@ -1,0 +1,11 @@
+{
+  "topicId": "eb632406-7ccd-40a3-99b4-6f923eeaa3e3",
+  "topicCreatedAt": "2026-12-24T08:02:48.432Z",
+  "slug": "llm-d-inference-router-architecture",
+  "jobId": "3c73a3d8-fb10-4a04-9249-121dbd2e6043",
+  "profileId": "deep-research-default",
+  "createdAt": "2026-12-24T08:02:48.433Z",
+  "startedAt": "2026-12-24T08:02:48.436Z",
+  "finishedAt": "2026-12-24T08:49:38.225Z",
+  "title": "llm-d 源码导读：Kubernetes 上的推理路由、流控与 KV 缓存调度"
+}
