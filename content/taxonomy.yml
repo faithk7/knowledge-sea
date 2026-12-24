@@ -140,3 +140,5 @@ tags:
     label: Godot
   - id: amd
     label: Amd
+  - id: animation-js
+    label: Animation Js
