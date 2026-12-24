@@ -172,3 +172,7 @@ tags:
     label: Inference
   - id: voice-agents
     label: Voice Agents
+  - id: blackwell
+    label: Blackwell
+  - id: cuda
+    label: Cuda
