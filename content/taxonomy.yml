@@ -138,3 +138,5 @@ tags:
     label: Game Development
   - id: godot
     label: Godot
+  - id: amd
+    label: Amd
