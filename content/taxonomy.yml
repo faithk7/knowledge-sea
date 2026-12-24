@@ -182,3 +182,9 @@ tags:
     label: Audio
   - id: frontend
     label: Frontend
+  - id: cc0
+    label: Cc0
+  - id: gamedev
+    label: Gamedev
+  - id: javascript
+    label: Javascript
