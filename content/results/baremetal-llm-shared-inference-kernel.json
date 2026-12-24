@@ -1,0 +1,11 @@
+{
+  "topicId": "e75720d0-4bf7-43ac-8dd8-9802b9b4da28",
+  "topicCreatedAt": "2026-12-24T11:03:20.766Z",
+  "slug": "baremetal-llm-shared-inference-kernel",
+  "jobId": "d03a6484-8ce5-491f-8ae9-05662112fed6",
+  "profileId": "deep-research-default",
+  "createdAt": "2026-12-24T11:03:20.767Z",
+  "startedAt": "2026-12-24T11:03:31.049Z",
+  "finishedAt": "2026-12-24T11:38:22.013Z",
+  "title": "baremetal.llm：无操作系统手机上的 LLM 运行时边界"
+}
