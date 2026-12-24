@@ -1,0 +1,11 @@
+{
+  "topicId": "384ce373-60a4-4a92-8d6d-dc48d0dde460",
+  "topicCreatedAt": "2026-12-24T08:02:52.787Z",
+  "slug": "deepinfer-architecture",
+  "jobId": "05b8c7d6-82cd-46ac-ae7b-b4067f73738b",
+  "profileId": "deep-research-default",
+  "createdAt": "2026-12-24T08:02:52.787Z",
+  "startedAt": "2026-12-24T08:02:55.343Z",
+  "finishedAt": "2026-12-24T09:22:48.483Z",
+  "title": "DeepInfer 源码导读：把调度、缓存与投机解码接成一条离线推理流水线"
+}

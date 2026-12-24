@@ -188,3 +188,5 @@ tags:
     label: Gamedev
   - id: javascript
     label: Javascript
+  - id: speculative-decoding
+    label: Speculative Decoding
