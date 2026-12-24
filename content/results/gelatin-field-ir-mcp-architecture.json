@@ -1,0 +1,11 @@
+{
+  "topicId": "3ff1ee1c-d619-4f15-9ecd-5d2ee4b387ee",
+  "topicCreatedAt": "2026-12-24T08:05:24.120Z",
+  "slug": "gelatin-field-ir-mcp-architecture",
+  "jobId": "2ba2e9b7-24ab-474f-a834-371d3cc0c3aa",
+  "profileId": "deep-research-default",
+  "createdAt": "2026-12-24T08:05:24.120Z",
+  "startedAt": "2026-12-24T09:15:29.912Z",
+  "finishedAt": "2026-12-24T09:49:31.094Z",
+  "title": "Gelatin 架构导读：一份场图、三端执行与可回滚的场景事务"
+}
