@@ -1,0 +1,11 @@
+{
+  "topicId": "891ec588-ec6e-4f59-b97b-9c42fa4f14fb",
+  "topicCreatedAt": "2026-12-24T11:03:14.592Z",
+  "slug": "neuralsplice-inference-compositor-architecture",
+  "jobId": "0b206c47-b398-4729-b96c-eb711ba732d9",
+  "profileId": "deep-research-default",
+  "createdAt": "2026-12-24T11:03:14.592Z",
+  "startedAt": "2026-12-24T11:03:14.596Z",
+  "finishedAt": "2026-12-24T11:37:32.573Z",
+  "title": "NeuralSplice 源码导读：把多引擎推理拼成可验证的执行链"
+}
