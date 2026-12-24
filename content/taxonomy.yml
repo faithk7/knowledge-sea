@@ -170,3 +170,5 @@ tags:
     label: Disaggregation
   - id: inference
     label: Inference
+  - id: voice-agents
+    label: Voice Agents
