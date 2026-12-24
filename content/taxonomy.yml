@@ -190,3 +190,11 @@ tags:
     label: Javascript
   - id: speculative-decoding
     label: Speculative Decoding
+  - id: gaussian-splatting
+    label: Gaussian Splatting
+  - id: procedural-generation
+    label: Procedural Generation
+  - id: terrain-rendering
+    label: Terrain Rendering
+  - id: webgpu
+    label: Webgpu

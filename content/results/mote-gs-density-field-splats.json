@@ -1,0 +1,11 @@
+{
+  "topicId": "01542bfa-ec4d-4158-bf8b-6c605d35e92b",
+  "topicCreatedAt": "2026-12-24T08:05:20.279Z",
+  "slug": "mote-gs-density-field-splats",
+  "jobId": "f96f1fc6-c2cb-409a-a491-d793b2429496",
+  "profileId": "deep-research-default",
+  "createdAt": "2026-12-24T08:05:20.279Z",
+  "startedAt": "2026-12-24T08:59:35.029Z",
+  "finishedAt": "2026-12-24T09:42:05.800Z",
+  "title": "mote.gs：从密度场现场生成高斯泼溅的 WebGPU 地形引擎"
+}
