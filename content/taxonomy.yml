@@ -142,3 +142,11 @@ tags:
     label: Amd
   - id: animation-js
     label: Animation Js
+  - id: agentops
+    label: Agentops
+  - id: agents
+    label: Agents
+  - id: ai-governance
+    label: Ai Governance
+  - id: apache-spark
+    label: Apache Spark

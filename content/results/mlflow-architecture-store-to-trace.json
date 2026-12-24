@@ -1,0 +1,11 @@
+{
+  "topicId": "e7c6fdba-7335-43e5-ab09-506e57b85d3e",
+  "topicCreatedAt": "2026-12-24T01:51:52.879Z",
+  "slug": "mlflow-architecture-store-to-trace",
+  "jobId": "d7c8967b-abb6-4024-8f4a-32581f9c880c",
+  "profileId": "deep-research-default",
+  "createdAt": "2026-12-24T01:51:52.879Z",
+  "startedAt": "2026-12-24T01:51:52.885Z",
+  "finishedAt": "2026-12-24T02:46:35.065Z",
+  "title": "MLflow 架构深读：从 URI 装配到 Trace 延迟导出"
+}
