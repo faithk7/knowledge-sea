@@ -176,3 +176,9 @@ tags:
     label: Blackwell
   - id: cuda
     label: Cuda
+  - id: asmr
+    label: Asmr
+  - id: audio
+    label: Audio
+  - id: frontend
+    label: Frontend

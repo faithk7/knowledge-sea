@@ -1,0 +1,11 @@
+{
+  "topicId": "bab85476-f4ba-4f77-a446-24ce59971887",
+  "topicCreatedAt": "2026-12-24T08:05:08.286Z",
+  "slug": "pipiu-web-audio-ui-sound-runtime",
+  "jobId": "0ed1ea20-74aa-48fc-a59f-2298c5d4e431",
+  "profileId": "deep-research-default",
+  "createdAt": "2026-12-24T08:05:08.286Z",
+  "startedAt": "2026-12-24T08:49:43.098Z",
+  "finishedAt": "2026-12-24T09:15:25.727Z",
+  "title": "Pipiu：把 UI 音效做成可验证的 Web Audio 运行时"
+}
