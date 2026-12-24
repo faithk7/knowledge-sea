@@ -1,0 +1,11 @@
+{
+  "topicId": "1c8bd84d-74d0-4f7a-8c6a-88b1aaa9b572",
+  "topicCreatedAt": "2026-12-24T11:04:45.368Z",
+  "slug": "pixijs-v8-renderer-architecture",
+  "jobId": "158fbdda-dc68-49d8-821b-b2d463712e54",
+  "profileId": "deep-research-default",
+  "createdAt": "2026-12-24T11:04:45.368Z",
+  "startedAt": "2026-12-24T11:06:10.349Z",
+  "finishedAt": "2026-12-24T12:27:30.795Z",
+  "title": "PixiJS v8 渲染架构导读：从场景树到批处理指令集"
+}
