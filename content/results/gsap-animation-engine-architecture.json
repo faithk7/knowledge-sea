@@ -1,0 +1,11 @@
+{
+  "topicId": "429eae55-bbe3-4be6-868b-454514989dfe",
+  "topicCreatedAt": "2026-12-24T01:54:06.690Z",
+  "slug": "gsap-animation-engine-architecture",
+  "jobId": "f6ef8973-475b-4081-8dd1-785dfe2360bf",
+  "profileId": "deep-research-default",
+  "createdAt": "2026-12-24T01:54:06.690Z",
+  "startedAt": "2026-12-24T01:55:07.335Z",
+  "finishedAt": "2026-12-24T02:46:52.243Z",
+  "title": "GSAP 源码导读：单时钟、时间轴与插件管线"
+}
