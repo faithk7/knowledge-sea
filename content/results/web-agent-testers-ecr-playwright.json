@@ -1,0 +1,11 @@
+{
+  "topicId": "b8d2cc18-72f5-467a-8778-b3abde58ef44",
+  "topicCreatedAt": "2026-12-24T11:04:20.730Z",
+  "slug": "web-agent-testers-ecr-playwright",
+  "jobId": "d52e5c74-187f-4358-b8dd-fc386c583221",
+  "profileId": "deep-research-default",
+  "createdAt": "2026-12-24T11:04:20.730Z",
+  "startedAt": "2026-12-24T11:06:10.339Z",
+  "finishedAt": "2026-12-24T12:07:28.456Z",
+  "title": "web-agent-testers：把 AI 探索编译成无模型回放的 Playwright 测试"
+}

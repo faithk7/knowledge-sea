@@ -218,3 +218,9 @@ tags:
     label: Design
   - id: oxlint
     label: Oxlint
+  - id: accessibility
+    label: Accessibility
+  - id: claude-code
+    label: Claude Code
+  - id: claude-code-plugin
+    label: Claude Code Plugin
