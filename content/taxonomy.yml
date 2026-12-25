@@ -240,3 +240,5 @@ tags:
     label: Vue
   - id: webgl2
     label: Webgl2
+  - id: deterministic-simulation
+    label: Deterministic Simulation

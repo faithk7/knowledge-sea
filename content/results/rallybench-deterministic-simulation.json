@@ -1,0 +1,11 @@
+{
+  "topicId": "76fe1ea2-3313-409f-9435-8e013c3c777d",
+  "topicCreatedAt": "2026-12-25T08:03:47.138Z",
+  "slug": "rallybench-deterministic-simulation",
+  "jobId": "6c907c98-10b5-4c38-8805-01f6f205592b",
+  "profileId": "deep-research-default",
+  "createdAt": "2026-12-25T08:03:47.138Z",
+  "startedAt": "2026-12-25T08:21:30.723Z",
+  "finishedAt": "2026-12-25T09:08:29.353Z",
+  "title": "RallyBench 源码导读：确定性物理如何支撑回放、联机与榜单校验"
+}
