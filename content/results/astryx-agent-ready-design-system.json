@@ -1,0 +1,11 @@
+{
+  "topicId": "882a9328-dab8-4b32-81c7-66ee57805aa8",
+  "topicCreatedAt": "2026-12-25T11:02:26.301Z",
+  "slug": "astryx-agent-ready-design-system",
+  "jobId": "2cc36a97-7645-48f0-a1bc-ff541fb79a4a",
+  "profileId": "deep-research-default",
+  "createdAt": "2026-12-25T11:02:26.301Z",
+  "startedAt": "2026-12-25T11:02:26.306Z",
+  "finishedAt": "2026-12-25T11:33:31.340Z",
+  "title": "Astryx 源码导读：把设计系统做成 Agent 可调用的运行时"
+}
