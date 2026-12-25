@@ -254,3 +254,7 @@ tags:
     label: Frame Graph
   - id: webgl-context-loss
     label: Webgl Context Loss
+  - id: fast-weights
+    label: Fast Weights
+  - id: test-time-training
+    label: Test Time Training

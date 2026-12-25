@@ -1,0 +1,11 @@
+{
+  "topicId": "2d7844a1-d67f-4598-9a68-effae5d54c32",
+  "topicCreatedAt": "2026-12-25T11:03:24.643Z",
+  "slug": "hybrid-cls-v2-o1-kv-cache",
+  "jobId": "3480d349-69de-4c93-8c4e-6da9d8f916c9",
+  "profileId": "deep-research-default",
+  "createdAt": "2026-12-25T11:03:24.643Z",
+  "startedAt": "2026-12-25T11:16:44.334Z",
+  "finishedAt": "2026-12-25T11:57:10.945Z",
+  "title": "Hybrid CLS-v2：用快权重与情景区把 KV Cache 压成 O(1)"
+}
