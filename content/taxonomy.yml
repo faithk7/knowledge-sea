@@ -242,3 +242,9 @@ tags:
     label: Webgl2
   - id: deterministic-simulation
     label: Deterministic Simulation
+  - id: true-solar-time
+    label: True Solar Time
+  - id: calendar-conversion
+    label: Calendar Conversion
+  - id: chart-engine
+    label: Chart Engine
