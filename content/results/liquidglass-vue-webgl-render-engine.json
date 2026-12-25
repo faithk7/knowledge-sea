@@ -1,0 +1,11 @@
+{
+  "topicId": "3a99fd35-d650-4314-a0d1-73fdd3103a96",
+  "topicCreatedAt": "2026-12-25T08:03:36.522Z",
+  "slug": "liquidglass-vue-webgl-render-engine",
+  "jobId": "6600619b-33fa-418c-b578-24c070f3f532",
+  "profileId": "deep-research-default",
+  "createdAt": "2026-12-25T08:03:36.522Z",
+  "startedAt": "2026-12-25T08:21:28.717Z",
+  "finishedAt": "2026-12-25T09:01:36.472Z",
+  "title": "LiquidGlass-Vue 渲染架构：一个 WebGL2 上下文如何驱动全页玻璃"
+}

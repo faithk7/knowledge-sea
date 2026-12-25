@@ -236,3 +236,7 @@ tags:
     label: Ai Gateway
   - id: modelcontextprotocol
     label: Modelcontextprotocol
+  - id: vue
+    label: Vue
+  - id: webgl2
+    label: Webgl2
