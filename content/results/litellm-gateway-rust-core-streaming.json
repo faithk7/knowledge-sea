@@ -1,0 +1,11 @@
+{
+  "topicId": "5bf66ae4-9c6a-4456-a1ff-e07bca42808d",
+  "topicCreatedAt": "2026-12-25T04:18:38.493Z",
+  "slug": "litellm-gateway-rust-core-streaming",
+  "jobId": "aa3e22f3-d480-40fd-9302-b192c89af98b",
+  "profileId": "deep-research-default",
+  "createdAt": "2026-12-25T04:18:38.493Z",
+  "startedAt": "2026-12-25T04:18:38.496Z",
+  "finishedAt": "2026-12-25T05:19:12.020Z",
+  "title": "LiteLLM 网关源码导读：Rust 路由内核、冷却回退与流式提交"
+}
