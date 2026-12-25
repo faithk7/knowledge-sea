@@ -1,0 +1,11 @@
+{
+  "topicId": "02c03b58-2ae5-489e-a419-0c4431632dd5",
+  "topicCreatedAt": "2026-12-25T11:03:27.263Z",
+  "slug": "agent-offload-brain-worker-guardrails",
+  "jobId": "48f5d694-538e-4f85-adeb-e646aae4e204",
+  "profileId": "deep-research-default",
+  "createdAt": "2026-12-25T11:03:27.263Z",
+  "startedAt": "2026-12-25T11:16:44.336Z",
+  "finishedAt": "2026-12-25T12:05:28.068Z",
+  "title": "把重活交给廉价 Worker：agent-offload 的 Brain–Worker 编排与失败关闭护栏"
+}
