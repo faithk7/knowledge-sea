@@ -1,0 +1,11 @@
+{
+  "topicId": "9a0f8c63-475f-48aa-bd8c-65c1930d80d1",
+  "topicCreatedAt": "2026-12-25T04:18:33.535Z",
+  "slug": "anthropics-sandbox-runtime-architecture",
+  "jobId": "317ea47a-a9aa-4b40-a95c-9ea77a8d9cb6",
+  "profileId": "deep-research-default",
+  "createdAt": "2026-12-25T04:18:33.535Z",
+  "startedAt": "2026-12-25T04:18:33.536Z",
+  "finishedAt": "2026-12-25T04:35:39.999Z",
+  "title": "srt 源码导读：OS 隔离与代理策略双层边界"
+}
