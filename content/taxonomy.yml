@@ -234,3 +234,5 @@ tags:
     label: Authentication
   - id: ai-gateway
     label: Ai Gateway
+  - id: modelcontextprotocol
+    label: Modelcontextprotocol
