@@ -1,0 +1,11 @@
+{
+  "topicId": "e85da877-68ec-495e-bfa9-d49ff15d2c36",
+  "topicCreatedAt": "2026-12-25T04:19:58.317Z",
+  "slug": "vite-environment-module-graph-hmr",
+  "jobId": "794c6d97-3cf6-49b1-985f-e402dfcf8b1a",
+  "profileId": "deep-research-default",
+  "createdAt": "2026-12-25T04:19:58.318Z",
+  "startedAt": "2026-12-25T04:20:02.719Z",
+  "finishedAt": "2026-12-25T05:15:19.560Z",
+  "title": "Vite 源码架构：环境级模块图、失效时间戳与热更新边界"
+}
