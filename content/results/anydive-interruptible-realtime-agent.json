@@ -1,0 +1,11 @@
+{
+  "topicId": "f71e9d11-8573-48c5-979c-b652ed0ca441",
+  "topicCreatedAt": "2026-12-25T08:02:53.517Z",
+  "slug": "anydive-interruptible-realtime-agent",
+  "jobId": "7bc55aba-0e8f-41d1-a104-a42d9b155d77",
+  "profileId": "deep-research-default",
+  "createdAt": "2026-12-25T08:02:53.517Z",
+  "startedAt": "2026-12-25T08:02:53.524Z",
+  "finishedAt": "2026-12-25T08:31:26.128Z",
+  "title": "AnyDive 源码图解：可打断实时 Agent 的流式执行与版本栅栏"
+}
