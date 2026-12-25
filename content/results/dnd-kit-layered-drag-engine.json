@@ -1,0 +1,11 @@
+{
+  "topicId": "78303b2d-7133-4449-ac93-b5dc644cbaad",
+  "topicCreatedAt": "2026-12-25T11:02:33.766Z",
+  "slug": "dnd-kit-layered-drag-engine",
+  "jobId": "53dc399d-d1f3-44a4-a08e-f7613563149a",
+  "profileId": "deep-research-default",
+  "createdAt": "2026-12-25T11:02:33.767Z",
+  "startedAt": "2026-12-25T11:02:33.772Z",
+  "finishedAt": "2026-12-25T11:39:21.698Z",
+  "title": "dnd-kit 源码导读：分层拖拽引擎、碰撞回执与乐观排序"
+}
