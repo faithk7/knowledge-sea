@@ -248,3 +248,9 @@ tags:
     label: Calendar Conversion
   - id: chart-engine
     label: Chart Engine
+  - id: entity-component-system
+    label: Entity Component System
+  - id: frame-graph
+    label: Frame Graph
+  - id: webgl-context-loss
+    label: Webgl Context Loss

@@ -1,0 +1,11 @@
+{
+  "topicId": "02a8c57b-3ee1-499a-b3b0-598847af2899",
+  "topicCreatedAt": "2026-12-25T11:02:48.836Z",
+  "slug": "playcanvas-engine-architecture",
+  "jobId": "2f9827e9-f0ed-4ab6-b5ae-aca8b2e84f1e",
+  "profileId": "deep-research-default",
+  "createdAt": "2026-12-25T11:02:48.836Z",
+  "startedAt": "2026-12-25T11:02:50.838Z",
+  "finishedAt": "2026-12-25T11:31:50.136Z",
+  "title": "PlayCanvas Engine 源码导读：浏览器 3D 引擎的边界、资源与帧图"
+}
