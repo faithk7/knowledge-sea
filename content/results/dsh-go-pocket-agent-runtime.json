@@ -1,0 +1,11 @@
+{
+  "topicId": "dac85015-353a-4ed0-9515-b69ca3c40f00",
+  "topicCreatedAt": "2026-12-25T11:03:16.702Z",
+  "slug": "dsh-go-pocket-agent-runtime",
+  "jobId": "599e94e5-2e93-48e0-af3c-c0f7fae401b5",
+  "profileId": "deep-research-default",
+  "createdAt": "2026-12-25T11:03:16.702Z",
+  "startedAt": "2026-12-25T11:16:44.321Z",
+  "finishedAt": "2026-12-25T11:50:25.538Z",
+  "title": "DSH Go 源码导读：把编码 Agent 装进口袋的运行时边界"
+}
