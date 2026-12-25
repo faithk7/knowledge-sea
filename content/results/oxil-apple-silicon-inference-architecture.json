@@ -1,0 +1,11 @@
+{
+  "topicId": "f313ae33-a7dd-4859-b196-c5fbbb9b364f",
+  "topicCreatedAt": "2026-12-25T08:03:11.473Z",
+  "slug": "oxil-apple-silicon-inference-architecture",
+  "jobId": "804a1f5f-faa4-4071-a09f-e49410cdce6f",
+  "profileId": "deep-research-default",
+  "createdAt": "2026-12-25T08:03:11.473Z",
+  "startedAt": "2026-12-25T08:08:07.093Z",
+  "finishedAt": "2026-12-25T08:53:18.107Z",
+  "title": "OXIL 源码导读：单 Worker、三层 KV 与 1M 上下文"
+}
