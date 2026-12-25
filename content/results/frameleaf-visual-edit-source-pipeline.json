@@ -1,0 +1,11 @@
+{
+  "topicId": "bd188fdc-8be7-442e-8882-bf510ebb54f0",
+  "topicCreatedAt": "2026-12-25T08:03:42.102Z",
+  "slug": "frameleaf-visual-edit-source-pipeline",
+  "jobId": "4df9cc36-2bda-41dd-bcda-4a9e9d2a7a21",
+  "profileId": "deep-research-default",
+  "createdAt": "2026-12-25T08:03:42.102Z",
+  "startedAt": "2026-12-25T08:21:30.722Z",
+  "finishedAt": "2026-12-25T09:16:49.081Z",
+  "title": "Frameleaf 源码导读：把可视化编辑编译成最小源码补丁"
+}
