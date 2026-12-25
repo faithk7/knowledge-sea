@@ -1,0 +1,11 @@
+{
+  "topicId": "48c56864-696b-4bfc-97ec-41592f713ce2",
+  "topicCreatedAt": "2026-12-25T11:02:41.341Z",
+  "slug": "tanstack-table-v9-architecture",
+  "jobId": "642c4921-d31c-4f07-a183-76b14e02f89c",
+  "profileId": "deep-research-default",
+  "createdAt": "2026-12-25T11:02:41.342Z",
+  "startedAt": "2026-12-25T11:02:41.349Z",
+  "finishedAt": "2026-12-25T11:21:25.112Z",
+  "title": "TanStack Table v9 架构导读：表格状态、行模型与渲染边界"
+}
