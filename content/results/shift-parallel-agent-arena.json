@@ -1,0 +1,11 @@
+{
+  "topicId": "880910f6-533b-48b3-9ee0-de78051262cc",
+  "topicCreatedAt": "2026-12-25T08:02:46.816Z",
+  "slug": "shift-parallel-agent-arena",
+  "jobId": "04db927e-ea84-47bd-8f48-e05e6de729d5",
+  "profileId": "deep-research-default",
+  "createdAt": "2026-12-25T08:02:46.816Z",
+  "startedAt": "2026-12-25T08:02:53.522Z",
+  "finishedAt": "2026-12-25T08:51:50.449Z",
+  "title": "Shift 源码导读：工作树隔离、DAG 调度与测试证据门禁"
+}
