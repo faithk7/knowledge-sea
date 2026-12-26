@@ -1,0 +1,11 @@
+{
+  "topicId": "c0cc50b9-aa18-4550-b5e2-91bb6ea816fd",
+  "topicCreatedAt": "2026-12-26T01:04:14.157Z",
+  "slug": "alpinejs-runtime-architecture",
+  "jobId": "99e1d741-272b-4238-a4ba-77a43ec84d81",
+  "profileId": "deep-research-default",
+  "createdAt": "2026-12-26T01:04:14.157Z",
+  "startedAt": "2026-12-26T01:04:14.162Z",
+  "finishedAt": "2026-12-26T02:25:28.900Z",
+  "title": "Alpine.js 运行时架构：属性指令、作用域代理与微任务调度"
+}

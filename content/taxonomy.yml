@@ -268,3 +268,7 @@ tags:
     label: Big Model
   - id: data-parallelism
     label: Data Parallelism
+  - id: reactivity
+    label: Reactivity
+  - id: csp
+    label: Csp
