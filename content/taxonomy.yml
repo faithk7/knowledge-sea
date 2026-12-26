@@ -264,3 +264,7 @@ tags:
     label: Triton
   - id: llama-cpp
     label: Llama Cpp
+  - id: big-model
+    label: Big Model
+  - id: data-parallelism
+    label: Data Parallelism

@@ -1,0 +1,11 @@
+{
+  "topicId": "684d5809-6636-4a83-86bb-4902f92a296e",
+  "topicCreatedAt": "2026-12-26T01:02:36.624Z",
+  "slug": "colossalai-booster-shardformer-source-tour",
+  "jobId": "cd1cf2dd-983b-4118-9c1e-c89ec263729d",
+  "profileId": "deep-research-default",
+  "createdAt": "2026-12-26T01:02:36.624Z",
+  "startedAt": "2026-12-26T01:02:36.628Z",
+  "finishedAt": "2026-12-26T01:39:40.966Z",
+  "title": "Colossal-AI 源码导读：Booster、ShardFormer 与混合并行运行时"
+}
