@@ -1,0 +1,11 @@
+{
+  "topicId": "013cd5bd-1e46-4409-88b2-2b5be3945aac",
+  "topicCreatedAt": "2026-12-26T08:02:24.460Z",
+  "slug": "weight-xray-byte-level-weight-forensics",
+  "jobId": "18a3c6ae-4d7a-4412-98e0-ecd87a2840a7",
+  "profileId": "deep-research-default",
+  "createdAt": "2026-12-26T08:02:24.460Z",
+  "startedAt": "2026-12-26T08:02:25.460Z",
+  "finishedAt": "2026-12-26T08:29:24.935Z",
+  "title": "weight-xray：字节预算下的权重取证、剪枝与校验架构"
+}
