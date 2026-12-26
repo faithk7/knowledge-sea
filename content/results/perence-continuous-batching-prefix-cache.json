@@ -1,0 +1,11 @@
+{
+  "topicId": "ddee7f09-6031-463e-902f-58537106e814",
+  "topicCreatedAt": "2026-12-26T01:02:46.093Z",
+  "slug": "perence-continuous-batching-prefix-cache",
+  "jobId": "208d17ae-86dd-4f1c-a8c4-602f1d4987a6",
+  "profileId": "deep-research-default",
+  "createdAt": "2026-12-26T01:02:46.093Z",
+  "startedAt": "2026-12-26T01:02:55.312Z",
+  "finishedAt": "2026-12-26T01:55:44.436Z",
+  "title": "Perence 源码导读：连续批调度、前缀复用与裸金属权重装载"
+}
