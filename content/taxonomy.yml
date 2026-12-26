@@ -274,3 +274,7 @@ tags:
     label: Csp
   - id: headless-browser
     label: Headless Browser
+  - id: web-audio-api
+    label: Web Audio API
+  - id: sheet-music
+    label: Sheet Music
