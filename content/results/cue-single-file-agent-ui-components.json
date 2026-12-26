@@ -1,0 +1,11 @@
+{
+  "topicId": "570efb40-9bbb-4c40-b961-82c97e5a35ad",
+  "topicCreatedAt": "2026-12-26T08:03:12.749Z",
+  "slug": "cue-single-file-agent-ui-components",
+  "jobId": "94a7b4dd-09d7-4835-a8ec-7662b4215749",
+  "profileId": "deep-research-default",
+  "createdAt": "2026-12-26T08:03:12.749Z",
+  "startedAt": "2026-12-26T08:03:12.750Z",
+  "finishedAt": "2026-12-26T08:32:54.491Z",
+  "title": "Cue 单文件组件库：从 AgentBudget 到 AgentFleet 的架构与运行时拆解"
+}
