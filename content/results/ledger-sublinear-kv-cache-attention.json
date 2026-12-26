@@ -1,0 +1,11 @@
+{
+  "topicId": "6fcb6d7f-2001-4f20-a998-abe59a76bc5d",
+  "topicCreatedAt": "2026-12-26T01:02:55.304Z",
+  "slug": "ledger-sublinear-kv-cache-attention",
+  "jobId": "17fe5cd1-00d6-4f7a-9f0d-f25255362473",
+  "profileId": "deep-research-default",
+  "createdAt": "2026-12-26T01:02:55.305Z",
+  "startedAt": "2026-12-26T01:02:55.314Z",
+  "finishedAt": "2026-12-26T01:37:04.130Z",
+  "title": "Ledger：把 KV Cache 变成可释放账本的稀疏注意力架构"
+}

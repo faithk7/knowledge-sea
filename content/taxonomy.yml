@@ -258,3 +258,7 @@ tags:
     label: Fast Weights
   - id: test-time-training
     label: Test Time Training
+  - id: sparse-attention
+    label: Sparse Attention
+  - id: triton
+    label: Triton
