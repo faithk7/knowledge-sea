@@ -1,0 +1,11 @@
+{
+  "topicId": "fddcfb79-d3f6-4c16-92e6-bc4b690c9fce",
+  "topicCreatedAt": "2026-12-26T01:03:56.601Z",
+  "slug": "babylonjs-runtime-source-guide",
+  "jobId": "5004d0d5-b0c1-4d6b-a3b6-e0dda04a7ff3",
+  "profileId": "deep-research-default",
+  "createdAt": "2026-12-26T01:03:56.601Z",
+  "startedAt": "2026-12-26T01:03:56.611Z",
+  "finishedAt": "2026-12-26T02:14:42.263Z",
+  "title": "Babylon.js 运行时源码导读：Scene、Engine 与可恢复渲染链路"
+}
