@@ -1,0 +1,11 @@
+{
+  "topicId": "27a0c0bb-76f6-4125-bc0e-bbe97e7bb324",
+  "topicCreatedAt": "2026-12-26T01:03:30.425Z",
+  "slug": "svelte-5-compiler-runtime-architecture",
+  "jobId": "985e6d7f-bdc5-437f-bffd-04b305597122",
+  "profileId": "deep-research-default",
+  "createdAt": "2026-12-26T01:03:30.425Z",
+  "startedAt": "2026-12-26T01:03:38.685Z",
+  "finishedAt": "2026-12-26T02:06:29.001Z",
+  "title": "Svelte 5 源码架构导读：编译期 runes、推拉式响应式与 SSR 渲染树"
+}
