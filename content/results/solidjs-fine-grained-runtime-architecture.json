@@ -1,0 +1,11 @@
+{
+  "topicId": "62da9fbf-34d1-4417-95de-b004c4feaa74",
+  "topicCreatedAt": "2026-12-26T08:03:23.723Z",
+  "slug": "solidjs-fine-grained-runtime-architecture",
+  "jobId": "6494e14b-f154-4f25-8cc1-ee0fd34784d8",
+  "profileId": "deep-research-default",
+  "createdAt": "2026-12-26T08:03:23.723Z",
+  "startedAt": "2026-12-26T08:03:23.725Z",
+  "finishedAt": "2026-12-26T09:03:08.068Z",
+  "title": "SolidJS 2.0 源码导读：编译模板、信号图与 Owner 树"
+}
