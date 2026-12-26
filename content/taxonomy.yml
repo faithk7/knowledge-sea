@@ -278,3 +278,7 @@ tags:
     label: Web Audio API
   - id: sheet-music
     label: Sheet Music
+  - id: web-components
+    label: Web Components
+  - id: shadow-dom
+    label: Shadow Dom
