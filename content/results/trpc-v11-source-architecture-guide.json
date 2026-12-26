@@ -1,0 +1,11 @@
+{
+  "topicId": "bcc635ce-f18d-4d8d-b0c2-df51dfd7f824",
+  "topicCreatedAt": "2026-12-26T08:03:26.314Z",
+  "slug": "trpc-v11-source-architecture-guide",
+  "jobId": "6f97b420-dc42-4ced-9eab-9e1e907deedd",
+  "profileId": "deep-research-default",
+  "createdAt": "2026-12-26T08:03:26.314Z",
+  "startedAt": "2026-12-26T08:03:26.315Z",
+  "finishedAt": "2026-12-26T09:08:02.389Z",
+  "title": "tRPC v11 源码导读：类型代理、批处理与 SSE 恢复"
+}
