@@ -1,0 +1,11 @@
+{
+  "topicId": "327fd74e-3e0a-4cae-9ac4-61eaa7a4c2e7",
+  "topicCreatedAt": "2026-12-26T08:02:17.303Z",
+  "slug": "oktin-local-llm-engine-architecture",
+  "jobId": "de3f41eb-a230-4fa5-91de-92951dfca6ee",
+  "profileId": "deep-research-default",
+  "createdAt": "2026-12-26T08:02:17.303Z",
+  "startedAt": "2026-12-26T08:02:17.307Z",
+  "finishedAt": "2026-12-26T08:20:56.686Z",
+  "title": "Oktin 源码导读：四层 Rust 本地推理引擎的边界设计"
+}
