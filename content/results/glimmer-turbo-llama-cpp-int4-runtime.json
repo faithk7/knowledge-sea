@@ -1,0 +1,11 @@
+{
+  "topicId": "9dd3f29b-64a1-4ccb-bfc9-3b4678885c44",
+  "topicCreatedAt": "2026-12-26T01:03:04.825Z",
+  "slug": "glimmer-turbo-llama-cpp-int4-runtime",
+  "jobId": "b98454aa-89c3-4daf-a894-b7e828b983f1",
+  "profileId": "deep-research-default",
+  "createdAt": "2026-12-26T01:03:04.826Z",
+  "startedAt": "2026-12-26T01:03:06.418Z",
+  "finishedAt": "2026-12-26T01:37:58.012Z",
+  "title": "glimmer-turbo：把 30B INT4 模型压进 24 GB 的 llama.cpp 补丁栈"
+}
