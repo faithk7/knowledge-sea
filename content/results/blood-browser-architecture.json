@@ -1,0 +1,11 @@
+{
+  "topicId": "1805258a-b6cb-46df-ae7f-f34888c8fbe8",
+  "topicCreatedAt": "2026-12-26T08:02:10.805Z",
+  "slug": "blood-browser-architecture",
+  "jobId": "061b7d3a-23e7-42ce-b5c9-6c3b76b4fb60",
+  "profileId": "deep-research-default",
+  "createdAt": "2026-12-26T08:02:10.805Z",
+  "startedAt": "2026-12-26T08:02:10.807Z",
+  "finishedAt": "2026-12-26T08:21:05.806Z",
+  "title": "Blood Browser 源码导读：零权限页面、进程隔离与惰性渲染"
+}
