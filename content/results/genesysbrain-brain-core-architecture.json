@@ -1,0 +1,11 @@
+{
+  "topicId": "c0daab83-9ab5-4ae7-bd4a-577620bd242a",
+  "topicCreatedAt": "2026-12-26T08:02:20.944Z",
+  "slug": "genesysbrain-brain-core-architecture",
+  "jobId": "ff3b14ef-1f0c-4971-8b4d-6795ba1f0c5f",
+  "profileId": "deep-research-default",
+  "createdAt": "2026-12-26T08:02:20.944Z",
+  "startedAt": "2026-12-26T08:02:23.454Z",
+  "finishedAt": "2026-12-26T08:35:02.277Z",
+  "title": "GenesysBrain brain_core 源码导读：零明文边界、擦除栅栏与三阶段 Ingest"
+}
