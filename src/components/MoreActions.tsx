@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { OPEN_COLLECTIONS } from "./Collections";
 import { DeleteArticleButton } from "./DeleteArticleButton";
 
 export function MoreActions({ label, children, onClose }: { label: string; children: ReactNode; onClose?: () => void }) {
@@ -47,6 +48,9 @@ export function ArticleMenu({ slug, title, redirectTo }: { slug: string; title: 
   return (
     <MoreActions label={`更多操作：${title}`} onClose={() => setCopy("复制链接")}>
       {!redirectTo && <Link href={href}>阅读文章</Link>}
+      {local && <button type="button" aria-haspopup="dialog" onClick={() => {
+        window.dispatchEvent(new CustomEvent(OPEN_COLLECTIONS, { detail: { slug, title } }));
+      }}>加入合集</button>}
       {!redirectTo && local && <Link href={href + "?export=1"}>导出 / 发布</Link>}
       <button type="button" aria-live="polite" onClick={async () => {
         try {

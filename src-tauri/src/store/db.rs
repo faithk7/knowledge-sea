@@ -43,6 +43,10 @@ pub fn migrate(conn: &Connection) -> DomainResult<()> {
             7,
             include_str!("../../../src/lib/db/migrations/0007_attempt_clocks.sql"),
         ),
+        (
+            8,
+            include_str!("../../../src/lib/db/migrations/0008_collections.sql"),
+        ),
     ] {
         if conn
             .prepare("SELECT 1 FROM schema_migrations WHERE version = ?")?

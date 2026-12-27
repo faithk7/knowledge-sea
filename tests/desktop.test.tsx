@@ -14,7 +14,7 @@ import { HomePage } from "../src/desktop/pages/HomePage";
 import { ArticleWorkbench } from "../src/components/ArticleWorkbench";
 import { ExportPublishDrawer } from "../src/components/ExportPublishDrawer";
 import { HeaderArticleBackButton } from "../src/components/ArticleBackButton";
-import { MoreActions } from "../src/components/MoreActions";
+import { ArticleMenu, MoreActions } from "../src/components/MoreActions";
 import { SearchForm } from "../src/components/SearchForm";
 import { QueueView } from "../src/app/queue/QueueView";
 import { ExplorePage } from "../src/desktop/pages/ExplorePage";
@@ -228,6 +228,37 @@ describe("desktop pages", () => {
     await key(document, "/");
     expect(await key(container.querySelector('[role="combobox"]')!, "Escape")).toBe(true);
     expect(container.querySelector("dialog[open]")).toBeNull();
+  });
+
+  it("creates a collection from an article and reopens it from the toolbar", async () => {
+    vi.stubEnv("NEXT_PUBLIC_LOCAL_SERVICE", "1");
+    const collections: { name: string; slugs: string[] }[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === "/api/articles/") return json({ articles: [meta] });
+      if (!init?.method) return json({ collections: [...collections] });
+      const { name, slug } = JSON.parse(String(init.body));
+      collections.push({ name, slugs: [slug] });
+      return json({ name }, 201);
+    }));
+    const container = await render(<><SiteHeader fallbackHref="/" /><ArticleMenu slug={meta.slug} title={meta.title} /></>);
+    await click(container.querySelector(".more-actions > button"));
+    await click(container.querySelector('.action-menu button[aria-haspopup="dialog"]'));
+    const input = container.querySelector<HTMLInputElement>('[aria-label="合集名称"]')!;
+    const submit = container.querySelector<HTMLButtonElement>('dialog[open] button[type="submit"]')!;
+    expect(submit.disabled).toBe(true);
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "  阅读  ");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      await settle();
+    });
+    await click(submit);
+    expect(collections).toEqual([{ name: "阅读", slugs: ["article"] }]);
+    expect(container.querySelector<HTMLInputElement>('dialog[open] input[type="checkbox"]')?.checked).toBe(true);
+    await click(container.querySelector('dialog[open] .quick-create-heading button'));
+    await click(container.querySelector('[aria-label="我的合集"]'));
+    await click(container.querySelector(".collection-panel .library-list button"));
+    await act(async () => { await settle(); });
+    expect(container.querySelector('.collection-panel a[href="/articles/article/"]')?.textContent).toBe(meta.title);
   });
 
   it("confirms the whole library, skips active rewrites and retries only failed submissions", async () => {

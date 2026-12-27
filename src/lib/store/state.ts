@@ -161,6 +161,32 @@ export class StateStore {
       .run(note.id, normalizeForFts(`${note.slug} ${note.kind}`), normalizeForFts(thread));
   }
 
+  collections() {
+    return this.db.prepare("SELECT name, slugs FROM collection_list ORDER BY name").all()
+      .map((row) => ({ name: String(row.name), slugs: jsonArray(row.slugs) }));
+  }
+
+  createCollection(name: string, slug?: string): boolean {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const created = this.db.prepare("INSERT OR IGNORE INTO collections (name) VALUES (?)").run(name).changes === 1;
+      if (created && slug) this.db.prepare("INSERT INTO collection_articles (name, slug) VALUES (?, ?)").run(name, slug);
+      this.db.exec("COMMIT");
+      return created;
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  setCollectionArticle(name: string, slug: string, included: boolean): boolean {
+    if (!this.db.prepare("SELECT 1 FROM collections WHERE name = ?").get(name)) return false;
+    this.db.prepare(included
+      ? "INSERT OR IGNORE INTO collection_articles (name, slug) VALUES (?, ?)"
+      : "DELETE FROM collection_articles WHERE name = ? AND slug = ?").run(name, slug);
+    return true;
+  }
+
   starredSlugs(): Set<string> {
     return new Set(this.db.prepare("SELECT slug FROM stars").all().map((r) => String((r as Row).slug)));
   }
@@ -520,6 +546,7 @@ export class StateStore {
         .prepare("SELECT id FROM notes WHERE slug = ?")
         .all(slug)
         .map((row) => String((row as Row).id));
+      this.db.prepare("DELETE FROM collection_articles WHERE slug = ?").run(slug);
       this.db.prepare("DELETE FROM stars WHERE slug = ?").run(slug);
       if (noteIds.length > 0) {
         const marks = noteIds.map(() => "?").join(", ");

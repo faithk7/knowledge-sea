@@ -416,6 +416,37 @@ async fn mutation_guard_and_json_errors_are_exact() {
 }
 
 #[tokio::test]
+async fn collections_round_trip_and_keep_empty_groups() {
+    let server = spawn_test_server().await;
+    let client = reqwest::Client::new();
+    let url = format!("{}/api/collections/", server.url);
+    let write = |method, body: Value| mutation(&client, method, url.clone()).json(&body).send();
+    let list = || async { body_json(client.get(&url).send().await.unwrap()).await };
+    for (input, status) in [
+        (json!({"name":" "}), StatusCode::BAD_REQUEST),
+        (json!({"name":"KS","slug":"missing"}), StatusCode::NOT_FOUND),
+        (json!({"name":" KS "}), StatusCode::CREATED),
+        (json!({"name":"ks","slug":"existing"}), StatusCode::CONFLICT),
+    ] {
+        assert_eq!(write(Method::POST, input).await.unwrap().status(), status);
+    }
+    let empty = json!({"collections":[{"name":"KS","slugs":[]}]});
+    assert_eq!(list().await, empty);
+    for included in [true, true, false] {
+        let input = json!({"name":"KS","slug":"existing","included":included});
+        assert_eq!(write(Method::PUT, input).await.unwrap().status(), StatusCode::OK);
+        let slugs = if included { json!(["existing"]) } else { json!([]) };
+        assert_eq!(list().await["collections"][0]["slugs"], slugs);
+    }
+    let input = json!({"name":"阅读","slug":"existing"});
+    assert_eq!(write(Method::POST, input).await.unwrap().status(), StatusCode::CREATED);
+    assert_eq!(list().await["collections"][1]["slugs"], json!(["existing"]));
+    server.state.state.delete_article_data("existing").unwrap();
+    assert_eq!(list().await["collections"][1]["slugs"], json!([]));
+    server.handle.shutdown().await;
+}
+
+#[tokio::test]
 async fn star_notes_replies_ask_promote_and_rewrite_round_trip() {
     let server = spawn_test_server().await;
     let client = reqwest::Client::new();

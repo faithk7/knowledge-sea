@@ -30,6 +30,22 @@ describe("StateStore", () => {
     expect((await search("notes=1&q=海洋")).total).toBe(2);
   });
 
+  it("keeps collection membership independent of stars and cleans up deleted articles", () => {
+    const { state } = stores();
+    expect(state.createCollection("Reading")).toBe(true);
+    expect(state.createCollection("reading", "a")).toBe(false);
+    expect(state.createCollection("第二组", "a")).toBe(true);
+    expect(state.setCollectionArticle("missing", "a", true)).toBe(false);
+    state.setCollectionArticle("Reading", "a", true);
+    state.setCollectionArticle("Reading", "a", true);
+    expect(state.collections()).toEqual([{ name: "Reading", slugs: ["a"] }, { name: "第二组", slugs: ["a"] }]);
+    expect(state.isStarred("a")).toBe(false);
+    state.setCollectionArticle("Reading", "a", false);
+    expect(state.collections()[1]?.slugs).toEqual(["a"]);
+    state.deleteArticleData("a");
+    expect(state.collections().map(c => c.slugs)).toEqual([[], []]);
+  });
+
   it("stores stars, notes, replies and topics", () => {
     const { state } = stores();
     state.setStarred("a", true);

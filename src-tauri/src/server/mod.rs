@@ -173,6 +173,13 @@ pub fn router(state: AppState) -> Router {
     router = pair(router, "/api/profiles", get(api::profiles));
     router = pair(router, "/api/taxonomy", get(api::taxonomy));
     router = pair(router, "/api/search", get(api::search));
+    router = pair(
+        router,
+        "/api/collections",
+        get(articles::list_collections)
+            .post(articles::create_collection)
+            .put(articles::set_collection_article),
+    );
     router = pair(router, "/api/articles", get(articles::list_articles));
     router = pair(
         router,

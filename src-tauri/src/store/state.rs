@@ -264,6 +264,60 @@ impl StateStore {
         Self { db }
     }
 
+    pub fn collections(&self) -> DomainResult<Vec<serde_json::Value>> {
+        let conn = lock_db(&self.db)?;
+        let mut stmt = conn.prepare("SELECT name, slugs FROM collection_list ORDER BY name")?;
+        let rows = stmt.query_map([], |row| {
+            Ok(serde_json::json!({
+                "name": row.get::<_, String>(0)?,
+                "slugs": json_vec(row.get(1)?),
+            }))
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn create_collection(&self, name: &str, slug: Option<&str>) -> DomainResult<()> {
+        let mut conn = lock_db(&self.db)?;
+        let tx = conn.transaction()?;
+        if tx.execute(
+            "INSERT OR IGNORE INTO collections (name) VALUES (?)",
+            [name],
+        )? == 0
+        {
+            return Err(DomainError::Conflict("合集名称已存在".into()));
+        }
+        if let Some(slug) = slug {
+            tx.execute(
+                "INSERT INTO collection_articles (name, slug) VALUES (?, ?)",
+                [name, slug],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn set_collection_article(
+        &self,
+        name: &str,
+        slug: &str,
+        included: bool,
+    ) -> DomainResult<()> {
+        let conn = lock_db(&self.db)?;
+        if !conn
+            .prepare("SELECT 1 FROM collections WHERE name = ?")?
+            .exists([name])?
+        {
+            return Err(DomainError::NotFound("合集不存在".into()));
+        }
+        let sql = if included {
+            "INSERT OR IGNORE INTO collection_articles (name, slug) VALUES (?, ?)"
+        } else {
+            "DELETE FROM collection_articles WHERE name = ? AND slug = ?"
+        };
+        conn.execute(sql, [name, slug])?;
+        Ok(())
+    }
+
     pub fn list_starred_slugs(&self) -> DomainResult<HashSet<String>> {
         let conn = lock_db(&self.db)?;
         let mut stmt = conn.prepare("SELECT slug FROM stars")?;
@@ -641,6 +695,7 @@ impl StateStore {
                 .query_map([slug], |r| r.get::<_, String>(0))?
                 .collect::<Result<Vec<_>, _>>()?;
             drop(stmt);
+            conn.execute("DELETE FROM collection_articles WHERE slug = ?", [slug])?;
             conn.execute("DELETE FROM stars WHERE slug = ?", [slug])?;
             if !ids.is_empty() {
                 let marks = ids.iter().map(|_| "?").collect::<Vec<_>>().join(", ");

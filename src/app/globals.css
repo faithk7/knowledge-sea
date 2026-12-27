@@ -529,6 +529,7 @@ h3 { line-height: 1.38; }
 
 
 .search .row { display: flex; gap: .6rem; margin: 0 0 .75rem; }
+.collection-panel input[type="text"],
 .search input[type="search"] {
   flex: 1;
   min-width: 0;
@@ -2074,6 +2075,16 @@ html:has(dialog[open], .export-overlay) { overflow: hidden; }
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
+.collection-panel { overflow-wrap: anywhere; }
+.collection-panel .library-list .library-line {
+  width: 100%;
+  padding: .75rem;
+  text-align: left;
+  flex-wrap: nowrap;
+}
+.collection-panel .library-line + .library-line { margin-top: .35rem; }
+.collection-panel .library-line :is(button, .hint) { flex: none; }
+.collection-panel .library-list div.library-line { border-bottom: 1px solid var(--line); }
 .library-list .check, .library-list [role="option"] {
   display: flex;
   margin: 0;

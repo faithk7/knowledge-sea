@@ -5,11 +5,12 @@ import { useEffect, useRef, useState } from "react";
 import type { ArticleMeta } from "../lib/meta";
 import { LIMITS } from "../lib/search";
 import { BulkActions } from "./BulkActions";
+import { Collections, OPEN_COLLECTIONS, type CollectionArticle } from "./Collections";
 
 export function LibraryTools() {
   const local = process.env.NEXT_PUBLIC_LOCAL_SERVICE === "1";
   const dialog = useRef<HTMLDialogElement>(null);
-  const [tool, setTool] = useState<"search" | "bulk" | null>(null);
+  const [tool, setTool] = useState<"search" | "bulk" | { article?: CollectionArticle } | null>(null);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
@@ -26,6 +27,13 @@ export function LibraryTools() {
   }, []);
 
   useEffect(() => {
+    if (!local) return;
+    const open = (event: Event) => setTool({ article: (event as CustomEvent<CollectionArticle>).detail });
+    window.addEventListener(OPEN_COLLECTIONS, open);
+    return () => window.removeEventListener(OPEN_COLLECTIONS, open);
+  }, [local]);
+
+  useEffect(() => {
     if (!tool) return;
     dialog.current?.showModal();
     dialog.current?.querySelector("input")?.focus();
@@ -39,12 +47,16 @@ export function LibraryTools() {
         <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.75" /><path d="m13 13 4.5 4.5" /></svg>
         <span>搜索</span><kbd>/</kbd>
       </button>
-      {local && (
+      {local && <>
+        <button className="library-tool" type="button" aria-haspopup="dialog" title="我的合集" aria-label="我的合集" onClick={() => setTool({})}>
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2 5a1.5 1.5 0 0 1 1.5-1.5H8L10 6h6.5A1.5 1.5 0 0 1 18 7.5v7a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2Z" /></svg>
+          <span>合集</span>
+        </button>
         <button className="library-tool" type="button" aria-haspopup="dialog" title="批量操作" aria-label="批量操作" onClick={() => setTool("bulk")}>
           <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m2 5 2 2 3-4m-5 11 2 2 3-4M10 6h8m-8 9h8" /></svg>
           <span>批量操作</span>
         </button>
-      )}
+      </>}
       {tool && <dialog ref={dialog} className="quick-create library-dialog" aria-labelledby="library-title"
         onKeyDown={(event) => {
           if (event.key !== "Escape" || event.nativeEvent.isComposing) return;
@@ -58,11 +70,12 @@ export function LibraryTools() {
         onClose={() => setTool(null)}>
           <div className="quick-create-content">
             <div className="quick-create-heading">
-              <h2 id="library-title">{tool === "search" ? "快速搜索" : "批量操作"}</h2>
+              <h2 id="library-title">{tool === "search" ? "快速搜索" : tool === "bulk" ? "批量操作" : tool.article ? "加入合集" : "我的合集"}</h2>
               <button type="button" className="secondary" disabled={busy} onClick={close}>关闭</button>
             </div>
             {tool === "search" ? <QuickSearch local={local} close={close} /> :
-              <BulkActions busy={busy} setBusy={setBusy} close={close} />}
+              tool === "bulk" ? <BulkActions busy={busy} setBusy={setBusy} close={close} /> :
+              <Collections article={tool.article} busy={busy} setBusy={setBusy} close={close} />}
           </div>
       </dialog>}
     </>

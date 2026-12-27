@@ -18,6 +18,72 @@ pub async fn list_articles(State(state): State<AppState>) -> Result<Response, Ap
     ))
 }
 
+pub async fn list_collections(State(state): State<AppState>) -> Result<Response, ApiError> {
+    Ok(json_response(
+        StatusCode::OK,
+        json!({ "collections": state.state.collections()? }),
+    ))
+}
+
+#[derive(Deserialize)]
+struct CreateCollection {
+    name: String,
+    slug: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct CollectionArticle {
+    name: String,
+    slug: String,
+    included: bool,
+}
+
+fn collection_name(state: &AppState, name: &str, slug: Option<&str>) -> Result<String, ApiError> {
+    let name = super::validate_text(name, 80, "合集名称")?;
+    if name.chars().any(char::is_control) {
+        return Err(ApiError::bad("合集名称不能包含控制字符"));
+    }
+    if let Some(slug) = slug {
+        if !state
+            .load_content()?
+            .articles
+            .iter()
+            .any(|a| a.slug == slug)
+        {
+            return Err(ApiError::not_found("文章不存在"));
+        }
+    }
+    Ok(name)
+}
+
+pub async fn create_collection(
+    State(state): State<AppState>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let input: CreateCollection = parse_json(&body)?;
+    let name = collection_name(&state, &input.name, input.slug.as_deref())?;
+    state
+        .state
+        .create_collection(&name, input.slug.as_deref())?;
+    Ok(json_response(StatusCode::CREATED, json!({ "name": name })))
+}
+
+pub async fn set_collection_article(
+    State(state): State<AppState>,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let input: CollectionArticle = parse_json(&body)?;
+    let name = collection_name(
+        &state,
+        &input.name,
+        input.included.then_some(input.slug.as_str()),
+    )?;
+    state
+        .state
+        .set_collection_article(&name, &input.slug, input.included)?;
+    Ok(json_response(StatusCode::OK, json!({ "name": name })))
+}
+
 pub async fn get_article(
     State(state): State<AppState>,
     Path(slug): Path<String>,
