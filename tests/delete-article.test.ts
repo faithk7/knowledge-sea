@@ -105,7 +105,10 @@ describe("worker concurrency", () => {
   it("createWorkerLoop defaults to 5 concurrent jobs", async () => {
     vi.stubEnv("KNOWLEDGE_SEA_WORKER_CONCURRENCY", "");
     const getDbSpy = vi.spyOn(database, "getDb").mockReturnValue(db);
+    const originalRoot = process.cwd();
     try {
+      // Worker maintenance cleans staging and research directories under cwd.
+      process.chdir(root);
       const worker = createWorkerLoop();
       try {
         expect(worker.concurrency).toBe(5);
@@ -113,6 +116,7 @@ describe("worker concurrency", () => {
         await worker.stop();
       }
     } finally {
+      process.chdir(originalRoot);
       getDbSpy.mockRestore();
     }
   });
