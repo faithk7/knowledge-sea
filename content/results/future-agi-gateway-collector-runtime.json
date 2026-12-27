@@ -1,0 +1,11 @@
+{
+  "topicId": "9001f83e-22c7-4d31-b8c1-b5d3604f4252",
+  "topicCreatedAt": "2026-12-27T08:01:05.796Z",
+  "slug": "future-agi-gateway-collector-runtime",
+  "jobId": "2bd40f27-86e6-44ab-be03-58a8572f1a35",
+  "profileId": "deep-research-default",
+  "createdAt": "2026-12-27T08:01:05.796Z",
+  "startedAt": "2026-12-27T08:01:05.798Z",
+  "finishedAt": "2026-12-27T08:37:35.807Z",
+  "title": "Future AGI 源码导读：AI 网关、Trace 采集与任务运行时的边界设计"
+}
