@@ -1,0 +1,11 @@
+{
+  "topicId": "50e4a142-3d9a-42fb-96c0-c3d9851ff0e1",
+  "topicCreatedAt": "2026-12-27T08:02:00.321Z",
+  "slug": "jitsi-meet-source-architecture",
+  "jobId": "64c8091c-69d3-4358-a18e-6c231ec9f936",
+  "profileId": "deep-research-default",
+  "createdAt": "2026-12-27T08:02:00.321Z",
+  "startedAt": "2026-12-27T08:02:21.423Z",
+  "finishedAt": "2026-12-27T08:41:35.097Z",
+  "title": "Jitsi Meet 源码导读：WebRTC 会议客户端的 Redux 编排与恢复边界"
+}
