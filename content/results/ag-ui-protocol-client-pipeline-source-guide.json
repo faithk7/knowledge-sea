@@ -1,0 +1,11 @@
+{
+  "topicId": "f56c3016-7f2d-403e-90cc-751b4d6015dc",
+  "topicCreatedAt": "2026-12-27T05:21:57.365Z",
+  "slug": "ag-ui-protocol-client-pipeline-source-guide",
+  "jobId": "2f169dae-6677-421e-aa79-9706425756fe",
+  "profileId": "deep-research-default",
+  "createdAt": "2026-12-27T05:21:57.365Z",
+  "startedAt": "2026-12-27T05:21:57.366Z",
+  "finishedAt": "2026-12-27T05:46:47.323Z",
+  "title": "AG-UI 源码导读：把 Agent 事件流变成可信的客户端状态"
+}
