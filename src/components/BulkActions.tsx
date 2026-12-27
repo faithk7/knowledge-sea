@@ -81,7 +81,12 @@ export function BulkActions({ busy, setBusy, close }: {
   };
 
   if (error) return <p role="alert" className="error">{error}</p>;
-  if (busy) return <p role="status">正在{rewrite ? "加入队列" : label}… {progress} / {report?.failures.length ?? chosen.length}</p>;
+  if (busy) {
+    const total = report?.failures.length ?? chosen.length;
+    return <div role="status">正在{rewrite ? "加入队列" : label}… {progress} / {total}
+      <div className="bulk-progress"><div style={{ width: `${progress / total * 100}%` }} /></div>
+    </div>;
+  }
   if (report) return (
     <>
       <p role="status">{rewrite ? `已加入队列 ${report.completed} 篇，跳过已有任务 ${report.skipped} 篇` :

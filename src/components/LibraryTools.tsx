@@ -42,21 +42,23 @@ export function LibraryTools() {
   const close = () => dialog.current?.close();
   return (
     <>
-      <button className="library-tool" type="button" aria-keyshortcuts="/" aria-haspopup="dialog"
-        title="快速搜索 (/)" aria-label="快速搜索" onClick={() => setTool("search")}>
-        <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.75" /><path d="m13 13 4.5 4.5" /></svg>
-        <span>搜索</span><kbd>/</kbd>
-      </button>
-      {local && <>
-        <button className="library-tool" type="button" aria-haspopup="dialog" title="我的合集" aria-label="我的合集" onClick={() => setTool({})}>
-          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2 5a1.5 1.5 0 0 1 1.5-1.5H8L10 6h6.5A1.5 1.5 0 0 1 18 7.5v7a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2Z" /></svg>
-          <span>合集</span>
+      <div className="library-tools" role="group" aria-label="文章库工具">
+        <button className="library-tool" type="button" aria-keyshortcuts="/" aria-haspopup="dialog"
+          title="快速搜索 (/)" aria-label="快速搜索" onClick={() => setTool("search")}>
+          <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.75" /><path d="m13 13 4.5 4.5" /></svg>
+          <span>搜索</span><kbd>/</kbd>
         </button>
-        <button className="library-tool" type="button" aria-haspopup="dialog" title="批量操作" aria-label="批量操作" onClick={() => setTool("bulk")}>
-          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m2 5 2 2 3-4m-5 11 2 2 3-4M10 6h8m-8 9h8" /></svg>
-          <span>批量操作</span>
-        </button>
-      </>}
+        {local && <>
+          <button className="library-tool" type="button" aria-haspopup="dialog" title="我的合集" aria-label="我的合集" onClick={() => setTool({})}>
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2 5a1.5 1.5 0 0 1 1.5-1.5H8L10 6h6.5A1.5 1.5 0 0 1 18 7.5v7a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2Z" /></svg>
+            <span>合集</span>
+          </button>
+          <button className="library-tool" type="button" aria-haspopup="dialog" title="批量操作" aria-label="批量操作" onClick={() => setTool("bulk")}>
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m2 5 2 2 3-4m-5 11 2 2 3-4M10 6h8m-8 9h8" /></svg>
+            <span>批量操作</span>
+          </button>
+        </>}
+      </div>
       {tool && <dialog ref={dialog} className="quick-create library-dialog" aria-labelledby="library-title"
         onKeyDown={(event) => {
           if (event.key !== "Escape" || event.nativeEvent.isComposing) return;

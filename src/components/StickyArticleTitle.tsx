@@ -3,7 +3,7 @@
 import { createPortal } from "react-dom";
 import { useEffect, useRef, useState } from "react";
 
-const FALLBACK_HEADER_HEIGHT = 56;
+const FALLBACK_HEADER_BOTTOM = 76;
 
 export function StickyArticleTitle({ title }: { title: string }) {
   const rootRef = useRef<HTMLSpanElement>(null);
@@ -21,17 +21,18 @@ export function StickyArticleTitle({ title }: { title: string }) {
     const siteHeader = document.querySelector<HTMLElement>("header.site");
     setSlot(document.getElementById("article-context"));
     const article = root.closest("article")!;
-    const measuredHeight = () => siteHeader?.getBoundingClientRect().height || FALLBACK_HEADER_HEIGHT;
+    const headerBottom = () => siteHeader?.getBoundingClientRect().bottom || FALLBACK_HEADER_BOTTOM;
     const isPastTitle = () => {
       const target = findTarget();
-      return target ? target.getBoundingClientRect().bottom <= measuredHeight() : false;
+      return target ? target.getBoundingClientRect().bottom <= headerBottom() : false;
     };
     const update = () => {
       setVisible(isPastTitle());
       const bounds = article.getBoundingClientRect();
-      const distance = bounds.height - window.innerHeight + measuredHeight();
-      const fraction = distance > 0 ? (measuredHeight() - bounds.top) / distance : 0;
-      if (progress.current) progress.current.style.transform = `scaleX(${Math.min(1, Math.max(0, fraction))})`;
+      const top = headerBottom();
+      const distance = bounds.height - window.innerHeight + top;
+      const fraction = distance > 0 ? (top - bounds.top) / distance : 0;
+      if (progress.current) progress.current.style.width = `${Math.min(1, Math.max(0, fraction)) * 100}%`;
     };
 
     let frame: number | null = null;
@@ -47,14 +48,14 @@ export function StickyArticleTitle({ title }: { title: string }) {
     let observerHeight = 0;
     const connectObserver = () => {
       if (typeof IntersectionObserver === "undefined") return;
-      const height = measuredHeight();
+      const height = headerBottom();
       if (observer && Math.abs(observerHeight - height) < 1) return;
       observerHeight = height;
       observer?.disconnect();
       observer = new IntersectionObserver((entries) => {
         const entry = entries[entries.length - 1];
         if (!entry) return;
-        setVisible(entry.isIntersecting ? false : entry.boundingClientRect.bottom <= measuredHeight());
+        setVisible(entry.isIntersecting ? false : entry.boundingClientRect.bottom <= headerBottom());
       }, { rootMargin: `-${Math.ceil(height)}px 0px 0px 0px` });
       observer.observe(observedTarget);
     };
@@ -92,7 +93,7 @@ export function StickyArticleTitle({ title }: { title: string }) {
     <>
       <span hidden ref={rootRef} />
       {slot && createPortal(<>
-        <div className="reading-progress" ref={progress} />
+        <div className="reading-progress" aria-hidden="true"><div ref={progress} /></div>
         <div
           className={`sticky-article-title${visible ? " visible" : ""}`}
           role="region"

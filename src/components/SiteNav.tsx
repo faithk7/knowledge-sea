@@ -8,10 +8,10 @@ import { HeaderArticleBackButton } from "./ArticleBackButton";
 import { LibraryTools } from "./LibraryTools";
 
 const items = [
-  { href: "/", label: "首页" },
-  { href: "/search/", label: "文章库" },
-  { href: "/queue/", label: "队列" },
-  { href: "/explore/", label: "探索" },
+  { href: "/", label: "首页", icon: "M3 9q0-1 .9-1.8l5-4.1q1.1-.9 2.2 0l5 4.1Q17 8 17 9v6q0 2-2 2H5q-2 0-2-2ZM8 13h4" },
+  { href: "/search/", label: "文章库", icon: "M3 4v12M7 4v12M11 5l3-1 3 11-3 1Z" },
+  { href: "/explore/", label: "探索", icon: "M17.5 10a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0ZM13 7l-2 4-4 2 2-4Z" },
+  { href: "/queue/", label: "队列", icon: "M3 5h2m4 0h8M3 10h2m4 0h8M3 15h2m4 0h8" },
 ];
 
 export function SiteHeader({ fallbackHref }: { fallbackHref: string }) {
@@ -22,7 +22,12 @@ export function SiteHeader({ fallbackHref }: { fallbackHref: string }) {
   return (
     <header className="site">
       <div className="header-brand">
-        <Link href="/" className="brand" aria-describedby="brand-tagline"><span className="brand-mark" aria-hidden="true">K</span><span>KS</span></Link>
+        <Link href="/" className="brand" aria-label="KS · Knowledge Sea" aria-describedby="brand-tagline">
+          <svg className="brand-mark" aria-hidden="true" viewBox="0 0 36 36">
+            <path d="M7 15q5.5-6 11 0t11 0M7 22q5.5-6 11 0t11 0" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" />
+          </svg>
+          <span>Knowledge Sea</span>
+        </Link>
         <Suspense><HeaderArticleBackButton fallbackHref={fallbackHref} /></Suspense>
       </div>
       <span id="brand-tagline" className="sr-only">{tagline}</span>
@@ -31,7 +36,7 @@ export function SiteHeader({ fallbackHref }: { fallbackHref: string }) {
         <div id="article-context" />
       </div>
       <div className="header-actions">
-        <div id="article-tools" />
+        <div id="article-tools" role="group" aria-label="当前文章" />
         <LibraryTools />
         {process.env.NEXT_PUBLIC_LOCAL_SERVICE === "1" && <QuickCreateDialog />}
       </div>
@@ -121,12 +126,13 @@ function QuickCreateDialog() {
 
 function SiteNav({ current }: { current: string }) {
   return (
-    <nav aria-label="主导航">
-      {items.map(({ href, label }) => {
+    <nav className="segments" aria-label="主导航">
+      {items.map(({ href, label, icon }) => {
         const normalized = href.length > 1 ? href.replace(/\/+$/, "") : href;
         const active = current === normalized || (normalized === "/" && current.startsWith("/articles/"));
         return (
           <Link key={href} href={href} aria-current={active ? "page" : undefined}>
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d={icon} /></svg>
             {label}
           </Link>
         );

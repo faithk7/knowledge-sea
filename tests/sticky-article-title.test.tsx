@@ -7,7 +7,8 @@ import { StickyArticleTitle } from "../src/components/StickyArticleTitle";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const HEADER_HEIGHT = 56;
+const HEADER_HEIGHT = 64;
+const HEADER_TOP = 12;
 const TITLE_HEIGHT = 38;
 let titleTop = 120;
 
@@ -139,7 +140,7 @@ beforeEach(() => {
   Object.defineProperty(globalThis, "ResizeObserver", { configurable: true, writable: true, value: MockResizeObserver });
   Object.defineProperty(window, "ResizeObserver", { configurable: true, writable: true, value: MockResizeObserver });
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.matches("header.site")) return rect(0, HEADER_HEIGHT);
+    if (this.matches("header.site")) return rect(HEADER_TOP, HEADER_HEIGHT);
     if (this.matches("article > header h1")) return rect(titleTop, TITLE_HEIGHT);
     return rect(0, 0);
   });
@@ -214,6 +215,6 @@ describe("StickyArticleTitle", () => {
     const region = container.querySelector<HTMLElement>(".sticky-article-title");
     expect(region?.closest("header.site")).not.toBeNull();
     expect(container.querySelector("header.site .reading-progress")).not.toBeNull();
-    expect(observerRecords.at(-1)?.rootMargin).toBe(`-${HEADER_HEIGHT}px 0px 0px 0px`);
+    expect(observerRecords.at(-1)?.rootMargin).toBe(`-${HEADER_TOP + HEADER_HEIGHT}px 0px 0px 0px`);
   });
 });

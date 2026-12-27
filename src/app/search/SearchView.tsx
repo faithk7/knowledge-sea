@@ -68,22 +68,39 @@ export function SearchView({
 
   return (
     <>
-      <h1>{home ? "精选阅读" : "文章库"}</h1>
-      <p className="page-sub">{home ? "围绕开源软件与编程 Agent 的源码拆解与架构笔记" : "全量检索 Knowledge Sea 的 AI 生成与手动文章"}</p>
-      <SearchForm
-        key={toSearchString({ ...query, page: 1 })}
-        query={query}
-        topics={topics}
-        tags={tags}
-        basePath={basePath}
-        onNavigate={(url) => router.push(url)}
-      />
-      <h2 className="sr-only">文章列表</h2>
+      <div className={home ? "search-panel home" : "search-panel"}>
+        {home && <svg className="seascape" viewBox="0 0 520 154" fill="none" aria-hidden="true">
+          <circle cx="400" cy="61" r="37" fill="#f5bb7f" />
+          <path d="M0 117C215 117 230 55 330 79S440 51 526 55V154H0Z" fill="currentColor" opacity=".13" />
+          <path d="M0 135C165 135 188 71 304 95S425 63 526 80V154H0Z" fill="currentColor" opacity=".25" />
+          <g stroke="currentColor" strokeWidth="2.3" strokeLinecap="round">
+            <path d="M201 51q7-2 12 4 3-7 11-8m12-15q5-1 8 3 3-5 8-5M451 33q6-2 10 2 2-5 8-6" />
+            <path d="M312 29v77" />
+          </g>
+          <path d="M306 34Q299 63 264 89Q287 82 306 88Z" fill="#fffdf6" />
+          <path d="M318 47Q336 63 349 90Q334 85 318 88Z" fill="#fffdf6" />
+          <path d="M312 28v12l19-6Z" fill="#ee9865" />
+          <path d="M259 95Q309 99 360 93L345 111H274Z" fill="var(--accent-strong)" />
+          <path d="M0 135C147 134 191 87 289 105S424 81 526 97V154H0Z" fill="var(--sea)" />
+          <path d="M89 138C251 82 288 137 397 115T525 112" stroke="white" strokeOpacity=".6" strokeWidth="1.5" />
+          <path d="M123 154Q208 110 344 127T526 112V154Z" fill="currentColor" opacity=".36" />
+        </svg>}
+        <h1>{home ? "精选阅读" : "文章库"}</h1>
+        <p className="page-sub">{home ? "围绕开源软件与编程 Agent 的源码拆解与架构笔记" : "按主题、标签和关键词查找文章"}</p>
+        <SearchForm
+          key={query.q}
+          query={query}
+          topics={topics}
+          tags={tags}
+          basePath={basePath}
+          onNavigate={(url) => router.push(url)}
+        />
+      </div>
       {!notesUnavailable && (filtered || index.length > 0) && (
-        <p role="status" aria-live="polite" aria-atomic="true" className="status compact-status">
-          共 {total} 篇{filtered ? "符合条件" : ""}文章
-          {!home && <span>排序：最近更新</span>}
-        </p>
+        <div className="results-heading">
+          <h2>{filtered ? "搜索结果" : "最近更新"}</h2>
+          <span role="status" aria-live="polite" aria-atomic="true" className="status">共 {total} 篇文章</span>
+        </div>
       )}
       {notesUnavailable ? (
         pending ? <p role="status">正在检索笔记…</p> : (

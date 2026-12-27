@@ -50,6 +50,7 @@ export function ExploreView({ showTopicPool = false, onSubmitted }: {
   const [error, setError] = useState("");
   const [status, setStatus] = useState("");
   const [busy, setBusy] = useState(false);
+  const [enqueue, setEnqueue] = useState(true);
   const [pendingTopicId, setPendingTopicId] = useState<string | null>(null);
   const [duplicateTarget, setDuplicateTarget] = useState<DuplicateTarget>(null);
 
@@ -85,7 +86,6 @@ export function ExploreView({ showTopicPool = false, onSubmitted }: {
   const submit = async (form: HTMLFormElement) => {
     if (busy) return;
     const data = new FormData(form);
-    const enqueue = data.get("enqueue") === "on";
     setBusy(true); setError(""); setStatus(""); setDuplicateTarget(null);
     try {
       const response = await fetch("/api/topics/", {
@@ -104,6 +104,7 @@ export function ExploreView({ showTopicPool = false, onSubmitted }: {
         throw new Error(result.error ?? "创建失败");
       }
       form.reset();
+      setEnqueue(true);
       setDuplicateTarget(null);
       const message = enqueue ? "研究任务已提交并加入队列" : "研究主题已保存到待研究列表";
       if (onSubmitted) onSubmitted(message);
@@ -153,22 +154,24 @@ export function ExploreView({ showTopicPool = false, onSubmitted }: {
         panel.querySelector("summary")?.focus();
       }} onSubmit={(e) => { e.preventDefault(); void submit(e.currentTarget); }}>
         {showTopicPool && <h2>提交源码研究任务</h2>}
-        <label>GitHub 仓库 URL<textarea ref={repos} name="repos" rows={2} placeholder="https://github.com/owner/repo" aria-describedby={hintId} /></label>
-        <small id={hintId} className="hint">粘贴链接即可按默认要求开始分析。可填多个仓库，每行一个，最多 5 个。</small>
+        <label>GitHub 仓库链接<textarea ref={repos} name="repos" rows={2} placeholder="https://github.com/owner/repo" aria-describedby={hintId} /></label>
+        <small id={hintId} className="hint">每行一个链接，最多 5 个。</small>
         <details>
           <summary>自定义研究选项</summary>
           <div className="research-options">
             <label>研究主题<input name="title" maxLength={160} placeholder="留空时使用仓库名称" /></label>
             <label>研究要求<textarea name="prompt" rows={4} maxLength={20000} placeholder="留空时以高密度 Mermaid 图解 + 可复现核心源码片段拆解架构、核心链路、状态边界与关键机制。" /></label>
-            <label>Harness Profile<select name="profileId" defaultValue="deep-research-default">{profiles.map((p) => <option key={p.id} value={p.id}>{p.id} · {p.model}</option>)}</select></label>
+            <label>研究配置<select name="profileId" defaultValue="deep-research-default">{profiles.map((p) => <option key={p.id} value={p.id}>{p.id} · {p.model}</option>)}</select></label>
             <fieldset><legend>建议主题分类</legend>{topicsTerms.map((t) => <label className="check" key={t.id}><input type="checkbox" name="suggestedTopics" value={t.id} />{t.label}</label>)}</fieldset>
             <fieldset><legend>建议标签</legend>{tagsTerms.map((t) => <label className="check" key={t.id}><input type="checkbox" name="suggestedTags" value={t.id} />{t.label}</label>)}</fieldset>
-            <label className="check"><input type="checkbox" name="enqueue" defaultChecked />立即加入生成队列（不选则保存到待研究列表）</label>
           </div>
         </details>
-        <button type="submit" aria-keyshortcuts="Meta+Enter" aria-disabled={busy} aria-busy={busy}>
-          {busy ? "提交中…" : <>提交研究任务 <span aria-hidden="true">⌘↵</span></>}
-        </button>
+        <div className="research-actions">
+          <label className="check"><input type="checkbox" name="enqueue" checked={enqueue} onChange={event => setEnqueue(event.target.checked)} />立即加入生成队列</label>
+          <button type="submit" aria-keyshortcuts="Meta+Enter" aria-disabled={busy} aria-busy={busy}>
+            {busy ? "提交中…" : <>{enqueue ? "提交研究任务" : "保存到主题池"} <span aria-hidden="true">⌘↵</span></>}
+          </button>
+        </div>
       </form>
       <div role="status" aria-atomic="true">{status}</div>
       {error && <p className="error" role="alert">
@@ -186,7 +189,7 @@ export function ExploreView({ showTopicPool = false, onSubmitted }: {
               <p className="topic-summary">{topicSummaryText(topic)}</p>
               <div className="meta">
                 <span className={`status-badge ${topic.status}`}>{topic.status === "backlog" ? "待研究" : jobLabels[topic.status]}</span>
-                {job && <Link href={`/queue/?job=${job.id}`}>任务 {jobLabels[job.status]}</Link>}
+                {job && <Link href={`/queue/?job=${job.id}`} title={jobLabels[job.status]}>查看任务</Link>}
                 {topic.resultSlug && <Link href={`/articles/${topic.resultSlug}/`}>阅读成果</Link>}
                 {topic.status === "backlog" && <button type="button" className="secondary" disabled={pending} aria-busy={pending} onClick={() => void enqueueTopic(topic)}>{pending ? "加入中…" : "加入队列"}</button>}
               </div>

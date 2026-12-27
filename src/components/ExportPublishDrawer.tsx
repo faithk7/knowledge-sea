@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { composeNotesMarkdown } from "../lib/export/notes-markdown";
 import type { DetectedKuEnvironment, ExportNote, KuPreflightResult, PublishSettings, PublishTargetRecord, WeChatExportResult, WeChatPrepareResult, XArticleExportResult, XArticleMediaAsset } from "../lib/export/types";
 import { copyWeChatHtml, downloadWeChatHtml, exportWeChatMp, getWeChatMermaidBlocks, rasterizeMermaidDiagrams } from "../lib/export/wechat-mp";
@@ -22,61 +22,13 @@ type ExportPublishDrawerProps = {
 };
 
 const colors = {
-  fg: "var(--fg)",
-  muted: "var(--muted)",
   line: "var(--line)",
-  lineStrong: "var(--line-strong)",
   surface: "var(--surface)",
   surfaceSoft: "var(--surface-soft)",
   accent: "var(--accent)",
   accentSoft: "var(--accent-soft)",
   danger: "var(--danger-fg)",
   success: "var(--success-fg)",
-};
-
-const panelStyle: CSSProperties = {
-  width: "min(680px, 100vw)",
-  height: "100%",
-  overflowY: "auto",
-  padding: "1.1rem 1.25rem 2rem",
-  color: colors.fg,
-  background: colors.surface,
-  borderLeft: `1px solid ${colors.line}`,
-  boxShadow: "var(--shadow-overlay)",
-};
-
-const sectionStyle: CSSProperties = {
-  marginTop: "1rem",
-  padding: "1rem",
-  background: colors.surfaceSoft,
-  border: `1px solid ${colors.line}`,
-  borderRadius: 12,
-};
-
-const inputStyle: CSSProperties = {
-  width: "100%",
-  minHeight: "2.35rem",
-  marginTop: ".28rem",
-  padding: ".45rem .65rem",
-  color: colors.fg,
-  background: colors.surface,
-  border: `1px solid ${colors.lineStrong}`,
-  borderRadius: 9,
-};
-
-const smallButtonStyle: CSSProperties = {
-  minHeight: "2.1rem",
-  padding: ".32rem .68rem",
-  borderRadius: 8,
-  fontSize: ".88rem",
-};
-
-const secondaryButtonStyle: CSSProperties = {
-  ...smallButtonStyle,
-  color: colors.fg,
-  background: colors.surface,
-  border: `1px solid ${colors.line}`,
-  boxShadow: "none",
 };
 
 function mutationHeaders() {
@@ -562,32 +514,25 @@ export function ExportPublishDrawer({ open, onClose, slug, articleTitle, notes, 
         event.stopPropagation();
         onClose();
       }}>
-      <section style={panelStyle}>
+      <section>
         <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: "1rem" }}>
           <div>
             <h2 style={{ margin: 0, fontSize: "1.35rem" }}>导出与发布</h2>
             <p className="hint" style={{ margin: ".3rem 0 0" }}>{articleTitle}</p>
           </div>
-          <button ref={closeRef} type="button" style={secondaryButtonStyle} onClick={onClose}>关闭</button>
+          <button ref={closeRef} type="button" className="secondary" onClick={onClose}>关闭</button>
         </div>
 
         {!local ? (
-          <p style={sectionStyle}>导出与发布只在本地工作台模式可用。</p>
+          <p className="export-section">导出与发布只在本地工作台模式可用。</p>
         ) : (
           <>
-            <div role="tablist" aria-label="导出目标" style={{ display: "flex", gap: ".5rem", marginTop: "1rem" }}>
+            <div role="group" aria-label="导出目标" className="segments">
               {(["wechat-mp", "x-article", "baidu-ku"] as const).map((item) => (
                 <button
                   key={item}
                   type="button"
-                  role="tab"
-                  aria-selected={target === item}
-                  style={{
-                    ...secondaryButtonStyle,
-                    color: target === item ? colors.accent : colors.muted,
-                    background: target === item ? colors.accentSoft : colors.surface,
-                    borderColor: target === item ? colors.accent : colors.line,
-                  }}
+                  aria-pressed={target === item}
                   onClick={() => setTarget(item)}
                 >
                   {item === "wechat-mp" ? "微信公众号" : item === "x-article" ? "X Articles" : "如流知识库 (Ku)"}
@@ -595,7 +540,7 @@ export function ExportPublishDrawer({ open, onClose, slug, articleTitle, notes, 
               ))}
             </div>
 
-            <section style={sectionStyle} aria-labelledby="export-notes-title">
+            <section className="export-section" aria-labelledby="export-notes-title">
               <h3 id="export-notes-title" style={{ margin: 0, fontSize: "1rem" }}>文章笔记</h3>
               <label className="check" style={{ marginTop: ".55rem" }}>
                 <input type="checkbox" checked={includeNotes} onChange={(event) => setIncludeNotes(event.target.checked)} />
@@ -616,7 +561,7 @@ export function ExportPublishDrawer({ open, onClose, slug, articleTitle, notes, 
                     </label>
                   </div>
                   {noteMode === "individual" && (
-                    <div style={{ maxHeight: 150, overflowY: "auto", marginTop: ".55rem", padding: ".5rem", background: colors.surface, border: `1px solid ${colors.line}`, borderRadius: 8 }}>
+                    <div style={{ maxHeight: 150, overflowY: "auto", marginTop: ".55rem", padding: ".5rem", background: colors.surface, border: `1px solid ${colors.line}`, borderRadius: "var(--radius-sm)" }}>
                       {notes.length === 0 ? <span className="hint">暂无笔记</span> : notes.map((note) => (
                         <label key={note.id} style={{ display: "flex", gap: ".45rem", alignItems: "flex-start", margin: ".35rem 0" }}>
                           <input type="checkbox" checked={selectedNoteIds.has(note.id)} onChange={() => toggleNote(note.id)} />
@@ -631,10 +576,10 @@ export function ExportPublishDrawer({ open, onClose, slug, articleTitle, notes, 
             </section>
 
             {target === "wechat-mp" && (
-              <section style={sectionStyle} aria-labelledby="wechat-export-title">
+              <section className="export-section" aria-labelledby="wechat-export-title">
                 <div style={{ display: "flex", justifyContent: "space-between", gap: "1rem", alignItems: "center" }}>
                   <h3 id="wechat-export-title" style={{ margin: 0, fontSize: "1rem" }}>微信公众号 HTML</h3>
-                  <button type="button" style={secondaryButtonStyle} disabled={wechatStatus === "loading" || wechatStatus === "rasterizing"} onClick={() => void prepareWeChatRef.current()}>
+                  <button type="button" className="secondary" disabled={wechatStatus === "loading" || wechatStatus === "rasterizing"} onClick={() => void prepareWeChatRef.current()}>
                     {wechatStatus === "loading" ? "准备中…" : wechatStatus === "rasterizing" ? "栅格化 Mermaid…" : "重新生成"}
                   </button>
                 </div>
@@ -651,7 +596,7 @@ export function ExportPublishDrawer({ open, onClose, slug, articleTitle, notes, 
                       <span className="hint">HTML {formatBytes(wechatResult.audit.payloadBytes)}</span>
                       <span className="hint">笔记 {wechatResult.audit.notesCount}</span>
                     </div>
-                    <div style={{ marginTop: ".75rem", padding: ".7rem", borderRadius: 8, background: auditErrorCount ? "var(--warn-bg)" : colors.accentSoft }}>
+                    <div style={{ marginTop: ".75rem", padding: ".7rem", borderRadius: "var(--radius-sm)", background: auditErrorCount ? "var(--warn-bg)" : colors.accentSoft }}>
                       <strong style={{ color: auditErrorCount ? "var(--warn-fg)" : colors.accent }}>{auditErrorCount ? `预检查发现 ${auditErrorCount} 个错误` : "预检查通过"}</strong>
                       {wechatResult.audit.issues.length > 0 && (
                         <ul style={{ margin: ".35rem 0 0 1.1rem", padding: 0 }}>
@@ -659,12 +604,12 @@ export function ExportPublishDrawer({ open, onClose, slug, articleTitle, notes, 
                         </ul>
                       )}
                     </div>
-                    <div style={{ maxHeight: 360, overflowY: "auto", marginTop: ".8rem", padding: "1rem", background: "#ffffff", color: "#222", border: `1px solid ${colors.line}`, borderRadius: 10 }}>
+                    <div style={{ maxHeight: 360, overflowY: "auto", marginTop: ".8rem", padding: "1rem", background: "#ffffff", color: "#222", border: `1px solid ${colors.line}`, borderRadius: "var(--radius-sm)" }}>
                       <div dangerouslySetInnerHTML={{ __html: wechatResult.html }} />
                     </div>
                     <div style={{ display: "flex", flexWrap: "wrap", gap: ".6rem", marginTop: ".8rem" }}>
-                      <button type="button" style={smallButtonStyle} onClick={() => void copyWeChat()}>复制到微信</button>
-                      <button type="button" style={secondaryButtonStyle} onClick={() => downloadWeChatHtml(wechatResult.html, articleTitle, slug)}>下载 HTML</button>
+                      <button type="button" onClick={() => void copyWeChat()}>复制到微信</button>
+                      <button type="button" className="secondary" onClick={() => downloadWeChatHtml(wechatResult.html, articleTitle, slug)}>下载 HTML</button>
                       {copyMessage && <span className="hint" role="status">{copyMessage}</span>}
                     </div>
                   </>
@@ -673,13 +618,13 @@ export function ExportPublishDrawer({ open, onClose, slug, articleTitle, notes, 
             )}
 
             {target === "x-article" && (
-              <section style={sectionStyle} aria-labelledby="x-article-export-title">
+              <section className="export-section" aria-labelledby="x-article-export-title">
                 <div style={{ display: "flex", justifyContent: "space-between", gap: "1rem", alignItems: "flex-start" }}>
                   <div>
                     <h3 id="x-article-export-title" style={{ margin: 0, fontSize: "1rem" }}>X Articles 导出</h3>
                     <a href="https://x.com/compose/articles" target="_blank" rel="noreferrer" style={{ fontSize: ".88rem" }}>打开 X Articles 编辑器 ↗</a>
                   </div>
-                  <button type="button" style={secondaryButtonStyle} disabled={xStatus === "loading" || xStatus === "rasterizing"} onClick={() => void prepareXArticleRef.current()}>
+                  <button type="button" className="secondary" disabled={xStatus === "loading" || xStatus === "rasterizing"} onClick={() => void prepareXArticleRef.current()}>
                     {xStatus === "loading" ? "准备中…" : xStatus === "rasterizing" ? "栅格化 Mermaid…" : "重新生成"}
                   </button>
                 </div>
@@ -697,7 +642,7 @@ export function ExportPublishDrawer({ open, onClose, slug, articleTitle, notes, 
                       <span className="hint">纯文本 {xResult.plainText.length} 字符 · {formatBytes(xResult.audit.plainTextBytes)}</span>
                       <span className="hint">笔记 {xResult.audit.notesCount}</span>
                     </div>
-                    <div style={{ marginTop: ".75rem", padding: ".7rem", borderRadius: 8, background: xAuditErrorCount ? "var(--warn-bg)" : colors.accentSoft }}>
+                    <div style={{ marginTop: ".75rem", padding: ".7rem", borderRadius: "var(--radius-sm)", background: xAuditErrorCount ? "var(--warn-bg)" : colors.accentSoft }}>
                       <strong style={{ color: xAuditErrorCount ? "var(--warn-fg)" : colors.accent }}>{xAuditErrorCount ? `预检查发现 ${xAuditErrorCount} 个错误` : "预检查通过"}</strong>
                       {xResult.audit.issues.length > 0 && (
                         <ul style={{ margin: ".35rem 0 0 1.1rem", padding: 0 }}>
@@ -706,33 +651,33 @@ export function ExportPublishDrawer({ open, onClose, slug, articleTitle, notes, 
                       )}
                     </div>
                     <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: ".6rem", marginTop: ".8rem" }}>
-                      <button type="button" style={secondaryButtonStyle} onClick={() => void copyXTitle()}>复制标题</button>
-                      <button type="button" style={smallButtonStyle} onClick={() => void copyXBody()}>复制正文到 X</button>
-                      <button type="button" style={secondaryButtonStyle} onClick={() => downloadXArticleHtml(xResult.html, xResult.title, slug)}>下载 HTML</button>
+                      <button type="button" className="secondary" onClick={() => void copyXTitle()}>复制标题</button>
+                      <button type="button" onClick={() => void copyXBody()}>复制正文到 X</button>
+                      <button type="button" className="secondary" onClick={() => downloadXArticleHtml(xResult.html, xResult.title, slug)}>下载 HTML</button>
                       {xMessage && <span className="hint" role="status">{xMessage}</span>}
                     </div>
                     {xResult.mediaAssets.length > 0 && (
-                      <div style={{ marginTop: ".9rem", padding: ".75rem", background: colors.surface, border: `1px solid ${colors.line}`, borderRadius: 9 }}>
+                      <div style={{ marginTop: ".9rem", padding: ".75rem", background: colors.surface, border: `1px solid ${colors.line}`, borderRadius: "var(--radius-sm)" }}>
                         <strong>图片与图表资源（PNG）</strong>
                         <p className="hint" style={{ margin: ".35rem 0 .65rem" }}>X Articles 粘贴正文时会移除内嵌图片；请在正文编号的 [图 N] 占位符处逐张粘贴或上传下列图片。</p>
                         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: ".65rem" }}>
                           {xResult.mediaAssets.map((asset) => (
-                            <div key={`${asset.index}-${asset.filename}`} style={{ padding: ".55rem", border: `1px solid ${colors.line}`, borderRadius: 8, background: colors.surfaceSoft }}>
-                              <img src={asset.dataUri} alt={asset.alt || asset.filename} style={{ display: "block", width: "100%", maxHeight: 110, objectFit: "contain", background: "#fff", borderRadius: 6 }} />
+                            <div key={`${asset.index}-${asset.filename}`} style={{ padding: ".55rem", border: `1px solid ${colors.line}`, borderRadius: "var(--radius-sm)", background: colors.surfaceSoft }}>
+                              <img src={asset.dataUri} alt={asset.alt || asset.filename} style={{ display: "block", width: "100%", maxHeight: 110, objectFit: "contain", background: "#fff", borderRadius: "var(--radius-xs)" }} />
                               <div style={{ marginTop: ".45rem", fontSize: ".84rem", overflowWrap: "anywhere" }}>
                                 <strong>#{asset.index}</strong> {asset.caption || asset.alt || asset.filename}<br />
                                 <span className="hint">{asset.filename} · {formatBytes(asset.bytes)}</span>
                               </div>
                               <div style={{ display: "flex", gap: ".45rem", marginTop: ".5rem" }}>
-                                <button type="button" style={secondaryButtonStyle} onClick={() => void copyXAsset(asset)}>复制 PNG</button>
-                                <button type="button" style={secondaryButtonStyle} onClick={() => downloadMediaAsset(asset)}>下载 PNG</button>
+                                <button type="button" className="secondary" onClick={() => void copyXAsset(asset)}>复制 PNG</button>
+                                <button type="button" className="secondary" onClick={() => downloadMediaAsset(asset)}>下载 PNG</button>
                               </div>
                             </div>
                           ))}
                         </div>
                       </div>
                     )}
-                    <div style={{ maxHeight: 360, overflowY: "auto", marginTop: ".8rem", padding: "1rem", background: "#ffffff", color: "#222", border: `1px solid ${colors.line}`, borderRadius: 10 }}>
+                    <div style={{ maxHeight: 360, overflowY: "auto", marginTop: ".8rem", padding: "1rem", background: "#ffffff", color: "#222", border: `1px solid ${colors.line}`, borderRadius: "var(--radius-sm)" }}>
                       <div dangerouslySetInnerHTML={{ __html: xResult.html }} />
                     </div>
                   </>
@@ -741,7 +686,7 @@ export function ExportPublishDrawer({ open, onClose, slug, articleTitle, notes, 
             )}
 
             {target === "baidu-ku" && (
-              <section style={sectionStyle} aria-labelledby="ku-publish-title">
+              <section className="export-section" aria-labelledby="ku-publish-title">
                 <h3 id="ku-publish-title" style={{ margin: 0, fontSize: "1rem" }}>发布到如流知识库</h3>
                 <p className="hint" style={{ margin: ".35rem 0 0" }}>通过 DeepSeek Harness（DSH）按 <code>ku-md-upload</code> 规范自动修复格式隐患、发布并完成 JSON 回读验证。</p>
                 <div style={{ display: "flex", flexWrap: "wrap", gap: ".4rem 1rem", marginTop: ".65rem" }}>
@@ -770,40 +715,40 @@ export function ExportPublishDrawer({ open, onClose, slug, articleTitle, notes, 
                     {savedTarget.lastVerifiedAt ? ` · 最近验证 ${new Date(savedTarget.lastVerifiedAt).toLocaleString()}` : ""}
                   </p>
                 )}
-                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(230px, 1fr))", gap: ".75rem", marginTop: ".65rem" }}>
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(230px, 100%), 1fr))", gap: ".75rem", marginTop: ".65rem" }}>
                   {kuMode === "update" ? (
                     <label>Ku 文档 URL 或 docId
-                      <input style={inputStyle} value={docInput} onChange={(event) => setDocInput(event.target.value)} placeholder="https://ku.baidu-int.com/knowledge/..." />
+                      <input type="text" value={docInput} onChange={(event) => setDocInput(event.target.value)} placeholder="https://ku.baidu-int.com/knowledge/..." />
                     </label>
                   ) : (
                     <label>新文档标题
-                      <input style={inputStyle} value={kuTitle} onChange={(event) => setKuTitle(event.target.value)} />
+                      <input type="text" value={kuTitle} onChange={(event) => setKuTitle(event.target.value)} />
                     </label>
                   )}
                   <label>UUAP username（可选，自动识别）
-                    <input style={inputStyle} value={username} onChange={(event) => setUsername(event.target.value)} placeholder={detectedKu?.uuapUsername ? `默认：${detectedKu.uuapUsername}` : "自动读取本机环境"} autoComplete="username" />
+                    <input type="text" value={username} onChange={(event) => setUsername(event.target.value)} placeholder={detectedKu?.uuapUsername ? `默认：${detectedKu.uuapUsername}` : "自动读取本机环境"} autoComplete="username" />
                   </label>
                   <label>repoId（可选，默认个人知识库）
-                    <input style={inputStyle} value={repoId} onChange={(event) => setRepoId(event.target.value)} placeholder={detectedKu?.kuRepoId ? `默认：${detectedKu.kuRepoName || ""} (${detectedKu.kuRepoId})` : "留空使用个人知识库"} />
+                    <input type="text" value={repoId} onChange={(event) => setRepoId(event.target.value)} placeholder={detectedKu?.kuRepoId ? `默认：${detectedKu.kuRepoName || ""} (${detectedKu.kuRepoId})` : "留空使用个人知识库"} />
                   </label>
                   <label>parentDocId（可选，默认智能体创作空间）
-                    <input style={inputStyle} value={parentDocId} onChange={(event) => setParentDocId(event.target.value)} placeholder="留空默认写入「智能体创作空间」" />
+                    <input type="text" value={parentDocId} onChange={(event) => setParentDocId(event.target.value)} placeholder="留空默认写入「智能体创作空间」" />
                   </label>
                 </div>
                 <div style={{ display: "flex", gap: ".6rem", marginTop: ".8rem" }}>
-                  <button type="button" style={smallButtonStyle} disabled={preflightBusy} aria-busy={preflightBusy} onClick={() => void runPreflight()}>
+                  <button type="button" disabled={preflightBusy} aria-busy={preflightBusy} onClick={() => void runPreflight()}>
                     {preflightBusy ? "检查中…" : "运行预检查"}
                   </button>
                 </div>
                 {preflightError && <p className="error" role="alert">{preflightError}</p>}
                 {preflight && (
                   <div style={{ marginTop: ".8rem", display: "grid", gap: ".7rem" }}>
-                    <div style={{ padding: ".65rem", borderRadius: 8, background: colors.surface }}>
+                    <div style={{ padding: ".65rem", borderRadius: "var(--radius-sm)", background: colors.surface }}>
                       <strong>能力状态</strong>
                       <div className="hint">ku CLI：{preflight.capabilities.kuCli ? "可用" : "缺失"} · python3：{preflight.capabilities.python3 ? "可用" : "缺失"} · authEnv：{preflight.capabilities.authEnv ? "已配置" : "缺失"}</div>
                     </div>
                     {hasDiagramHardBlock && (
-                      <div style={{ padding: ".65rem", borderRadius: 8, background: "var(--warn-bg)", color: "var(--warn-fg)" }}>
+                      <div style={{ padding: ".65rem", borderRadius: "var(--radius-sm)", background: "var(--warn-bg)", color: "var(--warn-fg)" }}>
                         <strong>硬阻断：目标文档含原生 &lt;diagram&gt;</strong>
                         <p style={{ margin: ".3rem 0" }}>{preflight.hardBlock || `检测到 ${preflight.diagramCount} 个原生 diagram；cover 会把它们降级成纯文本。`}</p>
                         <label className="check">
@@ -821,7 +766,6 @@ export function ExportPublishDrawer({ open, onClose, slug, articleTitle, notes, 
                     <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: ".6rem" }}>
                       <button
                         type="button"
-                        style={smallButtonStyle}
                         disabled={publishBusy || !kuCanAttempt || (hasDiagramHardBlock && !confirmDiagramOverwrite)}
                         onClick={() => void startPublish()}
                       >
@@ -834,10 +778,10 @@ export function ExportPublishDrawer({ open, onClose, slug, articleTitle, notes, 
                 {publishError && <p className="error" role="alert">{publishError}</p>}
                 {publishMessage && <p className="hint" role="status">{publishMessage}</p>}
                 {jobId && (
-                  <div style={{ marginTop: ".8rem", padding: ".75rem", background: colors.surface, border: `1px solid ${colors.line}`, borderRadius: 9 }}>
+                  <div style={{ marginTop: ".8rem", padding: ".75rem", background: colors.surface, border: `1px solid ${colors.line}`, borderRadius: "var(--radius-sm)" }}>
                     <div style={{ display: "flex", justifyContent: "space-between", gap: ".7rem", alignItems: "center" }}>
                       <strong>发布任务 {job?.status ?? "queued"}</strong>
-                      {(job?.status === "queued" || job?.status === "running") && <button type="button" style={secondaryButtonStyle} onClick={() => void cancelJob()}>取消任务</button>}
+                      {(job?.status === "queued" || job?.status === "running") && <button type="button" className="secondary" onClick={() => void cancelJob()}>取消任务</button>}
                     </div>
                     {docUrl && job?.status === "done" && (
                       <p>

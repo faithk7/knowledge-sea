@@ -45,6 +45,7 @@ describe("theme resolution", () => {
   });
 
   it("reads only explicit persisted preferences and applies system as no data-theme", () => {
+    expect(readThemePreference({ getItem: () => null })).toBe("light");
     expect(readThemePreference({ getItem: () => "dark" })).toBe("dark");
     expect(readThemePreference({ getItem: () => "light" })).toBe("light");
     expect(readThemePreference({ getItem: () => "unexpected" })).toBe("system");

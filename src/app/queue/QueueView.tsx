@@ -213,13 +213,13 @@ export function QueueView({ articleTitles }: { articleTitles: Record<string, str
   return (
     <>
       <div className="page-head">
-        <div><h1>任务队列</h1><p className="page-sub">研究、改写与发布任务的统一调度记录</p></div>
+        <div><h1>任务队列</h1><p className="page-sub">查看研究、改写与发布任务的进度和结果</p></div>
         <button type="button" aria-haspopup="dialog" onClick={create}>＋ 新建研究任务 <kbd>⌘N</kbd></button>
       </div>
       <h2 className="sr-only">任务列表</h2>
-      <div className="queue-tabs" role="group" aria-label="按任务状态筛选">
+      <div className="queue-tabs segments" role="group" aria-label="按任务状态筛选">
         {(["all", "running", "queued", "done", "failed", "cancelled"] as const).map(value => (
-          <button type="button" key={value} className="filter-pill" aria-pressed={filter === value}
+          <button type="button" key={value} aria-pressed={filter === value}
             onClick={() => { setFilter(value); setConfirmDelete(null); setExpanded(null); }}>
             {value === "all" ? "全部" : jobLabels[value]}
             <span>{value === "all" ? jobs.length : jobs.filter(job => job.status === value).length}</span>
@@ -270,11 +270,14 @@ export function QueueView({ articleTitles }: { articleTitles: Record<string, str
             <article className="card" key={job.id}>
               <h3><span className={`status-badge ${job.status}`}>{jobLabels[job.status]}</span>{titleSlug ? <Link href={`/articles/${titleSlug}/`}>{title}</Link> : title}</h3>
               <div className="meta">
-                <span>{job.profileId}</span><span>优先级 {job.priority}</span><span>尝试 {job.attempts}/{job.maxAttempts}</span>
+                {job.finishedAt ? <time>结束 {new Date(job.finishedAt).toLocaleString()}</time> :
+                  <time>创建 {new Date(job.createdAt).toLocaleString()}</time>}
+                <span>{job.profileId}</span>
+                {(!finished || isExpanded) && <span>优先级 {job.priority}</span>}
+                <span>尝试 {job.attempts}/{job.maxAttempts}</span>
                 {job.rateLimitRetries > 0 && <span>限流重试 {job.rateLimitRetries} 次</span>}
-                <time>创建 {new Date(job.createdAt).toLocaleString()}</time>
-                {job.startedAt ? <time>开始 {new Date(job.startedAt).toLocaleString()}</time> : null}
-                {job.finishedAt ? <time>结束 {new Date(job.finishedAt).toLocaleString()}</time> : null}
+                {isExpanded && job.finishedAt && <time>创建 {new Date(job.createdAt).toLocaleString()}</time>}
+                {isExpanded && job.startedAt && <time>开始 {new Date(job.startedAt).toLocaleString()}</time>}
               </div>
               <AttemptClock job={job} now={now} />
               {job.status === "queued" && job.rateLimitWaitMs > 0 && !job.error && (
@@ -295,7 +298,7 @@ export function QueueView({ articleTitles }: { articleTitles: Record<string, str
                 {kuDocLink && <a href={kuDocLink} target="_blank" rel="noreferrer">查看如流文档 ↗</a>}
                 {slug && <Link href={`/articles/${slug}/`}>{job.type === "publish_baidu_ku" ? "阅读原文" : "阅读成果"}</Link>}
                 {job.status === "queued" && <><button type="button" className="secondary" disabled={jobBusy} aria-busy={pendingKey("up")} onClick={() => void action(job, "up")}>{pendingKey("up") ? "处理中…" : "上调"}</button><button type="button" className="secondary" disabled={jobBusy} aria-busy={pendingKey("down")} onClick={() => void action(job, "down")}>{pendingKey("down") ? "处理中…" : "下调"}</button></>}
-                <button type="button" className="secondary" id={toggleId} aria-expanded={isExpanded} aria-controls={logsId} onClick={() => setExpanded(isExpanded ? null : job.id)}>{isExpanded ? "收起日志" : "运行日志"}</button>
+                <button type="button" className="secondary" id={toggleId} aria-expanded={isExpanded} aria-controls={logsId} onClick={() => setExpanded(isExpanded ? null : job.id)}>{isExpanded ? "收起详情" : "详情与日志"}</button>
                 {finished && (
                   <button type="button" className="secondary delete-record" id={`job-delete-${job.id}`}
                     aria-label={`删除记录：${title}`} aria-expanded={confirming} disabled={jobBusy}

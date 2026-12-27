@@ -620,10 +620,20 @@ describe("desktop queue explore layout", () => {
   it("keeps the library on its own route while adding and removing filters", async () => {
     vi.stubEnv("NEXT_PUBLIC_LOCAL_SERVICE", "1");
     window.history.replaceState(null, "", "/search/");
-    vi.stubGlobal("fetch", vi.fn(async () => json({ ...taxonomy, articles: [meta], items: [meta], total: 1, page: 1, pageCount: 1 })));
+    vi.stubGlobal("fetch", vi.fn(async () => json({
+      ...taxonomy, tags: [{ id: "sdk", label: "SDK" }], articles: [{ ...meta, tags: ["sdk"] }],
+      items: [meta], total: 1, page: 1, pageCount: 1,
+    })));
     const container = await render(<App />);
     expect(container.querySelector("h1")?.textContent).toBe("文章库");
     expect(container.querySelector('nav a[aria-current="page"]')?.textContent).toBe("文章库");
+    const toggle = container.querySelector<HTMLButtonElement>(".tag-toggle")!;
+    expect(container.querySelector("#tag-drawer")?.hasAttribute("hidden")).toBe(true);
+    await click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    await act(async () => { document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true })); });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(toggle);
     await click(container.querySelector('input[name="topic"]'));
     expect(window.location.pathname + window.location.search).toBe("/search/?topic=agents");
     await click(container.querySelector('.active-filters button'));
@@ -705,13 +715,18 @@ describe("desktop queue explore layout", () => {
     prompt.closest("details")!.open = true;
     prompt.value = "分析架构";
     container.querySelector<HTMLInputElement>('input[name="title"]')!.value = "主题";
-    container.querySelector<HTMLInputElement>('input[name="enqueue"]')!.checked = false;
+    const enqueue = container.querySelector<HTMLInputElement>('input[name="enqueue"]')!;
+    expect(enqueue.closest("details")).toBeNull();
+    await click(enqueue);
+    expect(container.querySelector('button[type="submit"]')?.textContent).toContain("保存到主题池");
     expect(await pressEnter(prompt)).toBe(false);
     expect(await pressEnter(prompt, { metaKey: true, isComposing: true })).toBe(false);
     await pressEnter(prompt, { metaKey: true, repeat: true });
     expect(posts).toHaveLength(0);
     expect(await pressEnter(prompt, { metaKey: true })).toBe(true);
     expect(posts).toMatchObject([{ title: "主题", prompt: "分析架构", enqueue: false }]);
+    expect(enqueue.checked).toBe(true);
+    expect(container.querySelector('button[type="submit"]')?.textContent).toContain("提交研究任务");
   });
 
   it("submits once on the first click and shows feedback while refreshing the queue", async () => {

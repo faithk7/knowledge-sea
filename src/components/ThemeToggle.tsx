@@ -67,7 +67,7 @@ export function ThemeToggle() {
   const effective = resolveTheme(preference, systemDark);
 
   return (
-    <div className="theme-toggle" role="group" aria-label="主题模式">
+    <div className="theme-toggle segments" role="group" aria-label="主题模式">
       {items.map(({ value, label, icon }) => (
         <button
           key={value}

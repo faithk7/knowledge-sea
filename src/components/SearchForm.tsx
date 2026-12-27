@@ -20,7 +20,10 @@ export function SearchForm({ query, topics = [], tags = [], basePath = "/", onNa
   const tagToggle = useRef<HTMLButtonElement>(null);
   const [expanded, setExpanded] = useState(current.tags.length > 0);
   useEffect(() => {
-    if (!home || !expanded) return;
+    if (current.tags.length) setExpanded(true);
+  }, [current.tags.length]);
+  useEffect(() => {
+    if (!expanded) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (
         event.key !== "Escape" ||
@@ -39,7 +42,7 @@ export function SearchForm({ query, topics = [], tags = [], basePath = "/", onNa
     };
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [home, expanded]);
+  }, [expanded]);
   const navigate = (changes: Partial<Query>) => {
     const url = basePath + toSearchString({ ...current, q: input.current?.value ?? current.q, ...changes, page: 1 });
     if (onNavigate) onNavigate(url);
@@ -67,13 +70,14 @@ export function SearchForm({ query, topics = [], tags = [], basePath = "/", onNa
     </div>
   );
   const flags = local && (
-    <div className="filter-pills">
+    <div className="filter-pills" role="group" aria-label="搜索范围">
       <label className="filter-pill flag">
         <input className="sr-only" type="checkbox" name="starred" value="1" checked={current.starred} onChange={() => navigate({ starred: !current.starred })} />
-        <span aria-hidden="true">☆</span>仅星标
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m10 2 2.45 5.1 5.55.8-4 3.95.95 5.6L10 14.8l-4.95 2.65.95-5.6-4-3.95 5.55-.8Z" /></svg>仅星标
       </label>
       <label className="filter-pill flag">
         <input className="sr-only" type="checkbox" name="notes" value="1" checked={current.includeNotes} onChange={() => navigate({ includeNotes: !current.includeNotes })} />
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 3h10q2 0 2 2v7l-5 5H5q-2 0-2-2V5q0-2 2-2Zm7 14v-5h5M7 7h6m-6 3h2" /></svg>
         {home ? "含笔记" : "含笔记与问答"}
       </label>
     </div>
@@ -98,7 +102,7 @@ export function SearchForm({ query, topics = [], tags = [], basePath = "/", onNa
             <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.75" /><path d="m13 13 4.5 4.5" /></svg>
           </button>
           <input id="q" ref={input} name="q" type="search" maxLength={LIMITS.q} defaultValue={current.q}
-            placeholder={local ? "搜索标题、正文、笔记关键词" : "搜索标题、正文关键词"}
+            placeholder={current.includeNotes ? "搜索文章、笔记与问答" : "搜索标题、正文或标签"}
             aria-describedby="search-filter-hint"
             onKeyDown={(event) => {
               if (
@@ -121,21 +125,18 @@ export function SearchForm({ query, topics = [], tags = [], basePath = "/", onNa
             else input.current?.focus();
           }}>×</button>
         </div>
-        {home && flags}
-        {home && tags.length > 0 && (
+        {flags}
+        {tags.length > 0 && (
           <button ref={tagToggle} type="button" className="secondary tag-toggle" aria-controls="tag-drawer" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
-            标签筛选 {current.tags.length || ""} {expanded ? "⌃" : "⌄"}
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2 6h3m4 0h9M2 14h9m4 0h3" /><circle cx="7" cy="6" r="2" /><circle cx="13" cy="14" r="2" /></svg>
+            标签筛选 {current.tags.length || ""}
+            <svg className="chevron" viewBox="0 0 20 20" aria-hidden="true"><path d="m5 8 5 5 5-5" /></svg>
           </button>
         )}
       </div>
-      {home ? (
-        <div className="filter-bar home-filters" id="tag-drawer" hidden={!expanded}>
-          {termGroup("tags", "标签", tags)}
-        </div>
-      ) : (
-        <div className="filter-bar">
-          {local && <div className="filter-group"><span className="filter-label">范围</span>{flags}</div>}
-          {termGroup("topics", "主题", topics)}
+      {!home && termGroup("topics", "主题", topics)}
+      {tags.length > 0 && (
+        <div className="filter-bar" id="tag-drawer" hidden={!expanded}>
           {termGroup("tags", "标签", tags)}
         </div>
       )}

@@ -1043,12 +1043,12 @@ export function ArticleWorkbench({ slug, html, articleTitle, starred, redirectTo
         <button type="button" title="导出或发布本文" onClick={() => setExportOpen(true)}>发布</button>
       </>, headerTools)}
       {local && (
-        <div className="article-actions">
+        <div className="article-actions" role="group" aria-label="文章操作">
           <StarButton slug={slug} initial={starred} />
-          <button type="button" className="drawer-toggle secondary" ref={toggleRef} onClick={() => openDrawer(toggleRef.current, "composer")} aria-expanded={open} aria-controls="note-drawer">
+          <button type="button" className="drawer-toggle" ref={toggleRef} onClick={() => openDrawer(toggleRef.current, "composer")} aria-expanded={open} aria-controls="note-drawer">
             笔记与问答 <span className="count-pill">{notes.length}</span>
           </button>
-          <button type="button" className="rewrite-trigger" aria-expanded={open && rewrite} aria-controls="note-drawer"
+          <button type="button" className="rewrite-trigger secondary" aria-expanded={open && rewrite} aria-controls="note-drawer"
             onClick={(e) => openDrawer(e.currentTarget, "panel", { rewrite: true })}>
             {rewriteJobActive && <span className="rewrite-dot active" aria-hidden="true" />}
             {rewriteLabel}
@@ -1141,7 +1141,7 @@ export function ArticleWorkbench({ slug, html, articleTitle, starred, redirectTo
           <header className="note-drawer-header">
             <div className="drawer-title-row">
               <div className="sheet-title"><h2 id="note-drawer-title">笔记与改写</h2><small>{articleTitle}</small></div>
-              <div className="drawer-tabs" role="group" aria-label="工作台视图">
+              <div className="drawer-tabs segments" role="group" aria-label="工作台视图">
                 <button type="button" className="drawer-tab" aria-pressed={!rewrite} aria-controls="notes-panel" onClick={() => setRewrite(false)}>笔记与问答 {notes.length}</button>
                 <button type="button" className="drawer-tab" aria-pressed={rewrite} aria-controls="rewrite-panel" onClick={() => setRewrite(true)}>改写本文 {markedNotes.length}</button>
               </div>
@@ -1176,25 +1176,27 @@ export function ArticleWorkbench({ slug, html, articleTitle, starred, redirectTo
                 </div>
               )}
 
-              <div className="actions rewrite-selection-actions" role="group" aria-label="批量选择纳入改写的笔记">
-                <button type="button" className="linklike" onClick={() => markAll(true)}>全选</button>
-                <button type="button" className="linklike" onClick={markUnresolvedOnly}>仅未解决</button>
-                <button type="button" className="linklike" onClick={() => markAll(false)}>清空</button>
-              </div>
+              {notes.length > 0 && <>
+                <div className="actions rewrite-selection-actions" role="group" aria-label="批量选择纳入改写的笔记">
+                  <button type="button" className="linklike" onClick={() => markAll(true)}>全选</button>
+                  <button type="button" className="linklike" onClick={markUnresolvedOnly}>仅未解决</button>
+                  <button type="button" className="linklike" onClick={() => markAll(false)}>清空</button>
+                </div>
 
-              {notes.length > 0 && <div className="rewrite-list">
-                {notes.map(note => <label key={note.id} className="check">
-                  <input type="checkbox" checked={Boolean(rewriteMarks[note.id])}
-                    onChange={(e) => setRewriteMarks(current => ({ ...current, [note.id]: e.target.checked }))} />
-                  {noteExcerpt(note)}
-                </label>)}
-              </div>}
+                <div className="rewrite-list">
+                  {notes.map(note => <label key={note.id} className="check">
+                    <input type="checkbox" checked={Boolean(rewriteMarks[note.id])}
+                      onChange={(e) => setRewriteMarks(current => ({ ...current, [note.id]: e.target.checked }))} />
+                    {noteExcerpt(note)}
+                  </label>)}
+                </div>
+              </>}
+              <label htmlFor="rewrite-instruction">改写指令（可选）</label>
               <div className="prompt-chips rewrite-presets" aria-label="常用改写指令">
                 {REWRITE_PRESETS.map((preset) => (
                   <button key={preset} type="button" className="prompt-chip" onClick={() => appendRewritePreset(preset)}>{preset}</button>
                 ))}
               </div>
-              <label htmlFor="rewrite-instruction">改写指令（可选）</label>
               <textarea
                 id="rewrite-instruction"
                 value={rewriteInstruction}
@@ -1228,7 +1230,7 @@ export function ArticleWorkbench({ slug, html, articleTitle, starred, redirectTo
             <NotesPanel notes={notes} anchors={noteAnchors} composer={
               <section className="quick-add" aria-label="新建笔记">
                 <div className="composer-mode-row">
-                  <div className="segmented-control" role="radiogroup" aria-label="类型">
+                  <div className="segmented-control segments" role="radiogroup" aria-label="类型">
                     <label className="segmented-choice">
                       <input className="sr-only" type="radio" name="note-kind" checked={kind === "note"} onChange={() => setKind("note")} />
                       <span>笔记</span>
