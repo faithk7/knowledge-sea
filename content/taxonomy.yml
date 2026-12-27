@@ -290,3 +290,7 @@ tags:
     label: Dns Ip
   - id: electron
     label: Electron
+  - id: greasyfork
+    label: Greasyfork
+  - id: macaque
+    label: Macaque
