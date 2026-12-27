@@ -1,0 +1,11 @@
+{
+  "topicId": "559219a5-747f-41f6-bf15-71853275f03e",
+  "topicCreatedAt": "2026-12-27T08:01:36.045Z",
+  "slug": "mineru-architecture-stateless-parser-task-router",
+  "jobId": "256f75b1-8169-420e-ba03-0fb4bb5e0eb2",
+  "profileId": "deep-research-default",
+  "createdAt": "2026-12-27T08:01:36.045Z",
+  "startedAt": "2026-12-27T08:01:52.586Z",
+  "finishedAt": "2026-12-27T08:24:33.092Z",
+  "title": "MinerU 架构深读：无状态解析、单文件任务与路由身份"
+}

@@ -282,3 +282,5 @@ tags:
     label: Web Components
   - id: shadow-dom
     label: Shadow Dom
+  - id: ai4science
+    label: Ai4science
