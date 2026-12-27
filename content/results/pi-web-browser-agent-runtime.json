@@ -1,0 +1,11 @@
+{
+  "topicId": "a489a830-3826-488c-813f-21e817a08c4d",
+  "topicCreatedAt": "2026-12-27T08:02:10.013Z",
+  "slug": "pi-web-browser-agent-runtime",
+  "jobId": "8b3a95cc-edd6-43a3-b9eb-9f57314a67d5",
+  "profileId": "deep-research-default",
+  "createdAt": "2026-12-27T08:02:10.013Z",
+  "startedAt": "2026-12-27T08:15:59.946Z",
+  "finishedAt": "2026-12-27T09:05:00.037Z",
+  "title": "Pi Web：把 pi Coding Agent 托管进浏览器的会话运行时"
+}
