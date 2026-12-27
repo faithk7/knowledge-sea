@@ -1,0 +1,11 @@
+{
+  "topicId": "25927e47-1c0c-4beb-af72-c86e935b0a44",
+  "topicCreatedAt": "2026-12-27T08:01:55.687Z",
+  "slug": "immich-runtime-architecture-upload-search-hls",
+  "jobId": "647022f8-d457-4da1-85de-4c0e05cae31a",
+  "profileId": "deep-research-default",
+  "createdAt": "2026-12-27T08:01:55.687Z",
+  "startedAt": "2026-12-27T08:02:21.420Z",
+  "finishedAt": "2026-12-27T08:53:10.231Z",
+  "title": "Immich 源码导读：上传、作业与向量检索的运行时边界"
+}
