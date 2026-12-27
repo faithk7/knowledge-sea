@@ -1,0 +1,11 @@
+{
+  "topicId": "f3c38fac-bbb8-4206-98c0-010dbcd36c54",
+  "topicCreatedAt": "2026-12-27T05:21:45.993Z",
+  "slug": "json-render-generative-ui-spec-runtime",
+  "jobId": "b737da03-ce8d-4dca-929f-d7e870990424",
+  "profileId": "deep-research-default",
+  "createdAt": "2026-12-27T05:21:45.993Z",
+  "startedAt": "2026-12-27T05:21:45.995Z",
+  "finishedAt": "2026-12-27T05:49:58.567Z",
+  "title": "json-render 源码导读：把生成式 UI 收敛为可验证的 Spec 运行时"
+}
