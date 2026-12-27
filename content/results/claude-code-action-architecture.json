@@ -1,0 +1,11 @@
+{
+  "topicId": "94e0fb33-6e8d-4dd5-812f-78438255eb57",
+  "topicCreatedAt": "2026-12-27T08:01:52.581Z",
+  "slug": "claude-code-action-architecture",
+  "jobId": "399a1924-7cf6-4e06-ae6f-0cd8d9335345",
+  "profileId": "deep-research-default",
+  "createdAt": "2026-12-27T08:01:52.581Z",
+  "startedAt": "2026-12-27T08:01:52.588Z",
+  "finishedAt": "2026-12-27T08:34:13.211Z",
+  "title": "Claude Code Action 架构导读：把不可信 PR 关进令牌与工具边界"
+}
