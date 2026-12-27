@@ -1,0 +1,11 @@
+{
+  "topicId": "b1a0aa07-7bac-4830-bf4d-5a42f0633bae",
+  "topicCreatedAt": "2026-12-27T08:02:05.189Z",
+  "slug": "dev-sidecar-local-mitm-proxy-architecture",
+  "jobId": "28b8e4a8-8271-488a-81cc-2be4aebdf2f2",
+  "profileId": "deep-research-default",
+  "createdAt": "2026-12-27T08:02:05.189Z",
+  "startedAt": "2026-12-27T08:15:59.943Z",
+  "finishedAt": "2026-12-27T08:55:13.083Z",
+  "title": "dev-sidecar 源码导读：本地 MITM 代理的进程边界、拦截管线与失效切换"
+}
