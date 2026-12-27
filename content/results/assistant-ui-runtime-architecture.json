@@ -1,0 +1,11 @@
+{
+  "topicId": "c777a770-7cca-47c9-9ff0-98a119cf0b70",
+  "topicCreatedAt": "2026-12-27T05:22:08.665Z",
+  "slug": "assistant-ui-runtime-architecture",
+  "jobId": "d7372ee9-db2f-4538-8cd3-1e84ca9330b8",
+  "profileId": "deep-research-default",
+  "createdAt": "2026-12-27T05:22:08.665Z",
+  "startedAt": "2026-12-27T05:22:08.666Z",
+  "finishedAt": "2026-12-27T05:51:05.545Z",
+  "title": "assistant-ui 源码导读：可替换 Runtime、消息树与流式命令协议"
+}
