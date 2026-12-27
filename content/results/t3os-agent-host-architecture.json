@@ -1,0 +1,11 @@
+{
+  "topicId": "5b1453fd-dc8f-4f02-8025-cf55ccf32ba2",
+  "topicCreatedAt": "2026-12-27T08:03:16.383Z",
+  "slug": "t3os-agent-host-architecture",
+  "jobId": "3c21db9d-c45d-4381-9307-85bb32635ace",
+  "profileId": "deep-research-default",
+  "createdAt": "2026-12-27T08:03:16.383Z",
+  "startedAt": "2026-12-27T08:15:59.965Z",
+  "finishedAt": "2026-12-27T09:10:15.430Z",
+  "title": "t3os 源码导读：把整台 PC 变成编码 Agent 的沙箱"
+}
