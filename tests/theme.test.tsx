@@ -45,7 +45,7 @@ describe("theme resolution", () => {
   });
 
   it("reads only explicit persisted preferences and applies system as no data-theme", () => {
-    expect(readThemePreference({ getItem: () => null })).toBe("light");
+    expect(readThemePreference({ getItem: () => null })).toBe("system");
     expect(readThemePreference({ getItem: () => "dark" })).toBe("dark");
     expect(readThemePreference({ getItem: () => "light" })).toBe("light");
     expect(readThemePreference({ getItem: () => "unexpected" })).toBe("system");
@@ -102,6 +102,59 @@ describe("ThemeToggle", () => {
     expect(localStorage.getItem(THEME_STORAGE_KEY)).toBe("system");
     expect(document.documentElement.hasAttribute("data-theme")).toBe(false);
     expect(document.documentElement.style.colorScheme).toBe("light dark");
+  });
+
+  it("defaults to following system preference and reacts to system color-scheme changes", async () => {
+    const originalMatchMedia = window.matchMedia;
+    let dark = true;
+    const listeners = new Set<() => void>();
+    window.matchMedia = (() => ({
+      get matches() { return dark; },
+      media: "(prefers-color-scheme: dark)",
+      addEventListener: (_: string, cb: () => void) => listeners.add(cb),
+      removeEventListener: (_: string, cb: () => void) => listeners.delete(cb),
+    })) as unknown as typeof window.matchMedia;
+
+    try {
+      const container = document.createElement("div");
+      document.body.appendChild(container);
+      const root = createRoot(container);
+      mounted = { root, container };
+      await act(async () => {
+        root.render(<ThemeToggle />);
+        await flush();
+      });
+
+      expect(container.querySelector('[aria-label="跟随系统"]')?.getAttribute("aria-pressed")).toBe("true");
+      expect(container.querySelector('[aria-label="深色"]')?.getAttribute("data-effective")).toBe("true");
+      expect(documentTheme(window)).toBe("dark");
+
+      dark = false;
+      await act(async () => {
+        listeners.forEach((cb) => cb());
+        await flush();
+      });
+
+      expect(container.querySelector('[aria-label="跟随系统"]')?.getAttribute("aria-pressed")).toBe("true");
+      expect(container.querySelector('[aria-label="浅色"]')?.getAttribute("data-effective")).toBe("true");
+      expect(documentTheme(window)).toBe("light");
+    } finally {
+      window.matchMedia = originalMatchMedia;
+    }
+  });
+});
+
+describe("theme init scripts", () => {
+  it("follow system preference by default in both web and desktop entry points", () => {
+    for (const file of ["src/app/layout.tsx", "index.desktop.html"]) {
+      const source = readFileSync(file, "utf8");
+      const match = source.match(/try\{var t=localStorage\.getItem\("knowledge-sea-theme"\)[^`<\n]+/);
+      expect(match?.[0]).toBeTruthy();
+      document.documentElement.dataset.theme = "light";
+      new Function(match![0])();
+      expect(document.documentElement.hasAttribute("data-theme")).toBe(false);
+      expect(document.documentElement.style.colorScheme).toBe("light dark");
+    }
   });
 });
 

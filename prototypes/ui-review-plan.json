@@ -159,11 +159,10 @@
       "from": "queue",
       "click": ".queue-tabs button:nth-of-type(2)",
       "on": ["queue", "queue-done"],
-      "waitFor": ".empty-state",
+      "waitFor": ".queue-tabs button:nth-of-type(2)[aria-pressed=\"true\"]",
       "label": "队列 · 进行中",
       "links": {
         ".queue-tabs button:nth-of-type(1)": "queue",
-        ".empty-state button": "queue",
         ".page-head > button": "create"
       }
     },
