@@ -294,3 +294,9 @@ tags:
     label: Greasyfork
   - id: macaque
     label: Macaque
+  - id: browser-automation
+    label: Browser Automation
+  - id: browser-extension
+    label: Browser Extension
+  - id: claude
+    label: Claude

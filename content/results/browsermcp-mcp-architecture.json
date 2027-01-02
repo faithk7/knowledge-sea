@@ -1,0 +1,11 @@
+{
+  "topicId": "4df356f6-d647-486c-aca7-db05f05d111e",
+  "topicCreatedAt": "2027-01-02T01:27:09.194Z",
+  "slug": "browsermcp-mcp-architecture",
+  "jobId": "b11faea3-6388-4bba-90b1-ae13f6b8d6c2",
+  "profileId": "deep-research-default",
+  "createdAt": "2027-01-02T01:27:09.194Z",
+  "startedAt": "2027-01-02T01:27:09.195Z",
+  "finishedAt": "2027-01-02T12:58:32.358Z",
+  "title": "BrowserMCP 源码导读：用户 Chrome 如何成为 MCP 工具"
+}
