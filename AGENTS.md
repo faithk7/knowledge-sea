@@ -19,3 +19,7 @@ Before replacing the installed bundle, check whether KS is running and whether t
 After launching `/Applications/KS.app`, confirm that the running process loaded the new installed executable by comparing the executable's inode in `lsof` with the inode reported by `stat`, and verify `.data/runtime.json` / `GET /api/health` (or `ks doctor`) and the app window. The bundle path can stay the same while an old process is still running.
 
 Only leave the existing session open if there are active (`queued` or `running`) jobs (unless the user explicitly asks to interrupt them). In that case, install the new bundle without overwriting the running executable in-place, and report that the current session is still on the previous build and will update on next launch.
+
+## UI review mock
+
+After any user-visible UI change and relaunching `KS.app`, refresh the standalone offline UI review mock using the `ui-review` skill and `prototypes/ui-review-plan.json` against the running `url` in `.data/runtime.json` (`--base "$url"`). Update `prototypes/ui-review-plan.json` when adding, removing, or renaming interactive screens or controls, verify the generated `ui-review-<timestamp>.html` offline, and open it for review.

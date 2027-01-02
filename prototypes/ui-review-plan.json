@@ -1,0 +1,217 @@
+{
+  "viewport": "1360x900",
+  "back": "button[aria-label=\"返回\"]",
+  "screens": [
+    {
+      "id": "home",
+      "url": "/",
+      "waitFor": "main article",
+      "label": "首页"
+    },
+    {
+      "id": "explore",
+      "url": "/explore/",
+      "waitFor": "main form",
+      "label": "探索"
+    },
+    {
+      "id": "queue",
+      "url": "/queue/",
+      "waitFor": ".job-list",
+      "label": "队列",
+      "links": {
+        ".page-head > button": "create"
+      }
+    },
+    {
+      "id": "article-1",
+      "url": "/articles/t3os-agent-host-architecture/",
+      "waitFor": "button.diagram-open",
+      "label": "文章 · t3os"
+    },
+    {
+      "id": "article-2",
+      "url": "/articles/pi-web-browser-agent-runtime/",
+      "waitFor": "button.diagram-open",
+      "label": "文章 · Pi Web"
+    },
+    {
+      "id": "home-tag-coding",
+      "url": "/?tag=coding-agent",
+      "waitFor": ".active-filters",
+      "label": "首页 · 编程 Agent",
+      "links": {
+        ".active-filters button": "home"
+      }
+    },
+    {
+      "id": "home-tag-coding-collapsed",
+      "from": "home-tag-coding",
+      "click": "button.tag-toggle",
+      "waitFor": "button.tag-toggle[aria-expanded=\"false\"]",
+      "back": "button.tag-toggle",
+      "label": "首页 · 编程 Agent（收起筛选）",
+      "links": {
+        ".active-filters button": "home"
+      }
+    },
+    {
+      "id": "home-tag-sandbox",
+      "url": "/?tag=sandbox",
+      "waitFor": ".active-filters",
+      "label": "首页 · 沙箱与安全",
+      "links": {
+        ".active-filters button": "home"
+      }
+    },
+    {
+      "id": "home-page-2",
+      "url": "/?page=2",
+      "waitFor": "main article",
+      "label": "首页 · 第 2 页"
+    },
+    {
+      "id": "quick-search",
+      "from": "home",
+      "click": "button[aria-label=\"快速搜索\"]",
+      "on": "*",
+      "waitFor": "#quick-results [role=\"option\"]",
+      "back": "dialog[open] .quick-create-heading button",
+      "label": "快速搜索",
+      "links": {
+        "#quick-item-0": "article-1",
+        "#quick-item-1": "article-2"
+      }
+    },
+    {
+      "id": "collections",
+      "from": "home",
+      "click": "button[aria-label=\"我的合集\"]",
+      "on": "*",
+      "waitFor": ".collection-panel .hint",
+      "back": "dialog[open] .quick-create-heading button",
+      "label": "我的合集"
+    },
+    {
+      "id": "bulk-actions",
+      "from": "home",
+      "click": "button[aria-label=\"批量操作\"]",
+      "on": "*",
+      "waitFor": ".library-dialog .library-list label",
+      "back": "dialog[open] .quick-create-heading button",
+      "label": "批量操作"
+    },
+    {
+      "id": "create",
+      "from": "home",
+      "click": "button.create-trigger",
+      "on": "*",
+      "waitFor": "dialog.quick-create[open] form",
+      "back": "dialog[open] .quick-create-heading button",
+      "label": "新建研究任务"
+    },
+    {
+      "id": "home-tags",
+      "from": "home",
+      "click": "button.tag-toggle",
+      "waitFor": "#tag-drawer:not([hidden])",
+      "back": "button.tag-toggle",
+      "label": "首页 · 标签与主题筛选"
+    },
+    {
+      "id": "home-topic",
+      "from": "home-tags",
+      "click": "#tag-drawer .filter-group:first-of-type .filter-pill",
+      "waitFor": ".active-filters",
+      "back": "#tag-drawer .filter-group:first-of-type .filter-pill:has(:checked), .active-filters button",
+      "label": "首页 · 主题筛选"
+    },
+    {
+      "id": "home-card-menu",
+      "from": "home",
+      "click": "article.card:first-of-type .more-actions > button",
+      "waitFor": ".action-menu",
+      "back": "article.card:first-of-type .more-actions > button",
+      "label": "首页 · 卡片菜单"
+    },
+    {
+      "id": "explore-options",
+      "from": "explore",
+      "click": "details summary",
+      "waitFor": "details[open] .research-options",
+      "back": "details summary",
+      "label": "探索 · 自定义选项"
+    },
+    {
+      "id": "queue-done",
+      "from": "queue",
+      "click": ".queue-tabs button:nth-of-type(4)",
+      "on": ["queue", "queue-running"],
+      "waitFor": ".job-list",
+      "label": "队列 · 已完成",
+      "links": {
+        ".queue-tabs button:nth-of-type(1)": "queue",
+        ".page-head > button": "create"
+      }
+    },
+    {
+      "id": "queue-running",
+      "from": "queue",
+      "click": ".queue-tabs button:nth-of-type(2)",
+      "on": ["queue", "queue-done"],
+      "waitFor": ".empty-state",
+      "label": "队列 · 进行中",
+      "links": {
+        ".queue-tabs button:nth-of-type(1)": "queue",
+        ".empty-state button": "queue",
+        ".page-head > button": "create"
+      }
+    },
+    {
+      "id": "queue-job-log",
+      "from": "queue",
+      "click": ".job-list button[aria-expanded]",
+      "waitFor": ".logs",
+      "back": ".job-list button[aria-expanded=\"true\"]",
+      "label": "队列 · 任务日志"
+    },
+    {
+      "id": "article-notes",
+      "from": "article-1",
+      "click": "button.drawer-toggle",
+      "waitFor": "#note-drawer[open]",
+      "label": "文章 · 笔记与问答",
+      "links": {
+        "button.close-drawer": "article-1",
+        "#note-drawer .drawer-tab:nth-of-type(2)": "article-rewrite"
+      }
+    },
+    {
+      "id": "article-rewrite",
+      "from": "article-1",
+      "click": "button.rewrite-trigger",
+      "waitFor": "#rewrite-panel:not([hidden])",
+      "label": "文章 · 改写本文",
+      "links": {
+        "button.close-drawer": "article-1",
+        "#note-drawer .drawer-tab:nth-of-type(1)": "article-notes"
+      }
+    },
+    {
+      "id": "article-export",
+      "from": "article-1",
+      "click": "button[aria-label=\"导出或发布本文\"]",
+      "waitFor": "dialog.export-overlay[open]",
+      "back": "dialog.export-overlay > section > div > button.secondary",
+      "label": "文章 · 导出与发布"
+    },
+    {
+      "id": "article-diagram",
+      "from": "article-1",
+      "click": "button.diagram-open",
+      "waitFor": "dialog.diagram-viewer[open] img",
+      "back": "button[aria-label=\"关闭图示\"]",
+      "label": "文章 · 图示放大"
+    }
+  ]
+}

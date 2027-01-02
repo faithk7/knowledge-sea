@@ -25,6 +25,7 @@ next-env.d.ts
 
 # Local runtime data
 .data/
+ui-review-*.html
 
 # Local editor and tooling files
 .vscode/
