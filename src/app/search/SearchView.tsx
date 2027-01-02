@@ -87,6 +87,8 @@ export function SearchView({
         </svg>}
         <h1>{home ? "精选阅读" : "文章库"}</h1>
         <p className="page-sub">{home ? "围绕开源软件与编程 Agent 的源码拆解与架构笔记" : "按主题、标签和关键词查找文章"}</p>
+      </div>
+      <div className="search-dock">
         <SearchForm
           key={query.q}
           query={query}

@@ -15,17 +15,29 @@ type ArticleProps = {
 function ArticleTags({ article, labels, basePath = "/", query }: ArticleProps) {
   const tagHref = (id: string) => {
     if (!query) return `${basePath}?tag=${encodeURIComponent(id)}`;
-    const tags = query.tags.includes(id) ? query.tags : [...query.tags, id];
-    return basePath + toSearchString({ ...query, tags: tags.slice(-LIMITS.terms), page: 1 });
+    const tags = query.tags.includes(id)
+      ? query.tags.filter((tag) => tag !== id)
+      : [...query.tags, id].slice(-LIMITS.terms);
+    return basePath + toSearchString({ ...query, tags, page: 1 });
   };
   if (!article.tags.length) return null;
   return (
     <ul className="chips" aria-label="标签">
-      {article.tags.map((id) => (
-        <li key={id}>
-          <Link href={tagHref(id)}>{labels[id] ?? id}</Link>
-        </li>
-      ))}
+      {article.tags.map((id) => {
+        const label = labels[id] ?? id;
+        const active = Boolean(query?.tags.includes(id));
+        return (
+          <li key={id}>
+            <Link
+              href={tagHref(id)}
+              aria-current={active ? "true" : undefined}
+              title={active ? `取消按「${label}」筛选` : `按「${label}」筛选`}
+            >
+              {label}
+            </Link>
+          </li>
+        );
+      })}
     </ul>
   );
 }
@@ -73,7 +85,6 @@ export function ArticleCard({ article, labels, basePath, query }: ArticleProps) 
         {article.recommended && <span className="status-badge featured">精选</span>}
         <time dateTime={article.publishedAt}>{formatDate(article.publishedAt)}</time>
         {article.updatedAt && <time dateTime={article.updatedAt}>更新 {formatDate(article.updatedAt)}</time>}
-        <span>{article.source?.origin === "generated" ? "AI 生成" : "手动编写"}</span>
         <ArticleTags article={article} labels={labels} basePath={basePath} query={query} />
       </div>
     </article>

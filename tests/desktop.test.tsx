@@ -305,11 +305,20 @@ describe("desktop pages", () => {
     expect(container.querySelector('[role="tooltip"]')).toBeNull();
     expect(container.querySelector(".tag-toggle")?.getAttribute("aria-expanded") === "true").toBe(false);
     expect(container.querySelectorAll(".card .chips a")).toHaveLength(1);
-    expect(container.querySelector('input[name="topic"]')).toBeNull();
+    expect(container.querySelector(".card .meta")?.textContent).not.toMatch(/AI 生成|手动编写/);
+    expect(container.querySelector("#main > .search-dock .search-shell")).not.toBeNull();
+    expect(container.querySelector(".search-panel .search-shell")).toBeNull();
+    expect(container.querySelector("#tag-drawer")?.hasAttribute("hidden")).toBe(true);
+    expect(container.querySelector('#tag-drawer input[name="topic"]')).not.toBeNull();
+    expect([...container.querySelectorAll("header nav a")].map((a) => a.textContent)).toEqual(["首页", "探索", "队列"]);
     await click(container.querySelector(".card .chips a"));
     expect(window.location.search).toBe("?tag=sdk");
+    expect(container.querySelector(".card .chips a")?.getAttribute("aria-current")).toBe("true");
     expect(container.querySelector(".tag-toggle")?.getAttribute("aria-expanded") === "true").toBe(true);
     expect(container.querySelector<HTMLInputElement>('input[name="tag"]')?.checked).toBe(true);
+    await click(container.querySelector(".card .chips a"));
+    expect(window.location.search).toBe("");
+    expect(container.querySelector(".card .chips a")?.hasAttribute("aria-current")).toBe(false);
   });
 
   it("ranks additions and updates above older featured articles on the homepage", async () => {
@@ -626,7 +635,7 @@ describe("desktop queue explore layout", () => {
     })));
     const container = await render(<App />);
     expect(container.querySelector("h1")?.textContent).toBe("文章库");
-    expect(container.querySelector('nav a[aria-current="page"]')?.textContent).toBe("文章库");
+    expect(container.querySelector('nav a[aria-current="page"]')?.textContent).toBe("首页");
     const toggle = container.querySelector<HTMLButtonElement>(".tag-toggle")!;
     expect(container.querySelector("#tag-drawer")?.hasAttribute("hidden")).toBe(true);
     await click(toggle);

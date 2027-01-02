@@ -18,6 +18,8 @@ export function SearchForm({ query, topics = [], tags = [], basePath = "/", onNa
   const local = process.env.NEXT_PUBLIC_LOCAL_SERVICE === "1";
   const input = useRef<HTMLInputElement>(null);
   const tagToggle = useRef<HTMLButtonElement>(null);
+  const hasDrawer = tags.length > 0 || (home && topics.length > 0);
+  const drawerCount = home ? current.topics.length + current.tags.length : current.tags.length;
   const [expanded, setExpanded] = useState(current.tags.length > 0);
   useEffect(() => {
     if (current.tags.length) setExpanded(true);
@@ -126,17 +128,18 @@ export function SearchForm({ query, topics = [], tags = [], basePath = "/", onNa
           }}>×</button>
         </div>
         {flags}
-        {tags.length > 0 && (
+        {hasDrawer && (
           <button ref={tagToggle} type="button" className="secondary tag-toggle" aria-controls="tag-drawer" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
             <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2 6h3m4 0h9M2 14h9m4 0h3" /><circle cx="7" cy="6" r="2" /><circle cx="13" cy="14" r="2" /></svg>
-            标签筛选 {current.tags.length || ""}
+            标签筛选 {drawerCount || ""}
             <svg className="chevron" viewBox="0 0 20 20" aria-hidden="true"><path d="m5 8 5 5 5-5" /></svg>
           </button>
         )}
       </div>
       {!home && termGroup("topics", "主题", topics)}
-      {tags.length > 0 && (
+      {hasDrawer && (
         <div className="filter-bar" id="tag-drawer" hidden={!expanded}>
+          {home && termGroup("topics", "主题", topics)}
           {termGroup("tags", "标签", tags)}
         </div>
       )}

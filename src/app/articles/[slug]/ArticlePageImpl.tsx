@@ -53,12 +53,12 @@ export async function ArticlePageImpl({ params, starredSlugs }: ArticleParams & 
     <>
       <article className={article.headings.length ? "article-with-toc" : undefined} lang={article.language === "zh" ? "zh-CN" : "en"}>
         <StickyArticleTitle key={article.slug} title={article.title} />
-        <ArticleHeader article={article} labels={labels} basePath="/search/" />
+        <ArticleHeader article={article} labels={labels} basePath="/" />
         {article.headings.length > 0 && (
           <ArticleToc headings={article.headings} language={article.language} />
         )}
         <div className="article-reading">
-          <ArticleWorkbench key={article.slug} starred={starredSlugs?.has(article.slug)} redirectTo="/search/" slug={article.slug} html={article.html} articleTitle={article.title} />
+          <ArticleWorkbench key={article.slug} starred={starredSlugs?.has(article.slug)} redirectTo="/" slug={article.slug} html={article.html} articleTitle={article.title} />
         </div>
       </article>
 

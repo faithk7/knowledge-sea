@@ -110,7 +110,7 @@ function QuickSearch({ local, close }: { local: boolean; close: () => void }) {
 
   const go = (item?: ArticleMeta) => {
     close();
-    router.push(item ? `/articles/${encodeURIComponent(item.slug)}/` : `/search/${search}`);
+    router.push(item ? `/articles/${encodeURIComponent(item.slug)}/` : `/${search}`);
   };
 
   return (

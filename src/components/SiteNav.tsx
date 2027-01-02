@@ -9,7 +9,6 @@ import { LibraryTools } from "./LibraryTools";
 
 const items = [
   { href: "/", label: "首页", icon: "M3 9q0-1 .9-1.8l5-4.1q1.1-.9 2.2 0l5 4.1Q17 8 17 9v6q0 2-2 2H5q-2 0-2-2ZM8 13h4" },
-  { href: "/search/", label: "文章库", icon: "M3 4v12M7 4v12M11 5l3-1 3 11-3 1Z" },
   { href: "/explore/", label: "探索", icon: "M17.5 10a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0ZM13 7l-2 4-4 2 2-4Z" },
   { href: "/queue/", label: "队列", icon: "M3 5h2m4 0h8M3 10h2m4 0h8M3 15h2m4 0h8" },
 ];
@@ -129,7 +128,7 @@ function SiteNav({ current }: { current: string }) {
     <nav className="segments" aria-label="主导航">
       {items.map(({ href, label, icon }) => {
         const normalized = href.length > 1 ? href.replace(/\/+$/, "") : href;
-        const active = current === normalized || (normalized === "/" && current.startsWith("/articles/"));
+        const active = current === normalized || (normalized === "/" && (current.startsWith("/articles/") || current === "/search"));
         return (
           <Link key={href} href={href} aria-current={active ? "page" : undefined}>
             <svg viewBox="0 0 20 20" aria-hidden="true"><path d={icon} /></svg>

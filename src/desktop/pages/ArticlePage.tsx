@@ -64,7 +64,7 @@ export function ArticlePage({ slug }: { slug: string }) {
     return (
       <div className="empty-state">
         <h1>找不到这篇文章</h1>
-        <p>{error.message}</p><Link href="/">返回首页</Link><Link href="/search/">浏览文章库</Link>
+        <p>{error.message}</p><Link href="/">返回首页</Link>
       </div>
     );
   }
